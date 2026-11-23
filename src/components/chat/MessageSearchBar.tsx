@@ -131,6 +131,7 @@ export function MessageSearchBar({
         type="button"
         onClick={() => stepMatch(-1)}
         disabled={!canStepMatches}
+        aria-label="Previous match"
         title="Previous match"
         className={`${buttonClassName} disabled:opacity-30 disabled:hover:bg-transparent`}
       >
@@ -140,6 +141,7 @@ export function MessageSearchBar({
         type="button"
         onClick={() => stepMatch(1)}
         disabled={!canStepMatches}
+        aria-label="Next match"
         title="Next match"
         className={`${buttonClassName} disabled:opacity-30 disabled:hover:bg-transparent`}
       >
@@ -148,6 +150,7 @@ export function MessageSearchBar({
       <button
         type="button"
         onClick={onClose}
+        aria-label="Close search"
         title="Close search"
         className={buttonClassName}
       >
