@@ -3,6 +3,19 @@ import { expect, it, vi } from "vitest";
 import * as preferences from "../../lib/preferences";
 import { MessageComposer } from "./MessageComposer";
 
+it("explicitly names the attachment picker with the same guidance as its tooltip", () => {
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+  const button = markup.match(/<button\b[^>]*title="Attach image, GIF, or video \(up to 50 MB\)"[^>]*>/)?.[0];
+  expect(button).toContain('aria-label="Attach image, GIF, or video (up to 50 MB)"');
+});
+
 it("explicitly names the icon-only submit button", () => {
   const markup = renderToStaticMarkup(
     <MessageComposer

@@ -502,6 +502,7 @@ export function MessageComposer({
           type="button"
           onClick={() => void handlePickAttachment()}
           className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[#6366F1] active:scale-95 transition-all duration-150"
+          aria-label="Attach image, GIF, or video (up to 50 MB)"
           title="Attach image, GIF, or video (up to 50 MB)"
         >
           <Paperclip className="w-4 h-4" />

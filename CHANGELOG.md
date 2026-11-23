@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: give the composer attachment picker an explicit screen-reader label (issue #228)
+
 - fix: give the composer’s Send button an explicit screen-reader label (issue #226)
 
 - fix: give the composer’s Cancel reply button an explicit screen-reader label (issue #224)
