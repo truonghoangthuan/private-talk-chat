@@ -16,3 +16,18 @@ it("gives the message textbox an explicit label without replacing its placeholde
   expect(textbox).toContain('aria-label="Write an encrypted message"');
   expect(textbox).toContain('placeholder="Write an encrypted message..."');
 });
+
+it("exposes the emoji picker trigger as initially collapsed", () => {
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+  const trigger = markup.match(/<button\b[^>]*title="Insert emoji"[^>]*>/)?.[0];
+
+  expect(trigger).toContain('aria-expanded="false"');
+  expect(trigger).toContain('aria-label="Insert emoji"');
+});

@@ -471,6 +471,8 @@ export function MessageComposer({
                 ? "text-[#6366F1] bg-[#6366F1]/10"
                 : "text-[var(--text-muted)] hover:text-[#6366F1]"
             }`}
+            aria-label="Insert emoji"
+            aria-expanded={showEmojiPicker}
             title="Insert emoji"
           >
             <Smile className="w-4 h-4" />

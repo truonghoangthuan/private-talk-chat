@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: announce whether the composer emoji picker is open to screen readers (issue #220)
+
 - fix: give the message composer textbox an explicit screen-reader label (issue #218)
 
 - fix: make message history reachable for keyboard scrolling and screen-reader navigation (issue #216)
