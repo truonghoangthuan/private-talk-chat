@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: describe the full-size image preview action to screen readers (issue #208)
+
 - fix: show keyboard focus on the profile avatar (issue #206)
 
 - fix: keep message notifications within narrow windows (issue #204)

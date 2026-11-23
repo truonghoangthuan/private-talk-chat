@@ -102,6 +102,7 @@ export function MediaViewer({
           onClick={() => isExpandable && setLightboxOpen(true)}
           className={`block w-full ${isExpandable ? "cursor-zoom-in" : ""}`}
           title={isExpandable ? "Click to view full size" : undefined}
+          aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
         >
           <img
             src={attachment.media_url}
