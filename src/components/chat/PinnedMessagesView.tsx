@@ -39,7 +39,7 @@ export function PinnedMessagesView({
 
   return (
     <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
-      {pinnedMessages.length > 1 && (
+      {(pinnedMessages.length > 1 || query !== "") && (
         <div className="relative pb-1">
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
