@@ -2,6 +2,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { MessageSearchBar } from "./MessageSearchBar";
 
+it("exposes a named search landmark for conversation messages", () => {
+  const markup = renderToStaticMarkup(
+    <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />
+  );
+  expect(markup).toMatch(/^<div\b(?=[^>]*\brole="search")(?=[^>]*\baria-label="Conversation messages")/);
+});
+
 it("provides a visible keyboard focus outline on the search field", () => {
   const markup = renderToStaticMarkup(
     <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />

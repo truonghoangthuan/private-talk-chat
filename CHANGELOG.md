@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: expose conversation message search as a named screen-reader landmark (issue #182)
+
 - fix: announce Quick Switcher filter result counts to screen readers (issue #180)
 
 - fix: announce pinned-message filter result counts to screen readers (issue #178)

@@ -83,6 +83,8 @@ export function MessageSearchBar({
 
   return (
     <div
+      role="search"
+      aria-label="Conversation messages"
       className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex flex-wrap items-center gap-x-2 gap-y-1"
       onKeyDown={(e) => {
         if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
