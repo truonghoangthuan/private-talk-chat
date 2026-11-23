@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: make message notification dismissal a separate keyboard-accessible button (issue #146)
+
 - fix: respect the system reduced-motion preference when scrolling the chat timeline (issue #144)
 - fix: let Escape close conversation search while a search button has keyboard focus (issue #142)
 
