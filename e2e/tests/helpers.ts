@@ -14,10 +14,8 @@ export async function login(page: Page) {
 }
 
 /**
- * The Sidebar renders both a contacts strip and the conversation list, so a
- * contact's bare display name (e.g. "Bob") is ambiguous. Each conversation
- * list item's accessible name also includes its latest-message preview,
- * which is unique — use that to target the right row reliably.
+ * Targets a conversation row reliably by its latest-message preview snippet,
+ * avoiding ambiguity with display names that may also appear in chat headers.
  */
 export function conversationRow(page: Page, previewSnippet: string) {
   return page.getByRole("button", { name: new RegExp(previewSnippet) });
