@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: make Keyboard Shortcuts help scroll in short windows without hiding Close (issue #148)
+
 - fix: make message notification dismissal a separate keyboard-accessible button (issue #146)
 
 - fix: respect the system reduced-motion preference when scrolling the chat timeline (issue #144)
