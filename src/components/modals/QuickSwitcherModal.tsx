@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, Users } from "lucide-react";
+import { Search, Users, X } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
 
@@ -108,8 +108,16 @@ export function QuickSwitcherModal({
             onKeyDown={handleKeyDown}
             placeholder="Jump to a conversation..."
             aria-label="Jump to a conversation"
-            className="w-full pl-10 pr-4 py-3 text-sm bg-transparent focus:outline-none"
+            className="w-full pl-10 pr-14 py-3 text-sm bg-transparent focus:outline-none"
           />
+          <button
+            type="button"
+            aria-label="Close Quick Switcher"
+            onClick={onClose}
+            className="absolute right-2 top-1/2 -translate-y-1/2 grid size-8 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
         </div>
 
         <div ref={listRef} className="min-h-0 max-h-72 overflow-y-auto py-1.5">
