@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: keep message notifications within narrow windows (issue #204)
+
 - fix: identify the open conversation in the sidebar for screen readers (issue #202)
 
 - fix: clarify that the group chat header button opens Group Settings (issue #200)
