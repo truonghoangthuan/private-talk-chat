@@ -59,11 +59,6 @@ export function QuickSwitcherModal({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-      return;
-    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (results.length > 0) setActiveIndex((i) => (i + 1) % results.length);
@@ -89,6 +84,13 @@ export function QuickSwitcherModal({
       <div
         className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+          }
+        }}
         role="dialog"
         aria-label="Jump to conversation"
       >
@@ -122,10 +124,7 @@ export function QuickSwitcherModal({
                   key={conv.id}
                   type="button"
                   data-index={index}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    selectConversation(conv.id);
-                  }}
+                  onClick={() => selectConversation(conv.id)}
                   onMouseEnter={() => setActiveIndex(index)}
                   className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${
                     index === activeIndex
