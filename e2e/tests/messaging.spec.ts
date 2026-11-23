@@ -69,6 +69,30 @@ test.describe("messaging", () => {
     await expect(page.getByTitle("Next match")).toBeDisabled();
   });
 
+  test("conversation search leaves IME candidate keys to the input method", async ({ page }) => {
+    await login(page);
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await expect(page.getByText("Hey Alice!")).toBeVisible();
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("textbox", { name: "Search in conversation" });
+    await search.fill("Hey");
+    const status = page.getByRole("status").filter({ hasText: "of 2" });
+    await expect(status).toHaveText("1 of 2");
+
+    for (const key of ["Enter", "ArrowUp", "ArrowDown", "Escape"]) {
+      const accepted = await search.evaluate((input, key) => input.dispatchEvent(
+        new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true, cancelable: true }),
+      ), key);
+      expect(accepted, `IME should receive ${key}`).toBe(true);
+      await expect(status).toHaveText("1 of 2");
+    }
+
+    await search.press("Enter");
+    await expect(status).toHaveText("2 of 2");
+    await search.press("Escape");
+    await expect(search).toHaveCount(0);
+  });
+
   test("Escape closes conversation search from a focused result control", async ({ page }) => {
     await login(page);
     await conversationRow(page, "Hey, are we still on for tomorrow").click();
