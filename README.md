@@ -1,119 +1,77 @@
 # Bloop
 
-End-to-end encrypted Windows 10/11 desktop chat application for 1-to-1 and group messaging, built with **Tauri v2 (Rust)**, **React 19 + TypeScript + Tailwind CSS v4**, and **Supabase** (Auth, PostgreSQL with RLS, Realtime, and Storage).
+Bloop is a desktop messaging app for 64-bit Windows 10 and 11. It supports one-to-one and group chats with end-to-end encryption for messages and attachments.
+
+[Download for Windows](https://github.com/truonghoangthuan/private-talk-chat/releases/latest) · [Changelog](CHANGELOG.md)
+
+## Install on Windows
+
+Open the [latest GitHub release](https://github.com/truonghoangthuan/private-talk-chat/releases/latest) and download the `PrivateTalk_<version>_x64-setup.exe` installer from **Assets**. The installer still uses the `PrivateTalk` filename, but the app is named Bloop. Bloop uses the Microsoft Edge WebView2 Runtime.
+
+After installing, create an account with a username and password. Add a contact by their exact username to start a chat, or select contacts when creating a group.
 
 ## Features
 
-- **Username/Password Accounts & Profile Setup**: Register and log in with username + password, update display name, and upload avatars (`PNG`, `JPG`, `WEBP` up to 5 MB).
-- **Split-Credential Auth & E2EE**:
-  - `HKDF-SHA256` pre-login auth password derivation so Supabase Auth never receives the user's raw password.
-  - `Argon2id` (64 MiB, 3 iterations, 4 lanes) + `HKDF-SHA256` local key-wrapping key for encrypted private key backups (`wrapped_priv_keys`).
-  - `X25519` ECDH epoch key wrapping, `ChaCha20-Poly1305` authenticated encryption for messages and media, and `Ed25519` sender signatures.
-- **Mutual Contacts & Real-Time Chat**: Exact case-insensitive username discovery (`add_mutual_contact`), live online presence, typing indicators, and per-message seen receipts over Supabase Realtime WebSockets.
-- **Encrypted Rich Media**: Send `PNG`, `JPG`/`JPEG`, `WEBP`, `GIF`, `MP4`, and `WEBM` attachments up to 50 MB. Decrypted media streams strictly from zeroized Rust memory (`DecryptedMediaCache`) over the custom `privatetalk-media://` protocol with `Cache-Control: no-store`.
-- **Group Chats & Epoch Rotation**: Any member can rename a group or add contacts (sharing historical epoch keys so new members can decrypt prior history). Host-only member removal and member leave rotate `current_epoch` and distribute a new epoch key only to remaining members.
-- **Message Edit & Permanent Removal**: Edit sent messages in real time or permanently wipe encrypted payloads and storage objects (`remove_sent_message`), leaving a `"Message removed"` placeholder.
-- **Authenticated Message Replies**: Reply to any verified message with `reply_to_message_id` bound inside `EncryptedMessageEnvelope` (`ChaCha20-Poly1305` + `Ed25519`), featuring a composer reply banner, clickable quoted parent previews, jump-to-parent highlighting, and fail-closed cross-conversation/removal protection.
-- **Shared Pinned Messages & `Pinned` Subtab**: Any participant in a 1-to-1 or group chat can pin or unpin multiple verified messages, synchronized in real time via `public.pinned_messages` (with auto-unpin on message removal) and browseable in the `Pinned` chat subtab.
-- **Automatic Privacy Blur on Focus Loss**: Full-viewport privacy blur shield engages immediately (`<100ms`) across both authenticated and unauthenticated screens whenever the window loses OS focus.
-- **Windows Integration & Custom Branding**: Custom multi-resolution Windows `.ico` and in-app emblem (`src/assets/app-icon.png`), DPAPI-protected local session cache (`%LOCALAPPDATA%\PrivateTalk\session.dpapi`), native Windows toast notifications with click-to-focus, and `ITaskbarList3` unread overlay badges.
+- **Messaging:** Reply to messages, edit or remove your own, and pin messages for everyone in a conversation. See typing indicators, online presence, and read receipts in real time.
+- **Media:** Send encrypted image and video attachments up to 50 MB. Supported formats are PNG, JPEG, WebP, GIF, MP4, and WebM.
+- **Groups:** Invite contacts, manage membership, and share conversation history with new members. Bloop rotates the group encryption key when a member leaves or is removed.
+- **Windows integration:** Get native notifications and unread taskbar badges. Bloop blurs its window when it loses focus.
 
-## Repository Structure
+## How Bloop handles chat data
 
-```text
-src/                              # React 19 + TypeScript WebView UI
-├── assets/app-icon.png           # Custom Bloop emblem
-├── components/
-│   ├── chat/                     # Timeline, composer, header, PinnedMessagesView, typing, media viewer
-│   ├── layout/                   # AppShell, NavRail, Sidebar
-│   └── modals/                   # AuthScreen, ProfileModal, GroupManageDrawer
-├── lib/
-│   ├── tauri-client.ts           # Typed Tauri invoke() & listen() IPC wrapper
-│   └── types.ts                  # Frontend DTOs matching Rust IPC contracts
-└── styles/globals.css            # Tailwind CSS v4 theme tokens
+The Rust core encrypts messages and attachments before sending them to Supabase and verifies incoming content before displaying it. It uses ChaCha20-Poly1305 for authenticated encryption, X25519 for key agreement, and Ed25519 for signatures. The app derives a separate credential for Supabase Auth rather than sending the raw password, and protects its local session cache with Windows DPAPI.
 
-src-tauri/                        # Rust core (crypto, Windows platform, Supabase, IPC)
-├── src/
-│   ├── commands/                 # Tauri IPC handlers (auth, contacts, conversations, messages)
-│   ├── crypto/                   # kdf.rs, keys.rs, aead.rs (zeroized primitives)
-│   ├── platform/                 # Windows DPAPI, toast notifications, ITaskbarList3 badge
-│   ├── state/media_cache.rs      # In-memory Zeroizing LRU cache (64 entries / 150 MiB max)
-│   ├── supabase/                 # Auth, PostgREST, Storage, Realtime WebSocket, LocalLoopbackStore
-│   └── lib.rs                    # AppState, privatetalk-media:// handler, IPC registration
-└── tests/                        # Crypto negative, DPAPI roundtrip, group epoch rotation tests
+End-to-end encryption applies to chat content. Supabase still handles account data, profiles, and conversation metadata. See the [data model](specs/001-private-talk-chat/data-model.md) and [project constitution](.specify/memory/constitution.md) for implementation details and security requirements.
 
-supabase/
-├── config.toml                   # Local Supabase CLI config (API :54321, DB :54322)
-└── migrations/
-    ├── 0001_private_talk_schema.sql  # Tables, CITEXT, RLS policies, RPCs, storage buckets
-    └── 0002_pinned_messages.sql      # Shared pinned_messages table, RLS, auto-unpin RPC
+## Develop locally
 
-specs/001-private-talk-chat/      # Core spec, plan, data model, contracts, quickstart
-specs/004-privacy-blur-replies-pins/  # Privacy blur, custom icon, replies, and pins spec
+### Prerequisites
+
+- 64-bit Windows 10 or 11 with Microsoft Edge WebView2 Runtime
+- Node.js 22 or newer and npm
+- Stable Rust with the `x86_64-pc-windows-msvc` target and Visual Studio Build Tools with the **Desktop development with C++** workload
+- Supabase CLI and Docker Desktop if you want to run Supabase locally
+
+### Set up and run
+
+From the repository root in PowerShell, install dependencies:
+
+```powershell
+npm ci
 ```
 
-## Prerequisites
+To use a local Supabase backend, start it and apply pending [database migrations](supabase/migrations/):
 
-- **OS**: Windows 10 (1809+) or Windows 11 (64-bit) with Microsoft Edge WebView2 Runtime
-- **Rust**: `1.85+` with `x86_64-pc-windows-msvc` target
-- **Node.js**: `22+` with `npm` (`tauri.conf.json` runs `npm run dev` and `npm run build`)
-- **Supabase**: Supabase CLI (with Docker Desktop for local development) or a hosted Supabase project
+```powershell
+supabase start
+supabase migration up --local
+supabase status
+```
 
-## Setup
+Set the project URL and the client-facing anon key in the same PowerShell session you’ll use to launch Bloop. For a hosted project, apply all repository migrations to that project and use its URL and anon key instead. Do not use a service-role key in the desktop app.
 
-1. **Install frontend dependencies**:
-   ```powershell
-   npm install
-   ```
+```powershell
+$env:PRIVATE_TALK_SUPABASE_URL = "http://127.0.0.1:54321"
+$env:PRIVATE_TALK_SUPABASE_ANON_KEY = "<anon-key>"
+npm run tauri dev
+```
 
-2. **Start Supabase & apply migrations** (for live backend mode):
-   ```powershell
-   supabase start
-   supabase db reset
-   ```
-   Or execute [`supabase/migrations/0001_private_talk_schema.sql`](supabase/migrations/0001_private_talk_schema.sql) in your Supabase project's SQL Editor.
+If neither Supabase setting is configured, an unconfigured development build uses an in-memory backend for basic local testing. Use Supabase to test messaging across app instances. Set `PRIVATE_TALK_PROFILE` to a distinct value in each shell before launching to keep local sessions separate.
 
-3. **Configure environment variables**:
-   Copy `.env.example` to `.env` (or export in your shell):
-   ```ini
-   PRIVATE_TALK_SUPABASE_URL=http://127.0.0.1:54321
-   PRIVATE_TALK_SUPABASE_ANON_KEY=your-anon-key-here
-   # Optional isolated profile directory under %LOCALAPPDATA%\PrivateTalk\<profile>\session.dpapi:
-   # PRIVATE_TALK_PROFILE=alice
-   ```
-   When `PRIVATE_TALK_SUPABASE_URL` and `PRIVATE_TALK_SUPABASE_ANON_KEY` are unset, the Rust backend runs against `LocalLoopbackStore` (an in-memory loopback store used by tests and offline local runs).
+### Build and test
 
-## Development, Build & Test
+| Command | Purpose |
+| --- | --- |
+| `npm run build` | Type-check and build the frontend. |
+| `npm test` | Run Vitest tests. |
+| `npx playwright install chromium` | Install the browser required for the UI suite. |
+| `npm run test:e2e` | Run Playwright UI tests with a mocked Tauri backend. |
+| `cargo test --manifest-path src-tauri/Cargo.toml` | Run Rust unit and integration tests. |
+| `npm run tauri build` | Build the Windows desktop bundle. |
 
-- **Run desktop app in dev mode**:
-  ```powershell
-  npm run tauri dev
-  ```
-- **Run two isolated Windows profiles locally**:
-  ```powershell
-  # Terminal 1
-  $env:PRIVATE_TALK_PROFILE="alice"; npm run tauri dev
+## Repository layout
 
-  # Terminal 2
-  $env:PRIVATE_TALK_PROFILE="bob"; npm run tauri dev -- -- --no-watch
-  ```
-- **Typecheck & build frontend bundle**:
-  ```powershell
-  npm run build
-  ```
-- **Build production Tauri bundle**:
-  ```powershell
-  npm run tauri build
-  ```
-- **Run Rust security & integration tests**:
-  ```powershell
-  cargo test --manifest-path src-tauri/Cargo.toml
-  ```
-- **Run frontend test runner** (currently no test files exist under `src/`):
-  ```powershell
-  npm test
-  ```
-
-## Specifications & Governance
-
-Project governance is defined in [`.specify/memory/constitution.md`](.specify/memory/constitution.md), and feature contracts/validation scenarios live under [`specs/001-private-talk-chat/`](specs/001-private-talk-chat/).
+- [`src/`](src/) contains the React, TypeScript, and Tailwind CSS frontend.
+- [`src-tauri/`](src-tauri/) contains the Tauri v2 app, Rust cryptography, Supabase client, and Windows integrations.
+- [`supabase/`](supabase/) contains local backend configuration and PostgreSQL migrations.
+- [`specs/`](specs/) contains feature specifications, contracts, and validation scenarios. Start with the [core chat quickstart](specs/001-private-talk-chat/quickstart.md).
