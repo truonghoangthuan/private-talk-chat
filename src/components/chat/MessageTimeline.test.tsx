@@ -69,6 +69,13 @@ it("gives the earlier-history button a themed keyboard focus outline", () => {
   expect(button).toContain("focus-visible:outline-[var(--text-primary)]");
 });
 
+it("gives the new-message jump button a themed keyboard focus outline", () => {
+  const markup = renderToStaticMarkup(<NewMessageJumpButton count={2} onClick={() => {}} />);
+
+  expect(markup).toContain("focus-visible:outline-2");
+  expect(markup).toContain("focus-visible:outline-[var(--text-primary)]");
+});
+
 it.each([
   [1, "1 new message"],
   [3, "3 new messages"],

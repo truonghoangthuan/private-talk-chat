@@ -41,6 +41,8 @@ interface MessageTimelineProps {
   onAutoEditConsumed?: () => void;
 }
 
+const jumpButtonFocusClasses = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)]";
+
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
   const label = count === 1 ? "1 new message" : `${count} new messages`;
   return (
@@ -48,7 +50,7 @@ export function NewMessageJumpButton({ count, onClick }: { count: number; onClic
       type="button"
       onClick={onClick}
       aria-label={`${label}, jump to latest`}
-      className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#6366F1] text-white text-xs font-medium shadow-lg hover:bg-[#6366F1]/90 active:scale-95 transition-all duration-150"
+      className={`animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#6366F1] text-white text-xs font-medium shadow-lg hover:bg-[#6366F1]/90 active:scale-95 transition-all duration-150 ${jumpButtonFocusClasses}`}
     >
       <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
       {label}
@@ -250,7 +252,7 @@ export function MessageTimeline({
           onClick={jumpToLatest}
           title="Scroll to bottom"
           aria-label="Scroll to bottom"
-          className="animate-slide-up-fade absolute bottom-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] shadow-lg hover:text-[#6366F1] hover:border-[#6366F1]/40 active:scale-95 transition-all duration-150"
+          className={`animate-slide-up-fade absolute bottom-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] shadow-lg hover:text-[#6366F1] hover:border-[#6366F1]/40 active:scale-95 transition-all duration-150 ${jumpButtonFocusClasses}`}
         >
           <ArrowDown className="w-4 h-4" />
         </button>
