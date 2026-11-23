@@ -50,6 +50,9 @@ export function PinnedMessagesView({
             aria-label="Filter pinned messages"
             className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
           />
+          <span role="status" className="sr-only">
+            {`${filteredMessages.length} pinned ${filteredMessages.length === 1 ? "message" : "messages"}`}
+          </span>
         </div>
       )}
       {filteredMessages.length === 0 && (
