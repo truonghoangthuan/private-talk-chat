@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: announce Quick Switcher filter result counts to screen readers (issue #180)
+
 - fix: announce pinned-message filter result counts to screen readers (issue #178)
 
 - fix: show keyboard focus on conversation search buttons (issue #176)

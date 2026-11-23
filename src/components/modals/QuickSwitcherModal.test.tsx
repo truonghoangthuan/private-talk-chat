@@ -20,6 +20,10 @@ it("explains when there are no conversations to switch to", () => {
   expect(markup).not.toContain("No conversations match");
 });
 
+it("mounts an empty status before the user starts filtering", () => {
+  expect(renderEmptySwitcher()).toMatch(/<span[^>]*role="status"[^>]*><\/span>/);
+});
+
 it("offers a named close button even without conversation results", () => {
   expect(renderEmptySwitcher()).toMatch(/<button\b[^>]*type="button"[^>]*aria-label="Close Quick Switcher"/);
 });

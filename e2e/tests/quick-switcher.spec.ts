@@ -28,6 +28,22 @@ test("Quick Switcher wraps a long no-match query without horizontal scrolling", 
   expect(await emptyState.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 });
 
+test("Quick Switcher announces only the filtered result count", async ({ page }) => {
+  await login(page);
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "Jump to conversation" });
+  const input = dialog.getByRole("textbox");
+  const status = dialog.getByRole("status");
+  await expect(status).toBeAttached();
+  await expect(status).toBeEmpty();
+  await input.fill("Bob");
+  await expect(status).toHaveText("1 conversation found.");
+  await input.fill("no such conversation");
+  await expect(status).toHaveText("No conversations found.");
+  await input.fill("   ");
+  await expect(status).toBeEmpty();
+});
+
 test("Quick Switcher can be closed from its keyboard-focusable close button", async ({ page }) => {
   await login(page);
   await page.keyboard.press("Control+k");
