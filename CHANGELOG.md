@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: keep Keyboard Shortcuts help readable in narrow windows (issue #184)
+
 - fix: expose conversation message search as a named screen-reader landmark (issue #182)
 
 - fix: announce Quick Switcher filter result counts to screen readers (issue #180)

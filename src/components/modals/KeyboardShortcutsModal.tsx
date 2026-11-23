@@ -48,10 +48,10 @@ export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps)
           {KEYBOARD_SHORTCUTS.map((entry) => (
             <li
               key={entry.keys}
-              className="flex items-start justify-between gap-4 text-xs"
+              className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-xs"
             >
-              <span className="text-[var(--text-muted)] leading-5">{entry.description}</span>
-              <kbd className="shrink-0 px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] font-mono font-medium text-[var(--text-primary)] whitespace-nowrap">
+              <span className="min-w-0 flex-[1_1_8rem] wrap-anywhere text-[var(--text-muted)] leading-5">{entry.description}</span>
+              <kbd className="max-w-full shrink-0 wrap-anywhere px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] font-mono font-medium text-[var(--text-primary)]">
                 {entry.keys}
               </kbd>
             </li>
