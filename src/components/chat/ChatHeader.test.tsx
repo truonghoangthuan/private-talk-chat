@@ -35,7 +35,7 @@ it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (
 });
 
 it.each(["comfortable", "compact"] as const)(
-  "exposes a stable compact-spacing toggle name in %s mode",
+  "names header actions explicitly in %s mode",
   (density) => {
     const markup = renderToStaticMarkup(
       <ChatHeader
@@ -55,9 +55,12 @@ it.each(["comfortable", "compact"] as const)(
         onOpenGroupDrawer={() => {}}
         density={density}
         onToggleDensity={() => {}}
+        onExportConversation={() => {}}
       />,
     );
 
+    expect(markup).toMatch(/<button[^>]*aria-label="Export conversation"[^>]*>/);
+    expect(markup).toMatch(/<button(?=[^>]*aria-label="Search in conversation")(?=[^>]*aria-pressed="false")[^>]*>/);
     expect(markup).toMatch(new RegExp(
       `<button(?=[^>]*aria-label="Compact message spacing")(?=[^>]*aria-pressed="${density === "compact"}")[^>]*>`,
     ));

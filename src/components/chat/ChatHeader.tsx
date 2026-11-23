@@ -141,6 +141,7 @@ export function ChatHeader({
           <button
             type="button"
             onClick={onExportConversation}
+            aria-label="Export conversation"
             title="Export conversation to a .txt file"
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
@@ -151,6 +152,7 @@ export function ChatHeader({
         <button
           type="button"
           onClick={onToggleSearch}
+          aria-label="Search in conversation"
           aria-pressed={searchOpen}
           title="Search in conversation"
           className={`p-1.5 rounded-lg transition-colors ${

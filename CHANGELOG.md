@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: explicitly name the conversation header search and export buttons for screen readers (issue #198)
+
 - fix: prevent redundant avatar announcements in the conversation header (issue #196)
 
 - fix: explicitly label conversation search navigation and close buttons for screen readers (issue #194)
