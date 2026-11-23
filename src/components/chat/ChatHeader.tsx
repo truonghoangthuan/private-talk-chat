@@ -71,12 +71,12 @@ export function ChatHeader({
           {!conversation.is_group && peer?.avatar_url && !avatarFailed ? (
             <img
               src={peer.avatar_url}
-              alt={title}
+              alt=""
               onError={() => setAvatarFailed(true)}
               className="w-9 h-9 rounded-full object-cover"
             />
           ) : (
-            <div className="w-9 h-9 rounded-full bg-[#6366F1]/15 text-[#6366F1] text-xs font-semibold flex items-center justify-center">
+            <div aria-hidden="true" className="w-9 h-9 rounded-full bg-[#6366F1]/15 text-[#6366F1] text-xs font-semibold flex items-center justify-center">
               {conversation.is_group ? (
                 <Users className="w-4 h-4" />
               ) : (
@@ -85,6 +85,7 @@ export function ChatHeader({
             </div>
           )}
           <span
+            aria-hidden="true"
             className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
               isOnline ? "bg-[#10B981]" : "bg-slate-500"
             }`}

@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: prevent redundant avatar announcements in the conversation header (issue #196)
+
 - fix: explicitly label conversation search navigation and close buttons for screen readers (issue #194)
 
 - fix: expose the dark theme toggle's on/off state to screen readers (issue #192)
