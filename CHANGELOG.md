@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: name the profile avatar action and describe its unread message count for screen readers (issue #188)
+
 - fix: give the compact message spacing toggle a stable accessible name (issue #186)
 
 - fix: keep Keyboard Shortcuts help readable in narrow windows (issue #184)
