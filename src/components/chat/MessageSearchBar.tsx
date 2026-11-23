@@ -58,13 +58,7 @@ export function MessageSearchBar({
     setActiveIndex((cur) => (cur + delta + matches.length) % matches.length);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-      return;
-    }
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
       stepMatch(e.shiftKey ? -1 : 1);
@@ -82,7 +76,15 @@ export function MessageSearchBar({
   };
 
   return (
-    <div className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center gap-2">
+    <div
+      className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center gap-2"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
       <input
         ref={inputRef}
@@ -90,7 +92,7 @@ export function MessageSearchBar({
         type="text"
         value={query}
         onChange={(e) => updateQuery(e.target.value)}
-        onKeyDown={handleKeyDown}
+        onKeyDown={handleInputKeyDown}
         placeholder="Search in conversation..."
         aria-label="Search in conversation"
         className="flex-1 min-w-0 bg-transparent text-sm focus:outline-none placeholder:text-[var(--text-muted)]"

@@ -45,6 +45,23 @@ test.describe("messaging", () => {
     await expect(page.getByTitle("Next match")).toBeDisabled();
   });
 
+  test("Escape closes conversation search from a focused result control", async ({ page }) => {
+    await login(page);
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await expect(page.getByText("Hey Alice!")).toBeVisible();
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("textbox", { name: "Search in conversation" });
+    await search.fill("Hey");
+    await expect(page.locator("mark").first()).toBeVisible();
+
+    const next = page.getByTitle("Next match");
+    await next.focus();
+    await expect(next).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
+    await expect(page.locator("mark")).toHaveCount(0);
+  });
+
   test("the pinned filter stays editable after unpinning its only match", async ({ page }) => {
     await login(page);
     await conversationRow(page, "Hey, are we still on for tomorrow").click();

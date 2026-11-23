@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: let Escape close conversation search while a search button has keyboard focus (issue #142)
+
 - fix: reveal mute, mark unread, and pin actions when keyboard focus enters a sidebar conversation row (issue #140)
 
 - fix: make Quick Switcher results work with Enter, Space, and completed clicks, and let Escape dismiss from a focused result (issue #138)
