@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: expose the dark theme toggle's on/off state to screen readers (issue #192)
+
 - fix: give the sidebar unread filter a stable accessible name and expose its exact count (issue #190)
 
 - fix: name the profile avatar action and describe its unread message count for screen readers (issue #188)

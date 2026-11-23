@@ -87,6 +87,8 @@ export function NavRail({
       <div className="flex flex-col items-center gap-3">
         <button
           onClick={onToggleTheme}
+          aria-label="Dark theme"
+          aria-pressed={darkMode}
           className="w-10 h-10 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
           title={darkMode ? "Switch to light theme" : "Switch to dark theme"}
         >
