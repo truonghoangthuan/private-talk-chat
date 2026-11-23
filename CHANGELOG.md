@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: announce whether the composer requires Ctrl or Command plus Enter to send (issue #222)
+
 - fix: announce whether the composer emoji picker is open to screen readers (issue #220)
 
 - fix: give the message composer textbox an explicit screen-reader label (issue #218)
