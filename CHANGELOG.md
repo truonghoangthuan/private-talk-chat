@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: keep Quick Switcher shortcuts from interrupting IME candidate selection (issue #152)
+
 - fix: keep conversation search shortcuts from interrupting IME candidate selection (issue #150)
 
 - fix: make Keyboard Shortcuts help scroll in short windows without hiding Close (issue #148)
