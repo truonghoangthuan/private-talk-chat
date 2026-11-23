@@ -53,7 +53,7 @@ export function PinnedMessagesView({
         </div>
       )}
       {filteredMessages.length === 0 && (
-        <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
+        <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
           No pinned messages match "{query.trim()}".
         </div>
       )}

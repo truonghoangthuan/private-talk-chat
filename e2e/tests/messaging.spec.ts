@@ -126,6 +126,15 @@ test.describe("messaging", () => {
     await page.getByRole("button", { name: "Unpin", exact: true }).click();
     await expect(page.getByText('No pinned messages match "Hey Alice!".')).toBeVisible();
     await expect(filter).toBeVisible();
+    await page.setViewportSize({ width: 720, height: 600 });
+    const longQuery = "noMatch".repeat(30);
+    await filter.fill(longQuery);
+    const emptyState = page.getByText(`No pinned messages match "${longQuery}".`, { exact: true });
+    await expect(emptyState).toBeVisible();
+    await expect.poll(() => emptyState.evaluate((element) =>
+      element.scrollWidth - element.clientWidth,
+    )).toBe(0);
+
     await filter.clear();
     await expect(page.getByRole("button", { name: "Jump to message" })).toHaveCount(1);
   });

@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: wrap long no-match queries in the Pinned tab (issue #164)
+
 - fix: keep Quick Switcher results scrollable in short windows (issue #162)
 
 - fix: keep pinned-message actions readable alongside long display names (issue #160)
