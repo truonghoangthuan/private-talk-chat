@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- feat: clear an in-conversation search without closing the search bar (issue #133)
+
 - feat: select or clear all matching contacts in the new group picker without changing selections outside the filter (issue #127)
 
 - feat: add `Ctrl`/`Cmd` + `B` / `I` / `Shift+X` keyboard shortcuts to the message composer to toggle inline Markdown-style formatting (`**bold**`, `*italic*`, `~~strikethrough~~`) on the current text selection, matching the Google Docs/Word/Slack text-editor convention — the same three markers the message bubble already renders (issue #113) previously had no way to apply other than typing the literal asterisks/tildes by hand. With a selection, wraps it in the marker, or un-wraps it (toggle back off) if it's already wrapped by that exact marker; with no selection, inserts an empty marker pair with the caret left in between, ready to type. New pure `resolveComposerFormatShortcut`/`toggleInlineFormatMarker` helpers plus an `INLINE_FORMAT_MARKERS` constant; listed in the existing Keyboard Shortcuts help modal (issue #48). Client-side only, pure text manipulation in the composer's own textarea state — no new backend/IPC surface, no change to the message wire format (issue #125)

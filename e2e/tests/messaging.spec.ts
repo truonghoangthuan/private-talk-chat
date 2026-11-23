@@ -26,6 +26,25 @@ test.describe("messaging", () => {
     await expect(composer).toHaveValue("");
   });
 
+  test("clearing search removes highlights and returns focus without closing it", async ({ page }) => {
+    await login(page);
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await expect(page.getByText("Hey Alice!")).toBeVisible();
+    await page.keyboard.press("Control+f");
+
+    const search = page.getByRole("textbox", { name: "Search in conversation" });
+    const clear = page.getByRole("button", { name: "Clear search query" });
+    await expect(clear).toHaveCount(0);
+    await search.fill("Hey");
+    await expect(page.locator("mark").first()).toBeVisible();
+    await clear.click({ timeout: 3000 });
+    await expect(search).toHaveValue("");
+    await expect(search).toBeFocused();
+    await expect(page.locator("mark")).toHaveCount(0);
+    await expect(clear).toHaveCount(0);
+    await expect(page.getByTitle("Next match")).toBeDisabled();
+  });
+
   test("switching conversations loads the other conversation's history", async ({
     page,
   }) => {
