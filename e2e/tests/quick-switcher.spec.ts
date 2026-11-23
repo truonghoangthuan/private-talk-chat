@@ -7,7 +7,7 @@ test("Quick Switcher keeps results scrollable below the search field in a short 
   await page.keyboard.press("Control+k");
   const dialog = page.getByRole("dialog", { name: "Jump to conversation" });
   const input = dialog.getByRole("textbox");
-  const results = dialog.getByRole("button");
+  const results = dialog.getByRole("button").filter({ hasNotText: /^$/ });
   await expect(results).toHaveCount(2);
 
   await expect(dialog).toBeInViewport({ ratio: 1 });
@@ -28,12 +28,26 @@ test("Quick Switcher wraps a long no-match query without horizontal scrolling", 
   expect(await emptyState.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 });
 
+test("Quick Switcher can be closed from its keyboard-focusable close button", async ({ page }) => {
+  await login(page);
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "Jump to conversation" });
+  const close = dialog.getByRole("button", { name: "Close Quick Switcher" });
+  await expect(close).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByPlaceholder("Write an encrypted message...")).toBeHidden();
+});
+
 for (const key of ["Enter", "Space", "Escape"]) {
   test(`Quick Switcher handles ${key} on a focused result`, async ({ page }) => {
     await login(page);
     await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Jump to conversation" });
     await dialog.getByRole("textbox").fill("Sounds good");
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await expect(dialog.getByRole("button", { name: /Sounds good/ })).toBeFocused();
     await page.keyboard.press(key);

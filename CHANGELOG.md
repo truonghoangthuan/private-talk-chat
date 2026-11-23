@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- feat: add a keyboard-accessible close button to the Quick Switcher (issue #172)
+
 - fix: distinguish an empty Quick Switcher from no search matches (issue #170)
 
 - fix: show keyboard focus on the conversation search field (issue #168)
