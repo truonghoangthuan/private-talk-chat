@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   clampSidebarWidth,
   loadSidebarWidth,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
   saveSidebarWidth,
 } from "../../lib/ui-polish";
 
@@ -13,8 +15,10 @@ interface AppShellProps {
 
 /** Fixed width of the icon rail; the drag handle computes sidebar width relative to it. */
 const RAIL_WIDTH_PX = 64;
+const KEYBOARD_RESIZE_STEP_PX = 16;
 
 export function AppShell({ rail, sidebar, stage }: AppShellProps) {
+  const sidebarId = useId();
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
   const [isResizing, setIsResizing] = useState(false);
   const widthRef = useRef(sidebarWidth);
@@ -49,6 +53,7 @@ export function AppShell({ rail, sidebar, stage }: AppShellProps) {
         {rail}
       </aside>
       <aside
+        id={sidebarId}
         style={{ width: sidebarWidth }}
         className="shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 flex flex-col"
       >
@@ -58,12 +63,34 @@ export function AppShell({ rail, sidebar, stage }: AppShellProps) {
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize sidebar"
-        title="Drag to resize sidebar"
+        aria-controls={sidebarId}
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        aria-valuenow={sidebarWidth}
+        aria-valuetext={`${sidebarWidth} pixels`}
+        tabIndex={0}
+        title="Drag or use Left and Right arrow keys to resize sidebar"
+        onKeyDown={(e) => {
+          let nextWidth: number;
+          switch (e.key) {
+            case "ArrowLeft": nextWidth = sidebarWidth - KEYBOARD_RESIZE_STEP_PX; break;
+            case "ArrowRight": nextWidth = sidebarWidth + KEYBOARD_RESIZE_STEP_PX; break;
+            case "Home": nextWidth = MIN_SIDEBAR_WIDTH; break;
+            case "End": nextWidth = MAX_SIDEBAR_WIDTH; break;
+            default: return;
+          }
+          e.preventDefault();
+          nextWidth = clampSidebarWidth(nextWidth);
+          if (nextWidth !== sidebarWidth) {
+            setSidebarWidth(nextWidth);
+            saveSidebarWidth(nextWidth);
+          }
+        }}
         onMouseDown={(e) => {
           e.preventDefault();
           setIsResizing(true);
         }}
-        className="w-1 shrink-0 cursor-col-resize hover:bg-[#6366F1]/40 active:bg-[#6366F1]/60 transition-colors"
+        className="w-1 shrink-0 cursor-col-resize hover:bg-[#6366F1]/40 active:bg-[#6366F1]/60 focus-visible:bg-[#6366F1] transition-colors"
       />
       <main className="flex-1 min-w-0 flex flex-col bg-[var(--bg-canvas)]">
         {stage}

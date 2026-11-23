@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: let keyboard users resize the conversation sidebar from its divider (issue #154)
+
 - fix: keep Quick Switcher shortcuts from interrupting IME candidate selection (issue #152)
 
 - fix: keep conversation search shortcuts from interrupting IME candidate selection (issue #150)
