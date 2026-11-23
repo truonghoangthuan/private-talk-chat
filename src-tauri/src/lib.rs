@@ -23,7 +23,18 @@ pub fn init_tracing() {
         .try_init();
 }
 
-/// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` strictly from Rust memory.
+pub fn parse_media_uri_path(uri_path: &str) -> Result<(Uuid, Uuid), StatusCode> {
+    let trimmed = uri_path.trim_start_matches('/');
+    let mut parts = trimmed.split('/');
+    let conv_part = parts.next().unwrap_or("");
+    let msg_part = parts.next().unwrap_or("");
+    match (Uuid::parse_str(conv_part), Uuid::parse_str(msg_part)) {
+        (Ok(c), Ok(m)) => Ok((c, m)),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+/// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` synchronously from RAM cache.
 pub fn handle_media_protocol(
     state: &AppState,
     uri_path: &str,
@@ -35,16 +46,14 @@ pub fn handle_media_protocol(
             .expect("valid response");
     }
 
-    let trimmed = uri_path.trim_start_matches('/');
-    let mut parts = trimmed.split('/');
-    let conv_part = parts.next().unwrap_or("");
-    let msg_part = parts.next().unwrap_or("");
-
-    let (Ok(conv_id), Ok(msg_id)) = (Uuid::parse_str(conv_part), Uuid::parse_str(msg_part)) else {
-        return Response::builder()
-            .status(StatusCode::BAD_REQUEST)
-            .body(Vec::new())
-            .expect("valid response");
+    let (conv_id, msg_id) = match parse_media_uri_path(uri_path) {
+        Ok(ids) => ids,
+        Err(status) => {
+            return Response::builder()
+                .status(status)
+                .body(Vec::new())
+                .expect("valid response");
+        }
     };
 
     match state.media_cache.get(conv_id, msg_id) {
@@ -80,9 +89,58 @@ pub fn run() {
                 );
             }
         })
-        .register_uri_scheme_protocol("privatetalk-media", |ctx, request| {
-            let state = ctx.app_handle().state::<AppState>();
-            handle_media_protocol(&state, request.uri().path())
+        .register_asynchronous_uri_scheme_protocol("privatetalk-media", |ctx, request, responder| {
+            let app_handle = ctx.app_handle().clone();
+            let state = app_handle.state::<AppState>();
+            if state.active_session().is_err() {
+                responder.respond(
+                    Response::builder()
+                        .status(StatusCode::FORBIDDEN)
+                        .body(Vec::new())
+                        .expect("valid response"),
+                );
+                return;
+            }
+            let (conv_id, msg_id) = match parse_media_uri_path(request.uri().path()) {
+                Ok(ids) => ids,
+                Err(status) => {
+                    responder.respond(
+                        Response::builder()
+                            .status(status)
+                            .body(Vec::new())
+                            .expect("valid response"),
+                    );
+                    return;
+                }
+            };
+            if let Some(entry) = state.media_cache.get(conv_id, msg_id) {
+                responder.respond(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, entry.mime_type)
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .body(entry.bytes.to_vec())
+                        .expect("valid response"),
+                );
+                return;
+            }
+
+            tauri::async_runtime::spawn(async move {
+                let state = app_handle.state::<AppState>();
+                let resp = match commands::messages::load_verified_media_bytes(&state, conv_id, msg_id).await {
+                    Ok((entry, _)) => Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, entry.mime_type)
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .body(entry.bytes.to_vec())
+                        .expect("valid response"),
+                    Err(_) => Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .body(Vec::new())
+                        .expect("valid response"),
+                };
+                responder.respond(resp);
+            });
         })
         .invoke_handler(tauri::generate_handler![
             commands::auth::auth_register,
@@ -107,11 +165,13 @@ pub fn run() {
             commands::messages::message_unpin,
             commands::messages::message_list_pinned,
             commands::messages::message_mark_seen,
+            commands::messages::message_save_attachment,
+            commands::messages::message_copy_image,
             commands::messages::typing_set_status,
+            commands::messages::realtime_set_active_conversation,
             commands::updater::update_get_status,
             commands::updater::update_check,
             commands::updater::update_install,
-            commands::window_focus_conversation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bloop application");

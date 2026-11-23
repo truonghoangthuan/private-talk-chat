@@ -1,45 +1,29 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Download, Loader2, Minus, Plus, X } from "lucide-react";
+import { tauriClient } from "../../lib/tauri-client";
 import type { MediaAttachmentDto } from "../../lib/types";
 import {
   MAX_LIGHTBOX_ZOOM,
   MIN_LIGHTBOX_ZOOM,
-  canCopyImageMimeTypeDirectly,
-  sanitizeAttachmentDownloadFilename,
   shouldOpenMediaLightbox,
   stepLightboxZoom,
-  triggerBlobDownload,
   toggleDoubleClickZoom,
   zoomFromWheelDelta,
 } from "../../lib/ui-polish";
 
 interface MediaViewerProps {
+  conversationId: string;
+  messageId: string;
   attachment: MediaAttachmentDto;
   isOwn?: boolean;
 }
 
-// Re-encodes an arbitrary image Blob to PNG via an offscreen canvas, for
-// MIME types `canCopyImageMimeTypeDirectly` doesn't trust the OS
-// clipboard to accept as-is (e.g. `image/webp`, `image/gif`). Not a pure
-// helper — `createImageBitmap`/`canvas` require a real browser/webview —
-// so it stays local to this component rather than in `ui-polish.ts`.
-async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
-  const bitmap = await createImageBitmap(blob);
-  const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("canvas_context_unavailable");
-  ctx.drawImage(bitmap, 0, 0);
-  return await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((pngBlob) => {
-      if (pngBlob) resolve(pngBlob);
-      else reject(new Error("png_conversion_failed"));
-    }, "image/png");
-  });
-}
-
-export function MediaViewer({ attachment, isOwn = false }: MediaViewerProps) {
+export function MediaViewer({
+  conversationId,
+  messageId,
+  attachment,
+  isOwn = false,
+}: MediaViewerProps) {
   const isVideo = attachment.mime_type.startsWith("video/");
   const isExpandable = shouldOpenMediaLightbox(attachment.mime_type);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -48,22 +32,12 @@ export function MediaViewer({ attachment, isOwn = false }: MediaViewerProps) {
   const [copyingImage, setCopyingImage] = useState(false);
   const [imageCopied, setImageCopied] = useState(false);
 
-  // Saves the already-decrypted attachment back to disk (issue #119) by
-  // re-fetching it from the app's own `privatetalk-media://` cache (the
-  // same URL already powering the inline `<img>`/`<video>` above — no new
-  // Tauri IPC surface, no plaintext ever touches a server) and handing the
-  // bytes to the browser's native "save as" flow. Best-effort: a failed
-  // fetch (e.g. the decrypted-media cache entry already evicted) is
-  // swallowed rather than surfacing a blocking error for a convenience action.
   const handleDownload = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (downloading) return;
     setDownloading(true);
     try {
-      const response = await fetch(attachment.media_url);
-      if (!response.ok) throw new Error("attachment_fetch_failed");
-      const blob = await response.blob();
-      triggerBlobDownload(blob, sanitizeAttachmentDownloadFilename(attachment.file_name));
+      await tauriClient.messageSaveAttachment(conversationId, messageId);
     } catch {
       // Nothing actionable to recover from; the media stays viewable inline.
     } finally {
@@ -71,36 +45,16 @@ export function MediaViewer({ attachment, isOwn = false }: MediaViewerProps) {
     }
   };
 
-  // Copies an already-decrypted image attachment straight to the OS
-  // clipboard (issue #123) — same re-fetch-from-cache pattern as
-  // `handleDownload` above, but handing the bytes to `navigator.clipboard`
-  // instead of a "save as" dialog, so a screenshot or photo shared in chat
-  // can be pasted straight into another app without a manual
-  // download-then-reopen round trip. Formats the clipboard doesn't
-  // reliably accept directly (`canCopyImageMimeTypeDirectly`) are
-  // re-encoded to PNG via an offscreen canvas first. Best-effort:
-  // clipboard permission issues, an unsupported browser API, or a failed
-  // conversion are all swallowed rather than surfacing a blocking error
-  // for a convenience action.
   const handleCopyImage = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (copyingImage) return;
     setCopyingImage(true);
     try {
-      const response = await fetch(attachment.media_url);
-      if (!response.ok) throw new Error("attachment_fetch_failed");
-      let blob = await response.blob();
-      if (!canCopyImageMimeTypeDirectly(blob.type)) {
-        blob = await convertImageBlobToPng(blob);
-      }
-      await navigator.clipboard.write([
-        new ClipboardItem({ [blob.type]: blob }),
-      ]);
+      await tauriClient.messageCopyImage(conversationId, messageId);
       setImageCopied(true);
       setTimeout(() => setImageCopied(false), 1500);
     } catch {
-      // Clipboard unavailable, permission denied, or conversion failed;
-      // the image stays viewable/downloadable via the other controls.
+      // Clipboard unavailable or decoding failed; image stays downloadable.
     } finally {
       setCopyingImage(false);
     }

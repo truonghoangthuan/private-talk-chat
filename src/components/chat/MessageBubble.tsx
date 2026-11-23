@@ -428,7 +428,14 @@ export function MessageBubble({
                   )}
                 </p>
               )}
-              {message.attachment && <MediaViewer attachment={message.attachment} isOwn={isOwn} />}
+              {message.attachment && (
+                <MediaViewer
+                  conversationId={message.conversation_id}
+                  messageId={message.id}
+                  attachment={message.attachment}
+                  isOwn={isOwn}
+                />
+              )}
             </>
           )}
         </div>

@@ -9,8 +9,8 @@ use private_talk_lib::commands::conversations::{
     conversation_start_direct_core,
 };
 use private_talk_lib::commands::messages::{
-    message_edit_core, message_list_core, message_mark_seen_core, message_remove_core,
-    message_send_core,
+    load_verified_media_bytes, message_edit_core, message_list_core, message_mark_seen_core,
+    message_remove_core, message_send_core,
 };
 use private_talk_lib::commands::{compute_total_unread, AppState};
 use private_talk_lib::crypto::aead::DecryptionStatus;
@@ -198,7 +198,8 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
         assert!(raw_row.media_object_path.is_none());
     }
 
-    // Host Alice leaves -> host transfers to earliest-joined remaining member (Bob) and epoch rotates to 3
+    // Host Alice leaves -> host transfers to earliest-joined remaining member (Bob),
+    // leaver does NOT generate epoch 3 key (needs_rekey = true), and Bob auto-rekeys on first send.
     conversation_leave_group_core(&alice_state, &group.id)
         .await
         .expect("alice leaves");
@@ -209,9 +210,55 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
             .values()
             .find(|c| c.id.to_string() == group.id)
             .expect("group remains");
-        assert_eq!(conv.current_epoch, 3);
+        assert_eq!(conv.current_epoch, 2);
+        assert!(conv.needs_rekey);
         assert_eq!(conv.host_id.map(|id| id.to_string()), Some(bob.id.clone()));
     }
+    let alice_after_leave = alice_state.active_session().expect("alice session");
+    assert!(
+        !alice_after_leave
+            .cached_epoch_keys
+            .keys()
+            .any(|k| k.starts_with(&format!("{}:", group.id))),
+        "leaver must scrub local epoch keys for left group"
+    );
+
+    // Non-member Alice and removed Charlie cannot leave again (NOT_A_MEMBER).
+    assert!(conversation_leave_group_core(&alice_state, &group.id).await.is_err());
+    assert!(conversation_leave_group_core(&charlie_state, &group.id).await.is_err());
+
+    // Bob sends post-leave message -> automatically rotates epoch to 3 and clears needs_rekey.
+    let msg3 = message_send_core(
+        &bob_state,
+        &group.id,
+        Some("Epoch 3 post-leave secret".into()),
+        None,
+        None,
+    )
+    .await
+    .expect("bob auto-rekeys and sends msg3");
+    assert_eq!(msg3.epoch, 3);
+    {
+        let store = shared_backend.local_store.lock().expect("store lock");
+        let conv = store
+            .conversations
+            .values()
+            .find(|c| c.id.to_string() == group.id)
+            .expect("group remains");
+        assert_eq!(conv.current_epoch, 3);
+        assert!(!conv.needs_rekey);
+    }
+
+    // Departing Alice fails closed on post-leave epoch 3 message.
+    let alice_msgs_post_leave = message_list_core(&alice_state, &group.id, 50, None)
+        .await
+        .expect("alice list");
+    let msg3_for_alice = alice_msgs_post_leave
+        .iter()
+        .find(|m| m.id == msg3.id)
+        .expect("msg3 entry");
+    assert_eq!(msg3_for_alice.status, DecryptionStatus::VerificationFailed);
+    assert!(msg3_for_alice.text.is_none());
 
     // Bob re-logins fresh and still unwraps historical & epoch 3 keys
     let bob_relogin = AppState::new_for_test(dir.path().join("bob2.dpapi"), shared_backend);
@@ -229,6 +276,98 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
         .expect("bob relogin reads messages");
     assert_eq!(bob_relogin_msgs[0].text.as_deref(), Some("Epoch 1 edited"));
     assert!(bob_relogin_msgs[1].is_removed);
+    assert_eq!(
+        bob_relogin_msgs[2].text.as_deref(),
+        Some("Epoch 3 post-leave secret")
+    );
+}
+
+#[tokio::test]
+async fn concurrent_post_leave_senders_converge_on_single_epoch() {
+    let dir = tempdir().expect("temp dir");
+    let shared_backend = SupabaseClient::new_local();
+
+    let alice_state = AppState::new_for_test(dir.path().join("a.dpapi"), shared_backend.clone());
+    let bob_state = AppState::new_for_test(dir.path().join("b.dpapi"), shared_backend.clone());
+    let charlie_state = AppState::new_for_test(dir.path().join("c.dpapi"), shared_backend.clone());
+
+    let _alice = auth_register_core(
+        &alice_state,
+        RegisterArgs {
+            username: "alice_race".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let bob = auth_register_core(
+        &bob_state,
+        RegisterArgs {
+            username: "bob_race".into(),
+            password: "bob-password-123".into(),
+            display_name: "Bob".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let charlie = auth_register_core(
+        &charlie_state,
+        RegisterArgs {
+            username: "charlie_race".into(),
+            password: "charlie-password-123".into(),
+            display_name: "Charlie".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    contact_add_by_username_core(&alice_state, "bob_race")
+        .await
+        .unwrap();
+    contact_add_by_username_core(&alice_state, "charlie_race")
+        .await
+        .unwrap();
+
+    let group = conversation_create_group_core(
+        &alice_state,
+        "Concurrent Rekey",
+        vec![bob.id.clone(), charlie.id.clone()],
+    )
+    .await
+    .unwrap();
+
+    conversation_leave_group_core(&alice_state, &group.id)
+        .await
+        .expect("alice leaves");
+
+    let (res_bob, res_charlie) = tokio::join!(
+        message_send_core(&bob_state, &group.id, Some("From Bob".into()), None, None),
+        message_send_core(
+            &charlie_state,
+            &group.id,
+            Some("From Charlie".into()),
+            None,
+            None
+        )
+    );
+    let m_bob = res_bob.expect("bob send");
+    let m_charlie = res_charlie.expect("charlie send");
+    assert_eq!(m_bob.epoch, 2);
+    assert_eq!(m_charlie.epoch, 2);
+
+    let bob_view = message_list_core(&bob_state, &group.id, 50, None)
+        .await
+        .unwrap();
+    let charlie_view = message_list_core(&charlie_state, &group.id, 50, None)
+        .await
+        .unwrap();
+    assert_eq!(bob_view.len(), 2);
+    assert_eq!(charlie_view.len(), 2);
+    assert!(bob_view.iter().all(|m| m.status == DecryptionStatus::Verified));
+    assert!(charlie_view
+        .iter()
+        .all(|m| m.status == DecryptionStatus::Verified));
 }
 
 #[tokio::test]
@@ -342,6 +481,14 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
     assert_eq!(bob_msgs.len(), 1);
     let url = &bob_msgs[0].attachment.as_ref().expect("att").media_url;
     let uri_path = url.trim_start_matches("privatetalk-media://localhost");
+    // Lazy media loading: cache miss until requested, then load_verified_media_bytes populates cache.
+    assert_eq!(handle_media_protocol(&bob_state, uri_path).status().as_u16(), 404);
+    let cid_uuid = uuid::Uuid::parse_str(&conv1.id).unwrap();
+    let mid_uuid = uuid::Uuid::parse_str(&sent.id).unwrap();
+    let (loaded_entry, _) = load_verified_media_bytes(&bob_state, cid_uuid, mid_uuid)
+        .await
+        .expect("lazy load decrypts media");
+    assert_eq!(loaded_entry.bytes.as_slice(), plain_media);
     let proto_resp = handle_media_protocol(&bob_state, uri_path);
     assert_eq!(proto_resp.status().as_u16(), 200);
     assert_eq!(proto_resp.body().as_slice(), plain_media);

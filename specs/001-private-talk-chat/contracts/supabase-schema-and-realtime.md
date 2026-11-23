@@ -18,39 +18,41 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
    - Rejects if not found (`P0002: USER_NOT_FOUND`) or if `target.id = auth.uid()` (`P0001: CANNOT_ADD_SELF`).
    - Atomically inserts `(auth.uid(), target.id)` and `(target.id, auth.uid())` into `public.contacts ON CONFLICT DO NOTHING`.
    - Returns the target user's public profile.
-3. **`public.remove_or_leave_group_member(conv_id uuid, target_user_id uuid, new_epoch integer, new_wrapped_keys jsonb)`** (`SECURITY DEFINER`):
-   - Verifies caller `auth.uid()` is either `target_user_id` (leaving) or `conversations.host_id` (host removing another member).
-   - Deletes `(conv_id, target_user_id)` from `public.conversation_members`.
+3. **`public.remove_or_leave_group_member(conv_id uuid, target_user_id uuid, new_epoch integer DEFAULT NULL, new_wrapped_keys jsonb DEFAULT '[]'::jsonb)`** (`SECURITY DEFINER`):
+   - Locks `conversations` `FOR UPDATE`, verifies `auth.uid()` is either `target_user_id` (leaving) or `conversations.host_id` (host removing another member), and raises `NOT_A_MEMBER` (`42501`) if target row was not deleted.
    - If no rows remain in `public.conversation_members` for `conv_id`, deletes `conv_id` from `public.conversations` (`ON DELETE CASCADE`) and returns.
-   - If `target_user_id = conversations.host_id`, updates `conversations.host_id` to the remaining member with minimum `joined_at`.
-   - Updates `conversations.current_epoch = new_epoch` and inserts `new_wrapped_keys` into `public.conversation_member_keys` for all remaining members.
-4. **`public.remove_sent_message(msg_id uuid) RETURNS text`** (`SECURITY DEFINER`):
+   - If `target_user_id = conversations.host_id`, updates `conversations.host_id` to the remaining member with minimum `(joined_at, user_id)`.
+   - On self-leave (`auth.uid() = target_user_id`), rejects non-null `new_epoch` or non-empty `new_wrapped_keys` and sets `conversations.needs_rekey = true`. On host removal, requires `new_epoch = current_epoch + 1`, validates exact remaining-member recipient coverage, clears `needs_rekey = false`, updates `current_epoch`, and inserts `new_wrapped_keys`.
+4. **`public.rotate_group_epoch_key(conv_id uuid, expected_epoch integer, new_wrapped_keys jsonb) RETURNS public.conversations`** (`SECURITY DEFINER`):
+   - Locks `conversations` `FOR UPDATE`, verifies active group membership, returns immediately if `NOT needs_rekey` or `current_epoch <> expected_epoch` (concurrent sender convergence), validates exact current-member recipient coverage, advances `current_epoch = expected_epoch + 1`, clears `needs_rekey = false`, inserts wrapped keys, and returns updated `conversations`.
+5. **`public.rename_group_conversation(conv_id uuid, new_name text) RETURNS public.conversations`** (`SECURITY DEFINER`):
+   - Verifies active group membership and `char_length(trim(new_name)) BETWEEN 1 AND 80`; updates `name` and `updated_at`.
+6. **`public.remove_sent_message(msg_id uuid) RETURNS text`** (`SECURITY DEFINER`):
    - Verifies `messages.sender_id = auth.uid()`.
    - Deletes any matching `public.pinned_messages` row (`DELETE FROM public.pinned_messages WHERE message_id = msg_id`).
    - Captures old `media_object_path`, sets `ciphertext = NULL, nonce = NULL, signature = NULL, media_object_path = NULL, is_removed = true, removed_at = now()`, and returns the old `media_object_path` so the caller can delete the encrypted object from the `chat-media` Storage bucket.
-5. **`public.can_bootstrap_conversation_member(conv_id uuid, uid uuid) RETURNS boolean`** (`SECURITY DEFINER`):
-   - Returns `true` when `conv_id` exists with `host_id = uid` or is a direct conversation containing `uid` in `direct_pair_key`, and `conversation_members` has no rows yet for `conv_id`.
-6. **`public.create_conversation_with_keys(conv_id uuid, p_is_group boolean, p_name text, p_direct_pair_key text, p_member_ids uuid[], p_wrapped_keys jsonb) RETURNS public.conversations`** (`SECURITY DEFINER`):
-   - Verifies `auth.uid()` is in `p_member_ids` and every other member is a mutual contact of `auth.uid()`.
-   - For direct chats (`NOT p_is_group`), enforces 2 members and atomically returns any existing conversation matching `p_direct_pair_key`.
-   - Atomically inserts `public.conversations`, `public.conversation_members`, and `public.conversation_member_keys` (epoch 1, verifying each `recipient_id` is in `p_member_ids`).
+7. **`public.create_conversation_with_keys(conv_id uuid, p_is_group boolean, p_name text, p_direct_pair_key text, p_member_ids uuid[], p_wrapped_keys jsonb) RETURNS public.conversations`** (`SECURITY DEFINER`):
+   - Deduplicates `p_member_ids`, verifies `auth.uid()` is in `p_member_ids`, and verifies every other member is a mutual contact of `auth.uid()`.
+   - For direct chats (`NOT p_is_group`), enforces 2 distinct members, computes `canonical_dpk := LEAST(m1::text, m2::text) || ':' || GREATEST(m1::text, m2::text)` server-side (ignoring `p_direct_pair_key`), and atomically returns any existing conversation on `ON CONFLICT (direct_pair_key) DO NOTHING`.
+   - Verifies `p_wrapped_keys` has one key per member in `p_member_ids` and zero non-members, then inserts conversation, members, and epoch 1 keys.
+8. **`public.get_unread_counts() RETURNS TABLE (conversation_id uuid, unread_count integer)`** (`SECURITY DEFINER`):
+   - Returns exact unread counts per member conversation server-side, independent of PostgREST row caps.
 
 ### 1.2 RLS Policies Summary
 
 | Table | Operation | RLS Policy Expression |
 |-------|-----------|-----------------------|
-| `profiles` | `SELECT` | `auth.role() = 'authenticated'` (needed for exact username search & public keys) |
+| `profiles` | `SELECT` | `auth.role() = 'authenticated'` (public directory & public keys only; no private backups) |
 | `profiles` | `INSERT` / `UPDATE` | `auth.uid() = id` |
+| `profile_key_backups` | `SELECT` / `INSERT` / `UPDATE` | `auth.uid() = id` |
 | `contacts` | `SELECT` | `auth.uid() = user_id` |
-| `conversations` | `SELECT` | `public.is_conversation_member(id, auth.uid())`, creator (`host_id = auth.uid()`), or direct-pair participant |
-| `conversations` | `INSERT` | `auth.uid() = COALESCE(host_id, auth.uid())` |
-| `conversations` | `UPDATE` | `public.is_conversation_member(id, auth.uid())` (group name updates) |
+| `conversations` | `SELECT` | `public.is_conversation_member(id, auth.uid())` only (direct `INSERT`/`UPDATE` dropped; RPCs + `messages` trigger only) |
 | `conversation_members` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
-| `conversation_members` | `INSERT` | Caller is creator or already member AND target is in caller's `contacts` |
+| `conversation_members` | `INSERT` | Active group member adding a contact (`is_conversation_member(conversation_id, auth.uid())` AND `is_group = true` AND target in `contacts`) |
 | `conversation_member_keys` | `SELECT` | `recipient_id = auth.uid()` |
-| `conversation_member_keys` | `INSERT` | `distributor_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` |
+| `conversation_member_keys` | `INSERT` | `distributor_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND public.is_conversation_member(conversation_id, recipient_id)` |
 | `messages` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
-| `messages` | `INSERT` | `sender_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` |
+| `messages` | `INSERT` | `sender_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND NOT needs_rekey` |
 | `messages` | `UPDATE` | `sender_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` |
 | `message_reads` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
 | `message_reads` | `INSERT` / `UPDATE` | `user_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` |
@@ -81,10 +83,10 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
     "online_at": "2026-11-19T07:00:00Z"
   }
   ```
-- **Behavior**: Synchronizes who is currently online across all authenticated clients. Disconnect or app exit automatically triggers a `presence_diff` leave event within the WebSocket heartbeat window.
+- **Behavior**: Synchronizes who is currently online across all authenticated clients. Handles both initial `presence_state` snapshots on connect and incremental `presence_diff` updates, with supervised exponential-backoff reconnection and JWT `access_token` refresh push.
 
-### 3.2 Conversation Typing Broadcast Channel (`room:<conversation_id>`)
-- **Type**: Supabase Realtime Broadcast (`ack: false`, ephemeral)
+### 3.2 Conversation Typing Broadcast Channel (`realtime:room:<conversation_id>`)
+- **Type**: Supabase Realtime Broadcast (`ack: false`, ephemeral), joined dynamically via `realtime_set_active_conversation` (`phx_join` / `phx_leave` + auto-rejoin on reconnect) and expired after 3.5s.
 - **Event**: `"typing"`
 - **Payload**:
   ```json

@@ -15,7 +15,6 @@ import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type { UpdateStatusDto, UserProfileDto } from "../../lib/types";
 import {
   extractFileName,
-  formatCryptoFingerprint,
   MAX_APP_ZOOM,
   MIN_APP_ZOOM,
   validateAvatarPath,
@@ -145,7 +144,7 @@ export function ProfileModal({
                 <ShieldCheck className="w-3.5 h-3.5 text-[#10B981]" />
                 <span>Identity</span>
                 <span className="font-mono font-medium text-[var(--text-primary)]">
-                  {formatCryptoFingerprint(`${user.id}:${user.username}`)}
+                  {user.identity_fingerprint}
                 </span>
               </div>
             </div>

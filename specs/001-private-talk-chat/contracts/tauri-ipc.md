@@ -8,9 +8,9 @@
 
 ## 1. Security Invariants of the Tauri IPC Boundary
 
-1. **No Cryptographic Keys Across IPC**: Private keys (`X25519`, `Ed25519`), `key_wrapping_key`, and raw `ConversationEpochKey` bytes NEVER cross the Tauri IPC boundary into JavaScript.
-2. **Fail-Closed Decryption Contract**: If a message or attachment fails `Ed25519` signature verification or `ChaCha20-Poly1305` AEAD decryption in Rust, the Rust command/event returns `DecryptionStatus::VerificationFailed` with `content: null`. The UI MUST display a red fail-closed warning banner (`"Security Warning: Message integrity verification failed and content was blocked"`) and NEVER render partial or unverified data.
-3. **In-Memory Media Streaming (`privatetalk-media://`)**: Decrypted media attachments (`PNG`, `JPG`, `WEBP`, `GIF`, `MP4`, `WEBM`) are streamed from Rust memory via `privatetalk-media://localhost/<conversation_id>/<message_id>` and never written to unencrypted disk files.
+1. **No Cryptographic Keys Across IPC**: Private keys (`X25519`, `Ed25519`), `key_wrapping_key`, and raw `ConversationEpochKey` bytes NEVER cross the Tauri IPC boundary into JavaScript. `UserProfileDto.identity_fingerprint` and `ConversationDto.channel_fingerprint` are irreversible truncated `SHA-256` digests computed in Rust.
+2. **Fail-Closed Decryption Contract**: If a message or attachment fails `Ed25519` signature verification or `ChaCha20-Poly1305` AEAD decryption in Rust (including `message_edit` on tampered ciphertext or missing `media_object_path`), the Rust command/event returns `DecryptionStatus::VerificationFailed` with `content: null` or `VERIFICATION_FAILED`. The UI MUST display a red fail-closed warning banner (`"Security Warning: Message integrity verification failed and content was blocked"`) and NEVER render partial or unverified data.
+3. **In-Memory Media Streaming & Native Save/Copy (`privatetalk-media://`)**: Decrypted media attachments (`PNG`, `JPG`, `WEBP`, `GIF`, `MP4`, `WEBM`) are streamed lazily on demand via async `privatetalk-media://localhost/<conversation_id>/<message_id>` (`Cache-Control: no-store`, `connect-src` stays locked down) and never written to unmanaged unencrypted temp files. `message_save_attachment` writes directly from zeroized Rust RAM to a user-selected Save As path; `message_copy_image` copies directly from zeroized RAM to the Windows clipboard via WIC + `CF_DIB`/`"PNG"`.
 
 ---
 
@@ -38,21 +38,24 @@
 | `conversation_rename_group` | `{ conversation_id: string, name: string }` | `Result<ConversationDto, AppError>` | Updates group name for all participants. |
 | `conversation_add_group_member` | `{ conversation_id: string, contact_user_id: string }` | `Result<ConversationDto, AppError>` | Verifies contact is in caller's `contacts`; wraps all historical epoch keys (`1..=current_epoch`) for new member so they can view past and future messages. |
 | `conversation_remove_group_member` | `{ conversation_id: string, target_user_id: string }` | `Result<ConversationDto, AppError>` | Host-only enforcement; removes member, increments `current_epoch`, generates fresh `EpochKey(new_epoch)` for remaining members only. |
-| `conversation_leave_group` | `{ conversation_id: string }` | `Result<(), AppError>` | Removes self (transferring host to earliest-joined member if caller was host), rotates group key to `current_epoch + 1` for remaining members. |
+| `conversation_leave_group` | `{ conversation_id: string }` | `Result<(), AppError>` | Removes self (transferring host to earliest-joined member if caller was host), scrubs local keys for the group, and flags `needs_rekey = true` so a remaining member atomically generates `current_epoch + 1` on next send. |
 
-### 2.3 Messaging, Typing, and Seen Receipt Commands
+### 2.3 Messaging, Typing, Media, and Seen Receipt Commands
 
 | Command | Arguments | Return Type | Behavior |
 |---------|-----------|-------------|----------|
-| `message_list` | `{ conversation_id: string, limit: u32, before?: string }` | `Result<Vec<MessageDto>, AppError>` | Fetches encrypted messages, verifies `Ed25519` signatures, decrypts with corresponding `EpochKey`, enriches with `seen_by: Vec<SeenReceiptDto>`. |
-| `message_send` | `{ conversation_id: string, text?: string, attachment_path?: string, reply_to_message_id?: string }` | `Result<MessageDto, AppError>` | Validates attachment (`<= 50 MB`, allowed format) and optional `reply_to_message_id` (same conversation, non-removed, verified), binds `reply_to_message_id` inside `EncryptedMessageEnvelope`, encrypts with `ChaCha20-Poly1305`, signs with `Ed25519`, uploads ciphertext. |
-| `message_edit` | `{ message_id: string, new_text: string }` | `Result<MessageDto, AppError>` | Sender-only; preserves existing `attachment` and `reply_to_message_id`, re-encrypts & re-signs updated envelope, sets `is_edited = true, edited_at = now()`. |
+| `message_list` | `{ conversation_id: string, limit: u32, before?: string }` | `Result<Vec<MessageDto>, AppError>` | Fetches encrypted messages (`before` is RFC 3339 UTC timestamp), verifies `Ed25519` signatures, decrypts with corresponding `EpochKey`, caches media descriptors for lazy loading, enriches with scoped `seen_by: Vec<SeenReceiptDto>`. |
+| `message_send` | `{ conversation_id: string, text?: string, attachment_path?: string, reply_to_message_id?: string }` | `Result<MessageDto, AppError>` | Auto-rotates epoch key if group has `needs_rekey = true`, validates attachment (`<= 50 MB`, allowed format) and optional `reply_to_message_id` (same conversation, non-removed, verified), binds `reply_to_message_id` inside `EncryptedMessageEnvelope`, encrypts with `ChaCha20-Poly1305`, signs with `Ed25519`, uploads ciphertext. |
+| `message_edit` | `{ message_id: string, new_text: string }` | `Result<MessageDto, AppError>` | Sender-only; fails closed with `VERIFICATION_FAILED` if existing ciphertext fails verification, preserves existing `attachment` and `reply_to_message_id`, re-encrypts & re-signs updated envelope, sets `is_edited = true, edited_at = now()`. |
 | `message_remove` | `{ message_id: string }` | `Result<MessageDto, AppError>` | Sender-only; permanently wipes `ciphertext`, `nonce`, `signature`, deletes encrypted object from `chat-media` bucket, removes any pin entry, wipes local memory cache, sets `is_removed = true`, emits `realtime:message_upsert` and `realtime:pins_changed`. |
 | `message_pin` | `{ conversation_id: string, message_id: string }` | `Result<PinnedMessageDto, AppError>` | Active-member check; verifies message belongs to `conversation_id`, is non-removed, and is `Verified`; upserts `pinned_messages` and emits `realtime:pins_changed` + `realtime:message_upsert`. |
 | `message_unpin` | `{ conversation_id: string, message_id: string }` | `Result<(), AppError>` | Active-member check; deletes row from `pinned_messages` and emits `realtime:pins_changed` + `realtime:message_upsert`. |
 | `message_list_pinned` | `{ conversation_id: string }` | `Result<Vec<PinnedMessageDto>, AppError>` | Active-member check; fetches `pinned_messages` (`pinned_at DESC`), decrypts each message, filters out removed/unverified entries. |
 | `message_mark_seen` | `{ conversation_id: string, up_to_message_id: string }` | `Result<(), AppError>` | Upserts `message_reads` for unread messages in conversation up to `up_to_message_id`, updates Windows taskbar unread badge. |
-| `typing_set_status` | `{ conversation_id: string, is_typing: bool }` | `Result<(), AppError>` | Broadcasts ephemeral `typing` event over Supabase Realtime `room:<conversation_id>`. |
+| `message_save_attachment` | `{ conversation_id: string, message_id: string }` | `Result<bool, AppError>` | Ensures verified attachment bytes in Rust memory (cache hit or lazy fetch+decrypt), sanitizes filename, opens native Save As dialog, writes bytes directly from RAM (`true` if saved, `false` if cancelled). |
+| `message_copy_image` | `{ conversation_id: string, message_id: string }` | `Result<(), AppError>` | Ensures verified image bytes in Rust memory, decodes via Windows WIC to 32-bit BGRA DIB, writes `CF_DIB` (plus `"PNG"` when PNG) to clipboard, zeroizes intermediate pixel buffers. |
+| `typing_set_status` | `{ conversation_id: string, is_typing: bool }` | `Result<(), AppError>` | Broadcasts ephemeral `typing` event over Supabase Realtime `realtime:room:<conversation_id>`. |
+| `realtime_set_active_conversation` | `{ conversation_id: string \| null }` | `Result<(), AppError>` | Subscribes `realtime:room:<conversation_id>` (`phx_join`) and unsubscribes previous room (`phx_leave`), auto-rejoining on reconnect. |
 
 ### 2.4 Application Updater Commands
 
@@ -74,7 +77,6 @@
 | `realtime:message_seen` | `{ conversation_id: string, message_id: string, seen_by: Vec<SeenReceiptDto> }` | Another participant marks a message as seen in `message_reads`. |
 | `realtime:conversation_updated` | `ConversationDto` | New chat, group rename, member added/removed/left, or host changed. |
 | `realtime:contact_added` | `ContactDto` | Mutual contact added by either user. |
-| `window:navigate_conversation` | `{ conversation_id: string }` | User clicked a Windows desktop toast notification. |
 | `window:focus_changed` | `{ focused: boolean }` | Native Tauri window receives `tauri::WindowEvent::Focused(focused)` (triggers full-viewport privacy blur shield when `false`). |
 | `realtime:pins_changed` | `{ conversation_id: string }` | A message is pinned, unpinned, or auto-unpinned via message removal in `conversation_id`. |
 | `updater:state_changed` | `UpdateStatusDto` | Updater phase transitions (`checking`, `up_to_date`, `available`, `downloading`, `installing`, `verification_failed`, `error`, `idle`). |

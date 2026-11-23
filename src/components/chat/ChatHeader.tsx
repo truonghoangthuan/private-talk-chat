@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, Lock, Pin, Rows3, Search, Settings2, Users } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
-import { formatCryptoFingerprint, type MessageDensityPreference } from "../../lib/ui-polish";
+import { type MessageDensityPreference } from "../../lib/ui-polish";
 
 interface ChatHeaderProps {
   conversation: ConversationDto;
@@ -62,9 +62,7 @@ export function ChatHeader({
     ? "Online"
     : "Offline";
 
-  const channelFingerprint = formatCryptoFingerprint(
-    `${conversation.id}:epoch-${conversation.current_epoch}`
-  );
+  const channelFingerprint = conversation.channel_fingerprint;
 
   return (
     <header className="h-14 shrink-0 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center justify-between">
@@ -103,12 +101,14 @@ export function ChatHeader({
               <Lock className="w-3 h-3" />
               E2EE
             </span>
-            <span
-              className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)]"
-              title={`Channel fingerprint for Epoch ${conversation.current_epoch}`}
-            >
-              {channelFingerprint}
-            </span>
+            {channelFingerprint && (
+              <span
+                className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)]"
+                title={`Channel fingerprint for Epoch ${conversation.current_epoch}`}
+              >
+                {channelFingerprint}
+              </span>
+            )}
           </div>
           <p className="text-xs text-[var(--text-muted)]">{subtitle}</p>
         </div>

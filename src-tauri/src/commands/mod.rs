@@ -4,6 +4,7 @@ pub mod conversations;
 pub mod messages;
 pub mod updater;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -13,12 +14,14 @@ use tauri::{AppHandle, Emitter, Runtime};
 use uuid::Uuid;
 
 use crate::crypto::aead::DecryptionStatus;
+use crate::crypto::keys::compute_identity_fingerprint;
 use crate::platform::dpapi::{
     default_session_path, delete_session_at_path, save_session_to_path, DpapiProtectedSession,
 };
-use crate::platform::notifications::{activate_conversation_window, dispatch_message_notification};
+use crate::platform::notifications::dispatch_message_notification;
 use crate::platform::taskbar::update_taskbar_unread_badge;
-use crate::state::media_cache::DecryptedMediaCache;
+use crate::state::media_cache::{DecryptedMediaCache, MediaDescriptorCache};
+use crate::state::{AvatarCache, ProfileCache};
 use crate::supabase::auth::jwt_is_expiring;
 use crate::supabase::realtime::RealtimeManager;
 use crate::supabase::{ProfileRow, SupabaseClient, SupabaseConfig, SupabaseError};
@@ -59,6 +62,7 @@ pub struct UserProfileDto {
     pub username: String,
     pub display_name: String,
     pub avatar_url: Option<String>,
+    pub identity_fingerprint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +92,8 @@ pub struct ConversationDto {
     pub name: Option<String>,
     pub host_id: Option<String>,
     pub current_epoch: i32,
+    pub needs_rekey: bool,
+    pub channel_fingerprint: Option<String>,
     pub members: Vec<ConversationMemberDto>,
     pub latest_preview: Option<String>,
     pub latest_timestamp: Option<DateTime<Utc>>,
@@ -160,10 +166,14 @@ pub struct PinnedMessageDto {
 
 pub struct AppState {
     pub session: Mutex<Option<DpapiProtectedSession>>,
+    pub session_file_lock: Mutex<()>,
     pub refresh_lock: tokio::sync::Mutex<()>,
     pub session_path: PathBuf,
     pub supabase: SupabaseClient,
     pub media_cache: DecryptedMediaCache,
+    pub media_descriptor_cache: MediaDescriptorCache,
+    pub profile_cache: ProfileCache,
+    pub avatar_cache: AvatarCache,
     pub realtime: RealtimeManager,
     pub updater: Arc<UpdaterManager>,
 }
@@ -172,10 +182,14 @@ impl AppState {
     pub fn from_env() -> Self {
         Self {
             session: Mutex::new(None),
+            session_file_lock: Mutex::new(()),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_path: default_session_path(None),
             supabase: SupabaseClient::new(SupabaseConfig::from_env()),
             media_cache: DecryptedMediaCache::new(),
+            media_descriptor_cache: MediaDescriptorCache::new(),
+            profile_cache: ProfileCache::new(),
+            avatar_cache: AvatarCache::new(),
             realtime: RealtimeManager::new(),
             updater: Arc::new(UpdaterManager::from_env()),
         }
@@ -184,10 +198,14 @@ impl AppState {
     pub fn new_for_test(session_path: PathBuf, supabase: SupabaseClient) -> Self {
         Self {
             session: Mutex::new(None),
+            session_file_lock: Mutex::new(()),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_path,
             supabase,
             media_cache: DecryptedMediaCache::new(),
+            media_descriptor_cache: MediaDescriptorCache::new(),
+            profile_cache: ProfileCache::new(),
+            avatar_cache: AvatarCache::new(),
             realtime: RealtimeManager::new(),
             updater: Arc::new(UpdaterManager::from_env()),
         }
@@ -201,6 +219,33 @@ impl AppState {
             .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))
     }
 
+    /// Applies targeted field mutations only if `expected_user_id` is still signed in,
+    /// then persists atomically under `session_file_lock` so post-logout tasks never resurrect disk state.
+    pub fn mutate_session_for_user<F>(
+        &self,
+        expected_user_id: Uuid,
+        mutator: F,
+    ) -> Result<Option<DpapiProtectedSession>, AppError>
+    where
+        F: FnOnce(&mut DpapiProtectedSession),
+    {
+        let _file_guard = self.session_file_lock.lock().expect("session file lock");
+        let snapshot = {
+            let mut guard = self.session.lock().expect("session mutex");
+            let Some(cur) = guard.as_mut() else {
+                return Ok(None);
+            };
+            if cur.user_id != expected_user_id {
+                return Ok(None);
+            }
+            mutator(cur);
+            cur.clone()
+        };
+        save_session_to_path(&self.session_path, &snapshot)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session"))?;
+        Ok(Some(snapshot))
+    }
+
     /// Returns the active session, refreshing an expired or near-expiry Supabase JWT
     /// under `refresh_lock` so single-use refresh tokens are never raced.
     pub async fn ensure_active_session(&self) -> Result<DpapiProtectedSession, AppError> {
@@ -210,7 +255,7 @@ impl AppState {
         }
 
         let _guard = self.refresh_lock.lock().await;
-        let mut current = self.active_session()?;
+        let current = self.active_session()?;
         if !jwt_is_expiring(&current.supabase_access_token, 60) {
             return Ok(current);
         }
@@ -221,17 +266,22 @@ impl AppState {
             .await
         {
             Ok(tokens) => {
-                current.supabase_access_token = tokens.access_token;
-                current.supabase_refresh_token = tokens.refresh_token;
-                save_session_to_path(&self.session_path, &current).map_err(|_| {
-                    AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session")
-                })?;
-                *self.session.lock().expect("session mutex") = Some(current.clone());
-                Ok(current)
+                let updated = self
+                    .mutate_session_for_user(current.user_id, |cur| {
+                        cur.supabase_access_token = tokens.access_token.clone();
+                        cur.supabase_refresh_token = tokens.refresh_token.clone();
+                    })?
+                    .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+                self.realtime.push_access_token(&updated.supabase_access_token);
+                Ok(updated)
             }
             Err(SupabaseError::AuthRejected(_)) => {
                 self.realtime.disconnect();
                 self.media_cache.clear();
+                self.media_descriptor_cache.clear();
+                self.profile_cache.clear();
+                self.avatar_cache.clear();
+                let _file_guard = self.session_file_lock.lock().expect("session file lock");
                 *self.session.lock().expect("session mutex") = None;
                 let _ = delete_session_at_path(&self.session_path);
                 Err(AppError::from(SupabaseError::AuthRejected(
@@ -288,6 +338,9 @@ pub async fn resolve_avatar_data_url(
     avatar_path: &Option<String>,
 ) -> Option<String> {
     let path = avatar_path.as_deref()?;
+    if let Some(cached) = state.avatar_cache.get(path) {
+        return Some(cached);
+    }
     let bytes = state
         .supabase
         .download_storage_object(access_token, "avatars", path)
@@ -301,7 +354,41 @@ pub async fn resolve_avatar_data_url(
         "image/png"
     };
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    Some(format!("data:{mime};base64,{}", B64.encode(bytes)))
+    let data_url = format!("data:{mime};base64,{}", B64.encode(bytes));
+    state.avatar_cache.insert(path.to_string(), data_url.clone());
+    Some(data_url)
+}
+
+pub async fn get_profiles_cached(
+    state: &AppState,
+    access_token: &str,
+    user_ids: &[Uuid],
+) -> Result<HashMap<Uuid, ProfileRow>, AppError> {
+    let (mut result, misses) = state.profile_cache.get_many(user_ids);
+    if !misses.is_empty() {
+        let fetched = state
+            .supabase
+            .get_profiles_by_ids(access_token, &misses)
+            .await?;
+        state.profile_cache.insert_many(&fetched);
+        for row in fetched {
+            result.insert(row.id, row);
+        }
+    }
+    Ok(result)
+}
+
+pub async fn get_profile_cached(
+    state: &AppState,
+    access_token: &str,
+    user_id: Uuid,
+) -> Result<ProfileRow, AppError> {
+    if let Some(row) = state.profile_cache.get(user_id) {
+        return Ok(row);
+    }
+    let row = state.supabase.get_profile(access_token, user_id).await?;
+    state.profile_cache.insert(row.clone());
+    Ok(row)
 }
 
 pub async fn profile_to_dto(
@@ -310,11 +397,19 @@ pub async fn profile_to_dto(
     profile: &ProfileRow,
 ) -> UserProfileDto {
     let avatar_url = resolve_avatar_data_url(state, access_token, &profile.avatar_path).await;
+    let identity_fingerprint = match (
+        <[u8; 32]>::try_from(profile.public_enc_key.as_slice()),
+        <[u8; 32]>::try_from(profile.public_sign_key.as_slice()),
+    ) {
+        (Ok(enc), Ok(sign)) => compute_identity_fingerprint(&enc, &sign),
+        _ => String::new(),
+    };
     UserProfileDto {
         id: profile.id.to_string(),
         username: profile.username.clone(),
         display_name: profile.display_name.clone(),
         avatar_url,
+        identity_fingerprint,
     }
 }
 
@@ -322,33 +417,13 @@ pub async fn compute_total_unread(
     state: &AppState,
     sess: &DpapiProtectedSession,
 ) -> Result<u32, AppError> {
-    let convs = state
+    let counts = state
         .supabase
-        .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+        .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
         .await?;
-    let mut total: u32 = 0;
-    for conv in convs {
-        let msgs = state
-            .supabase
-            .list_messages(&sess.supabase_access_token, conv.id, 100, None)
-            .await?;
-        let reads = state
-            .supabase
-            .list_message_reads(&sess.supabase_access_token, conv.id)
-            .await?;
-        let count = msgs
-            .iter()
-            .filter(|m| {
-                m.sender_id != sess.user_id
-                    && !m.is_removed
-                    && !reads
-                        .iter()
-                        .any(|r| r.message_id == m.id && r.user_id == sess.user_id)
-            })
-            .count() as u32;
-        total = total.saturating_add(count);
-    }
-    Ok(total)
+    Ok(counts
+        .values()
+        .fold(0u32, |acc, &v| acc.saturating_add(v)))
 }
 
 pub async fn refresh_taskbar_badge<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
@@ -370,13 +445,25 @@ pub fn connect_realtime_for_session<R: Runtime>(
     if let Some(cfg) = state.supabase.config.clone() {
         let app_handle = app.clone();
         let current_user = sess.user_id;
+        let provider_app = app.clone();
+        let token_provider: crate::supabase::realtime::TokenProvider = Arc::new(move || {
+            let h = provider_app.clone();
+            Box::pin(async move {
+                h.state::<AppState>()
+                    .ensure_active_session()
+                    .await
+                    .ok()
+                    .map(|s| s.supabase_access_token.clone())
+            })
+        });
         state.realtime.connect_remote(
             cfg,
             sess.user_id,
             sess.supabase_access_token.clone(),
+            Some(token_provider),
             move |val| {
                 let event = val.get("event").and_then(|e| e.as_str()).unwrap_or("");
-                if event == "presence_diff" {
+                if event == "presence_state" || event == "presence_diff" {
                     let ids = app_handle
                         .state::<AppState>()
                         .realtime
@@ -545,17 +632,6 @@ pub fn connect_realtime_for_session<R: Runtime>(
             },
         );
     }
-}
-
-#[tauri::command]
-pub async fn window_focus_conversation<R: Runtime>(
-    app: AppHandle<R>,
-    conversation_id: String,
-) -> Result<(), AppError> {
-    let cid = Uuid::parse_str(&conversation_id)
-        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
-    activate_conversation_window(&app, cid);
-    Ok(())
 }
 
 use tauri::Manager;

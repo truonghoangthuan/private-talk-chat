@@ -5,7 +5,10 @@ use private_talk_lib::crypto::aead::{
     decrypt_media_attachment, encrypt_and_sign_message, encrypt_media_attachment,
     verify_and_decrypt_message, AttachmentMetadata, DecryptionStatus, EncryptedMessageEnvelope,
 };
-use private_talk_lib::crypto::keys::{generate_epoch_key, IdentityKeyPair};
+use private_talk_lib::crypto::keys::{
+    compute_channel_fingerprint, compute_identity_fingerprint, generate_epoch_key,
+    IdentityKeyPair,
+};
 use private_talk_lib::handle_media_protocol;
 use private_talk_lib::platform::taskbar::{format_badge_label, render_unread_badge_bgra};
 use private_talk_lib::supabase::SupabaseClient;
@@ -277,4 +280,44 @@ fn reply_envelope_roundtrip_backward_compat_and_tamper_fail_closed() {
         serde_json::from_slice(legacy_json).expect("deserialize legacy envelope");
     assert_eq!(parsed.reply_to_message_id, None);
     assert_eq!(parsed.text.as_deref(), Some("Legacy message"));
+}
+
+#[test]
+fn authentic_identity_and_channel_fingerprints_are_deterministic_and_key_sensitive() {
+    let fp_pattern = |fp: &str| {
+        let parts: Vec<&str> = fp.split(" • ").collect();
+        parts.len() == 4
+            && parts
+                .iter()
+                .all(|p| p.len() == 4 && p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F')))
+    };
+
+    let k1 = IdentityKeyPair::generate();
+    let k2 = IdentityKeyPair::generate();
+    let id1 = compute_identity_fingerprint(&k1.x25519_public, &k1.ed25519_public);
+    let id1_repeat = compute_identity_fingerprint(&k1.x25519_public, &k1.ed25519_public);
+    let id2 = compute_identity_fingerprint(&k2.x25519_public, &k2.ed25519_public);
+    let id_swapped = compute_identity_fingerprint(&k1.x25519_public, &k2.ed25519_public);
+
+    assert_eq!(id1, id1_repeat);
+    assert!(fp_pattern(&id1), "unexpected identity fingerprint format: {id1}");
+    assert_ne!(id1, id2);
+    assert_ne!(id1, id_swapped);
+
+    let cid = Uuid::new_v4();
+    let cid2 = Uuid::new_v4();
+    let ep1 = generate_epoch_key();
+    let ep2 = generate_epoch_key();
+
+    let ch1 = compute_channel_fingerprint(cid, 1, &ep1);
+    let ch1_repeat = compute_channel_fingerprint(cid, 1, &ep1);
+    let ch_epoch2 = compute_channel_fingerprint(cid, 2, &ep1);
+    let ch_key2 = compute_channel_fingerprint(cid, 1, &ep2);
+    let ch_other_conv = compute_channel_fingerprint(cid2, 1, &ep1);
+
+    assert_eq!(ch1, ch1_repeat);
+    assert!(fp_pattern(&ch1), "unexpected channel fingerprint format: {ch1}");
+    assert_ne!(ch1, ch_epoch2);
+    assert_ne!(ch1, ch_key2);
+    assert_ne!(ch1, ch_other_conv);
 }

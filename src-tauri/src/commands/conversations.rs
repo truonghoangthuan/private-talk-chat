@@ -5,18 +5,18 @@ use uuid::Uuid;
 
 use crate::crypto::aead::{verify_and_decrypt_message, DecryptionStatus};
 use crate::crypto::keys::{
-    generate_epoch_key, unwrap_epoch_key_for_recipient, wrap_epoch_key_for_recipient,
-    WrappedEpochKeyBundle,
+    compute_channel_fingerprint, generate_epoch_key, unwrap_epoch_key_for_recipient,
+    wrap_epoch_key_for_recipient, WrappedEpochKeyBundle,
 };
-use crate::platform::dpapi::{epoch_cache_key, save_session_to_path};
+use crate::platform::dpapi::epoch_cache_key;
 use crate::supabase::postgrest::WrappedKeyRpcItem;
 use crate::supabase::{
     ConversationMemberKeyRow, ConversationMemberRow, ConversationRow,
 };
 
 use super::{
-    resolve_avatar_data_url, validate_group_name, AppError, AppState, ConversationDto,
-    ConversationMemberDto,
+    get_profile_cached, get_profiles_cached, resolve_avatar_data_url, validate_group_name,
+    AppError, AppState, ConversationDto, ConversationMemberDto,
 };
 
 const MAX_GROUP_MEMBERS: usize = 100;
@@ -59,7 +59,7 @@ pub async fn ensure_epoch_key(
     conversation_id: Uuid,
     epoch: i32,
 ) -> Result<[u8; 32], AppError> {
-    let mut sess = state.ensure_active_session().await?;
+    let sess = state.ensure_active_session().await?;
     let ck = epoch_cache_key(conversation_id, epoch);
     if let Some(key) = sess.cached_epoch_keys.get(&ck) {
         return Ok(*key);
@@ -71,37 +71,45 @@ pub async fn ensure_epoch_key(
         .await?;
 
     let mut target_key: Option<[u8; 32]> = None;
-    for row in key_rows {
-        let distributor = state
-            .supabase
-            .get_profile(&sess.supabase_access_token, row.distributor_id)
-            .await?;
-        let dist_sign_pub = to_fixed_32(&distributor.public_sign_key)?;
-        let bundle = WrappedEpochKeyBundle {
-            ephemeral_pub_key: to_fixed_32(&row.ephemeral_pub_key)?,
-            nonce: to_fixed_12(&row.nonce)?,
-            wrapped_key: to_fixed_48(&row.wrapped_key)?,
-            signature: to_fixed_64(&row.signature)?,
-        };
-        if let Ok(unwrapped) = unwrap_epoch_key_for_recipient(
-            conversation_id,
-            row.epoch,
-            sess.user_id,
-            &sess.x25519_private_key,
-            row.distributor_id,
-            &dist_sign_pub,
-            &bundle,
-        ) {
-            sess.cached_epoch_keys
-                .insert(epoch_cache_key(conversation_id, row.epoch), *unwrapped);
-            if row.epoch == epoch {
-                target_key = Some(*unwrapped);
+    let unwrapped_pairs: Vec<(i32, [u8; 32])> = {
+        let mut pairs = Vec::new();
+        for row in key_rows {
+            let distributor =
+                get_profile_cached(state, &sess.supabase_access_token, row.distributor_id)
+                    .await?;
+            let dist_sign_pub = to_fixed_32(&distributor.public_sign_key)?;
+            let bundle = WrappedEpochKeyBundle {
+                ephemeral_pub_key: to_fixed_32(&row.ephemeral_pub_key)?,
+                nonce: to_fixed_12(&row.nonce)?,
+                wrapped_key: to_fixed_48(&row.wrapped_key)?,
+                signature: to_fixed_64(&row.signature)?,
+            };
+            if let Ok(unwrapped) = unwrap_epoch_key_for_recipient(
+                conversation_id,
+                row.epoch,
+                sess.user_id,
+                &sess.x25519_private_key,
+                row.distributor_id,
+                &dist_sign_pub,
+                &bundle,
+            ) {
+                pairs.push((row.epoch, *unwrapped));
+                if row.epoch == epoch {
+                    target_key = Some(*unwrapped);
+                }
             }
         }
-    }
+        pairs
+    };
 
-    let _ = save_session_to_path(&state.session_path, &sess);
-    *state.session.lock().expect("session mutex") = Some(sess);
+    if !unwrapped_pairs.is_empty() {
+        state.mutate_session_for_user(sess.user_id, |cur| {
+            for (ep, key) in &unwrapped_pairs {
+                cur.cached_epoch_keys
+                    .insert(epoch_cache_key(conversation_id, *ep), *key);
+            }
+        })?;
+    }
 
     target_key.ok_or_else(|| {
         AppError::new(
@@ -124,7 +132,13 @@ pub async fn load_conversation_dto(
         .into_iter()
         .find(|c| c.id == conversation_id)
         .ok_or_else(|| AppError::new("NOT_FOUND", "Conversation not found"))?;
-    build_conversation_dto(state, conv).await
+    let unread_map = state
+        .supabase
+        .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
+        .await
+        .unwrap_or_default();
+    let unread = unread_map.get(&conv.id).copied().unwrap_or(0);
+    build_conversation_dto_with_unread(state, conv, unread).await
 }
 
 async fn build_conversation_dto(
@@ -132,17 +146,35 @@ async fn build_conversation_dto(
     conv: ConversationRow,
 ) -> Result<ConversationDto, AppError> {
     let sess = state.ensure_active_session().await?;
+    let unread_map = state
+        .supabase
+        .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
+        .await
+        .unwrap_or_default();
+    let unread = unread_map.get(&conv.id).copied().unwrap_or(0);
+    build_conversation_dto_with_unread(state, conv, unread).await
+}
+
+async fn build_conversation_dto_with_unread(
+    state: &AppState,
+    conv: ConversationRow,
+    unread_count: u32,
+) -> Result<ConversationDto, AppError> {
+    let sess = state.ensure_active_session().await?;
     let member_rows = state
         .supabase
         .list_conversation_members(&sess.supabase_access_token, conv.id)
         .await?;
 
+    let member_ids: Vec<Uuid> = member_rows.iter().map(|m| m.user_id).collect();
+    let profiles_map = get_profiles_cached(state, &sess.supabase_access_token, &member_ids).await?;
+
     let mut members = Vec::with_capacity(member_rows.len());
     for mr in member_rows {
-        let profile = state
-            .supabase
-            .get_profile(&sess.supabase_access_token, mr.user_id)
-            .await?;
+        let profile = match profiles_map.get(&mr.user_id) {
+            Some(p) => p.clone(),
+            None => get_profile_cached(state, &sess.supabase_access_token, mr.user_id).await?,
+        };
         let avatar_url =
             resolve_avatar_data_url(state, &sess.supabase_access_token, &profile.avatar_path).await;
         members.push(ConversationMemberDto {
@@ -158,23 +190,8 @@ async fn build_conversation_dto(
 
     let latest_msgs = state
         .supabase
-        .list_messages(&sess.supabase_access_token, conv.id, 100, None)
+        .list_messages(&sess.supabase_access_token, conv.id, 1, None)
         .await?;
-    let reads = state
-        .supabase
-        .list_message_reads(&sess.supabase_access_token, conv.id)
-        .await?;
-
-    let unread_count = latest_msgs
-        .iter()
-        .filter(|m| {
-            m.sender_id != sess.user_id
-                && !m.is_removed
-                && !reads
-                    .iter()
-                    .any(|r| r.message_id == m.id && r.user_id == sess.user_id)
-        })
-        .count() as u32;
 
     let mut latest_preview: Option<String> = None;
     let mut latest_timestamp = None;
@@ -187,10 +204,7 @@ async fn build_conversation_dto(
         {
             if let (Ok(ep_key), Ok(sender_prof)) = (
                 ensure_epoch_key(state, conv.id, last.epoch).await,
-                state
-                    .supabase
-                    .get_profile(&sess.supabase_access_token, last.sender_id)
-                    .await,
+                get_profile_cached(state, &sess.supabase_access_token, last.sender_id).await,
             ) {
                 if let Ok(sender_sign) = to_fixed_32(&sender_prof.public_sign_key) {
                     match verify_and_decrypt_message(
@@ -220,12 +234,23 @@ async fn build_conversation_dto(
         }
     }
 
+    let channel_fingerprint = if conv.needs_rekey {
+        None
+    } else {
+        ensure_epoch_key(state, conv.id, conv.current_epoch)
+            .await
+            .ok()
+            .map(|ep_key| compute_channel_fingerprint(conv.id, conv.current_epoch, &ep_key))
+    };
+
     Ok(ConversationDto {
         id: conv.id.to_string(),
         is_group: conv.is_group,
         name: conv.name,
         host_id: conv.host_id.map(|id| id.to_string()),
         current_epoch: conv.current_epoch,
+        needs_rekey: conv.needs_rekey,
+        channel_fingerprint,
         members,
         latest_preview,
         latest_timestamp,
@@ -236,13 +261,18 @@ async fn build_conversation_dto(
 
 pub async fn conversation_list_core(state: &AppState) -> Result<Vec<ConversationDto>, AppError> {
     let sess = state.ensure_active_session().await?;
-    let convs = state
-        .supabase
-        .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
-        .await?;
+    let (convs, unread_map) = tokio::try_join!(
+        state
+            .supabase
+            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id),
+        state
+            .supabase
+            .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
+    )?;
     let mut out = Vec::with_capacity(convs.len());
     for c in convs {
-        out.push(build_conversation_dto(state, c).await?);
+        let unread = unread_map.get(&c.id).copied().unwrap_or(0);
+        out.push(build_conversation_dto_with_unread(state, c, unread).await?);
     }
     Ok(out)
 }
@@ -251,7 +281,7 @@ pub async fn conversation_start_direct_core(
     state: &AppState,
     contact_user_id: &str,
 ) -> Result<ConversationDto, AppError> {
-    let mut sess = state.ensure_active_session().await?;
+    let sess = state.ensure_active_session().await?;
     let target_id = Uuid::parse_str(contact_user_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid contact user ID"))?;
 
@@ -287,6 +317,7 @@ pub async fn conversation_start_direct_core(
         direct_pair_key: Some(dpk),
         host_id: None,
         current_epoch: 1,
+        needs_rekey: false,
         created_at: now,
         updated_at: now,
     };
@@ -344,10 +375,13 @@ pub async fn conversation_start_direct_core(
         .create_conversation(&sess.supabase_access_token, &conv, &members, &wrapped_rows)
         .await?;
 
-    sess.cached_epoch_keys
-        .insert(epoch_cache_key(saved.id, 1), *epoch_key);
-    let _ = save_session_to_path(&state.session_path, &sess);
-    *state.session.lock().expect("session mutex") = Some(sess);
+    // Cache local Epoch 1 key ONLY if our proposed conversation won the creation race.
+    if saved.id == conv.id {
+        state.mutate_session_for_user(sess.user_id, |cur| {
+            cur.cached_epoch_keys
+                .insert(epoch_cache_key(saved.id, 1), *epoch_key);
+        })?;
+    }
 
     build_conversation_dto(state, saved).await
 }
@@ -357,7 +391,7 @@ pub async fn conversation_create_group_core(
     name: &str,
     member_user_ids: Vec<String>,
 ) -> Result<ConversationDto, AppError> {
-    let mut sess = state.ensure_active_session().await?;
+    let sess = state.ensure_active_session().await?;
     let group_name = validate_group_name(name)?;
 
     let contacts = state
@@ -396,6 +430,7 @@ pub async fn conversation_create_group_core(
         direct_pair_key: None,
         host_id: Some(sess.user_id),
         current_epoch: 1,
+        needs_rekey: false,
         created_at: now,
         updated_at: now,
     };
@@ -447,10 +482,13 @@ pub async fn conversation_create_group_core(
         .create_conversation(&sess.supabase_access_token, &conv, &members, &wrapped_rows)
         .await?;
 
-    sess.cached_epoch_keys
-        .insert(epoch_cache_key(saved.id, 1), *epoch_key);
-    let _ = save_session_to_path(&state.session_path, &sess);
-    *state.session.lock().expect("session mutex") = Some(sess);
+    // Cache local Epoch 1 key ONLY if our proposed conversation won the creation race.
+    if saved.id == conv.id {
+        state.mutate_session_for_user(sess.user_id, |cur| {
+            cur.cached_epoch_keys
+                .insert(epoch_cache_key(saved.id, 1), *epoch_key);
+        })?;
+    }
 
     build_conversation_dto(state, saved).await
 }
@@ -569,7 +607,7 @@ async fn rotate_epoch_and_remove(
     cid: Uuid,
     target_user_id: Uuid,
 ) -> Result<Option<ConversationDto>, AppError> {
-    let mut sess = state.ensure_active_session().await?;
+    let sess = state.ensure_active_session().await?;
     let convs = state
         .supabase
         .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
@@ -632,7 +670,7 @@ async fn rotate_epoch_and_remove(
             sess.user_id,
             cid,
             target_user_id,
-            new_epoch,
+            Some(new_epoch),
             &wrapped_items,
         )
         .await?;
@@ -641,10 +679,10 @@ async fn rotate_epoch_and_remove(
         return Ok(None);
     }
 
-    sess.cached_epoch_keys
-        .insert(epoch_cache_key(cid, new_epoch), *new_epoch_key);
-    let _ = save_session_to_path(&state.session_path, &sess);
-    *state.session.lock().expect("session mutex") = Some(sess);
+    state.mutate_session_for_user(sess.user_id, |cur| {
+        cur.cached_epoch_keys
+            .insert(epoch_cache_key(cid, new_epoch), *new_epoch_key);
+    })?;
 
     Ok(Some(load_conversation_dto(state, cid).await?))
 }
@@ -671,7 +709,25 @@ pub async fn conversation_leave_group_core(
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
-    let _ = rotate_epoch_and_remove(state, cid, sess.user_id).await?;
+
+    // Self-leave must not generate or upload any post-leave epoch key; remaining members rekey.
+    state
+        .supabase
+        .rpc_remove_or_leave_group_member(
+            &sess.supabase_access_token,
+            sess.user_id,
+            cid,
+            sess.user_id,
+            None,
+            &[],
+        )
+        .await?;
+
+    let prefix = format!("{cid}:");
+    state.mutate_session_for_user(sess.user_id, |cur| {
+        cur.cached_epoch_keys
+            .retain(|k, _| !k.starts_with(&prefix));
+    })?;
     Ok(())
 }
 

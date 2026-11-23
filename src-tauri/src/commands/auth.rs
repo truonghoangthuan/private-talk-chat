@@ -9,14 +9,15 @@ use zeroize::Zeroizing;
 
 use crate::crypto::kdf::{derive_key_wrapping_key, derive_supabase_auth_password};
 use crate::crypto::keys::{
-    generate_kdf_salt, unwrap_private_key_bundle, wrap_private_key_bundle, IdentityKeyPair,
+    compute_identity_fingerprint, generate_kdf_salt, unwrap_private_key_bundle,
+    wrap_private_key_bundle, IdentityKeyPair,
 };
 use crate::platform::dpapi::{
     delete_session_at_path, load_session_from_path, save_session_to_path, DpapiProtectedSession,
 };
 use crate::platform::taskbar::update_taskbar_unread_badge;
 use crate::supabase::auth::jwt_is_expiring;
-use crate::supabase::{ProfileRow, SupabaseError};
+use crate::supabase::{ProfileKeyBackupRow, ProfileRow, SupabaseError};
 
 use super::{
     connect_realtime_for_session, profile_to_dto, refresh_taskbar_badge, validate_display_name,
@@ -110,15 +111,23 @@ pub async fn auth_register_core(
         avatar_path: None,
         public_enc_key: keys.x25519_public.to_vec(),
         public_sign_key: keys.ed25519_public.to_vec(),
+        created_at: now,
+        updated_at: now,
+    };
+    let backup = ProfileKeyBackupRow {
+        id: tokens.user_id,
         wrapped_priv_keys,
         kdf_salt: kdf_salt.to_vec(),
-        created_at: now,
         updated_at: now,
     };
 
     state
         .supabase
         .insert_profile(&tokens.access_token, &profile)
+        .await?;
+    state
+        .supabase
+        .insert_profile_key_backup(&tokens.access_token, &backup)
         .await?;
 
     let dpapi_session = DpapiProtectedSession {
@@ -161,10 +170,14 @@ pub async fn auth_login_core(
         .supabase
         .get_profile(&tokens.access_token, tokens.user_id)
         .await?;
+    let backup = state
+        .supabase
+        .get_profile_key_backup(&tokens.access_token, tokens.user_id)
+        .await?;
 
-    let wrapping_key = derive_key_wrapping_key(&args.password, &profile.kdf_salt)
+    let wrapping_key = derive_key_wrapping_key(&args.password, &backup.kdf_salt)
         .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
-    let keys = unwrap_private_key_bundle(&profile.wrapped_priv_keys, &wrapping_key)
+    let keys = unwrap_private_key_bundle(&backup.wrapped_priv_keys, &wrapping_key)
         .map_err(|_| AppError::new("VERIFICATION_FAILED", "Private key verification failed"))?;
 
     let dpapi_session = DpapiProtectedSession {
@@ -204,11 +217,19 @@ async fn try_refresh_restored_session(
 }
 
 fn cached_profile_dto(restored: &DpapiProtectedSession) -> UserProfileDto {
+    let keys = IdentityKeyPair::from_private_bytes(
+        restored.x25519_private_key,
+        restored.ed25519_private_key,
+    );
     UserProfileDto {
         id: restored.user_id.to_string(),
         username: restored.username.clone(),
         display_name: restored.display_name.clone(),
         avatar_url: None,
+        identity_fingerprint: compute_identity_fingerprint(
+            &keys.x25519_public,
+            &keys.ed25519_public,
+        ),
     }
 }
 
@@ -287,6 +308,10 @@ pub async fn auth_restore_session_core(
 pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
     state.realtime.disconnect();
     state.media_cache.clear();
+    state.media_descriptor_cache.clear();
+    state.profile_cache.clear();
+    state.avatar_cache.clear();
+    let _file_guard = state.session_file_lock.lock().expect("session file lock");
     *state.session.lock().expect("session mutex") = None;
     let _ = delete_session_at_path(&state.session_path);
     Ok(())
@@ -296,7 +321,7 @@ pub async fn profile_update_core(
     state: &AppState,
     args: ProfileUpdateArgs,
 ) -> Result<UserProfileDto, AppError> {
-    let mut sess = state.ensure_active_session().await?;
+    let sess = state.ensure_active_session().await?;
 
     let validated_name = match args.display_name {
         Some(ref name) => Some(validate_display_name(name)?),
@@ -351,10 +376,18 @@ pub async fn profile_update_core(
         )
         .await?;
 
-    sess.display_name = updated.display_name.clone();
-    sess.avatar_path = updated.avatar_path.clone();
-    let _ = save_session_to_path(&state.session_path, &sess);
-    *state.session.lock().expect("session mutex") = Some(sess.clone());
+    state.profile_cache.invalidate(sess.user_id);
+    if let Some(ref old_ap) = sess.avatar_path {
+        state.avatar_cache.invalidate(old_ap);
+    }
+    if let Some(ref new_ap) = updated.avatar_path {
+        state.avatar_cache.invalidate(new_ap);
+    }
+
+    state.mutate_session_for_user(sess.user_id, |cur| {
+        cur.display_name = updated.display_name.clone();
+        cur.avatar_path = updated.avatar_path.clone();
+    })?;
 
     Ok(profile_to_dto(state, &sess.supabase_access_token, &updated).await)
 }

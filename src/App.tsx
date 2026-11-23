@@ -66,6 +66,7 @@ import {
   stepAppZoomLevel,
   resolveAppZoomShortcutAction,
   DEFAULT_APP_ZOOM,
+  applyMessageUpsertToConversations,
 } from "./lib/ui-polish";
 import type {
   ContactDto,
@@ -548,34 +549,56 @@ export function App() {
     setHasMoreHistory(false);
     setLoadingEarlierMessages(false);
     if (!user || !selectedConversationId) {
+      tauriClient.realtimeSetActiveConversation(null).catch(() => {});
       setMessages([]);
       setPinnedMessages([]);
       return;
     }
+    tauriClient.realtimeSetActiveConversation(selectedConversationId).catch(() => {});
     // Snapshot the unread count now, before marking anything seen resets it to 0 —
     // the divider anchors to where the viewer left off, not a count that's about
     // to disappear.
     const unreadSnapshot =
       conversations.find((c) => c.id === selectedConversationId)?.unread_count ?? 0;
-    tauriClient.messageList(selectedConversationId, 50).then((list) => {
-      setMessages(list);
-      setHasMoreHistory(hasMoreOlderMessages(list.length, 50));
-      setUnreadDividerMessageId(
-        findUnreadDividerMessageId(list, unreadSnapshot, user.id)
-      );
-      const lastIncoming = [...list]
-        .reverse()
-        .find((m) => m.sender_id !== user.id && !m.is_removed);
-      if (lastIncoming) {
-        tauriClient
-          .messageMarkSeen(selectedConversationId, lastIncoming.id)
-          .then(refreshContactsAndConversations);
-      }
-    });
+    let cancelled = false;
+    tauriClient
+      .messageList(selectedConversationId, 50)
+      .then((list) => {
+        if (cancelled) return;
+        setMessages(list);
+        setHasMoreHistory(hasMoreOlderMessages(list.length, 50));
+        setUnreadDividerMessageId(
+          findUnreadDividerMessageId(list, unreadSnapshot, user.id)
+        );
+        const lastIncoming = [...list]
+          .reverse()
+          .find((m) => m.sender_id !== user.id && !m.is_removed);
+        if (lastIncoming) {
+          tauriClient
+            .messageMarkSeen(selectedConversationId, lastIncoming.id)
+            .then(() => {
+              if (!cancelled) refreshContactsAndConversations();
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMessages([]);
+          setHasMoreHistory(false);
+        }
+      });
     tauriClient
       .messageListPinned(selectedConversationId)
-      .then(setPinnedMessages)
-      .catch(() => setPinnedMessages([]));
+      .then((pins) => {
+        if (!cancelled) setPinnedMessages(pins);
+      })
+      .catch(() => {
+        if (!cancelled) setPinnedMessages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
     // Deliberately excludes `conversations`: it's only read for the snapshot above,
     // and adding it as a dep would re-run this effect (and reset the divider) every
     // time unread_count itself changes right after.
@@ -621,7 +644,11 @@ export function App() {
     if (!oldest) return;
     setLoadingEarlierMessages(true);
     try {
-      const older = await tauriClient.messageList(selectedConversationId, 50, oldest.id);
+      const older = await tauriClient.messageList(
+        selectedConversationId,
+        50,
+        oldest.created_at
+      );
       setMessages((prev) => mergeOlderMessages(prev, older));
       setHasMoreHistory(hasMoreOlderMessages(older.length, 50));
     } catch {
@@ -682,7 +709,20 @@ export function App() {
             );
           }
         }
-        refreshContactsAndConversations();
+        let shouldReloadList = false;
+        setConversations((prev) => {
+          const res = applyMessageUpsertToConversations(
+            prev,
+            msg,
+            user.id,
+            selectedConversationId
+          );
+          shouldReloadList = !res.found;
+          return res.next;
+        });
+        if (shouldReloadList) {
+          refreshContactsAndConversations();
+        }
       }),
       tauriClient.onMessageSeen(({ conversation_id, message_id, seen_by }) => {
         if (conversation_id === selectedConversationId) {
@@ -691,14 +731,17 @@ export function App() {
           );
         }
       }),
-      tauriClient.onConversationUpdated(() => {
-        refreshContactsAndConversations();
+      tauriClient.onConversationUpdated((conv) => {
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === conv.id);
+          const next = exists
+            ? prev.map((c) => (c.id === conv.id ? conv : c))
+            : [conv, ...prev];
+          return [...next].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        });
       }),
       tauriClient.onContactAdded(() => {
         refreshContactsAndConversations();
-      }),
-      tauriClient.onNavigateConversation(({ conversation_id }) => {
-        setSelectedConversationId(conversation_id);
       }),
       tauriClient.onPinsChanged(({ conversation_id }) => {
         if (conversation_id === selectedConversationId) {
@@ -835,9 +878,30 @@ export function App() {
             onCheckUpdate={handleCheckUpdate}
             onInstallUpdate={handleInstallUpdate}
             onLogout={async () => {
+              await tauriClient.realtimeSetActiveConversation(null).catch(() => {});
               await tauriClient.authLogout();
               setUser(null);
               setSelectedConversationId(null);
+              setContacts([]);
+              setConversations([]);
+              setMessages([]);
+              setPinnedMessages([]);
+              setDrafts({});
+              setMessageToasts([]);
+              setOnlineUserIds(new Set());
+              setTypingByConv({});
+              setReplyingTo(null);
+              setSearchOpen(false);
+              setSearchQuery("");
+              setProfileOpen(false);
+              setGroupDrawerMode(null);
+              setQuickSwitcherOpen(false);
+              setShortcutsHelpOpen(false);
+              setHasMoreHistory(false);
+              setLoadingEarlierMessages(false);
+              setUnreadDividerMessageId(null);
+              setHighlightedMessageId(null);
+              setAutoEditMessageId(null);
             }}
           />
         }
@@ -1074,7 +1138,14 @@ export function App() {
                         setMessages((prev) =>
                           upsertMessageWithReplySync(prev, sent)
                         );
-                        await refreshContactsAndConversations();
+                        setConversations((prev) =>
+                          applyMessageUpsertToConversations(
+                            prev,
+                            sent,
+                            user.id,
+                            activeConversation.id
+                          ).next
+                        );
                       }}
                       onTypingChange={(isTyping) => {
                         tauriClient

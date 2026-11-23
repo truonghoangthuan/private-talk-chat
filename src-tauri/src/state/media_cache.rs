@@ -5,13 +5,67 @@ use lru::LruCache;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::crypto::aead::AttachmentMetadata;
+
 const MAX_CACHE_ENTRIES: usize = 64;
 const MAX_CACHE_BYTES: usize = 150 * 1024 * 1024; // 150 MiB ceiling
+const MAX_DESCRIPTOR_ENTRIES: usize = 512;
 
 #[derive(Clone)]
 pub struct MediaCacheEntry {
     pub mime_type: String,
     pub bytes: Zeroizing<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub struct MediaDescriptor {
+    pub epoch: i32,
+    pub media_object_path: String,
+    pub attachment: AttachmentMetadata,
+}
+
+/// Bounded LRU cache storing verified attachment descriptors for lazy on-demand decryption.
+pub struct MediaDescriptorCache {
+    inner: Mutex<LruCache<String, MediaDescriptor>>,
+}
+
+impl Default for MediaDescriptorCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MediaDescriptorCache {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(LruCache::new(
+                NonZeroUsize::new(MAX_DESCRIPTOR_ENTRIES).expect("non-zero"),
+            )),
+        }
+    }
+
+    pub fn insert(&self, conversation_id: Uuid, message_id: Uuid, desc: MediaDescriptor) {
+        let key = DecryptedMediaCache::cache_key(conversation_id, message_id);
+        let mut guard = self.inner.lock().expect("media descriptor cache mutex");
+        guard.put(key, desc);
+    }
+
+    pub fn get(&self, conversation_id: Uuid, message_id: Uuid) -> Option<MediaDescriptor> {
+        let key = DecryptedMediaCache::cache_key(conversation_id, message_id);
+        let mut guard = self.inner.lock().expect("media descriptor cache mutex");
+        guard.get(&key).cloned()
+    }
+
+    pub fn remove(&self, conversation_id: Uuid, message_id: Uuid) {
+        let key = DecryptedMediaCache::cache_key(conversation_id, message_id);
+        let mut guard = self.inner.lock().expect("media descriptor cache mutex");
+        guard.pop(&key);
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self.inner.lock().expect("media descriptor cache mutex");
+        guard.clear();
+    }
 }
 
 struct InnerCache {
@@ -71,8 +125,10 @@ impl DecryptedMediaCache {
             }
         }
 
+        if let Some((_, evicted)) = guard.lru.push(key, MediaCacheEntry { mime_type, bytes }) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(evicted.bytes.len());
+        }
         guard.total_bytes += entry_size;
-        guard.lru.put(key, MediaCacheEntry { mime_type, bytes });
     }
 
     pub fn get(&self, conversation_id: Uuid, message_id: Uuid) -> Option<MediaCacheEntry> {

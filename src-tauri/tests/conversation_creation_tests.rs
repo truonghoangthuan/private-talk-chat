@@ -1,9 +1,13 @@
-use private_talk_lib::commands::auth::{auth_register_core, RegisterArgs};
+use private_talk_lib::commands::auth::{
+    auth_register_core, auth_restore_session_core, RegisterArgs,
+};
 use private_talk_lib::commands::contacts::contact_add_by_username_core;
 use private_talk_lib::commands::conversations::{
     conversation_create_group_core, conversation_start_direct_core,
 };
+use private_talk_lib::commands::messages::{message_list_core, message_send_core};
 use private_talk_lib::commands::AppState;
+use private_talk_lib::crypto::aead::DecryptionStatus;
 use private_talk_lib::supabase::SupabaseClient;
 use tempfile::tempdir;
 
@@ -110,4 +114,72 @@ async fn direct_and_group_conversation_creation_and_fail_closed_non_contact() {
     assert!(group.is_group);
     assert_eq!(group.name.as_deref(), Some("Dead"));
     assert_eq!(group.members.len(), 3);
+}
+
+#[tokio::test]
+async fn concurrent_direct_chat_race_does_not_poison_losing_initiator_key_cache() {
+    let dir = tempdir().expect("temp dir");
+    let shared_backend = SupabaseClient::new_local();
+
+    let alice_dpapi = dir.path().join("alice_dm.dpapi");
+    let bob_dpapi = dir.path().join("bob_dm.dpapi");
+    let alice_state = AppState::new_for_test(alice_dpapi.clone(), shared_backend.clone());
+    let bob_state = AppState::new_for_test(bob_dpapi.clone(), shared_backend.clone());
+
+    let alice = auth_register_core(
+        &alice_state,
+        RegisterArgs {
+            username: "alice_dm_race".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let bob = auth_register_core(
+        &bob_state,
+        RegisterArgs {
+            username: "bob_dm_race".into(),
+            password: "bob-password-123".into(),
+            display_name: "Bob".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    contact_add_by_username_core(&alice_state, "bob_dm_race")
+        .await
+        .unwrap();
+
+    let (alice_conv, bob_conv) = tokio::join!(
+        conversation_start_direct_core(&alice_state, &bob.id),
+        conversation_start_direct_core(&bob_state, &alice.id)
+    );
+    let c_a = alice_conv.expect("alice direct");
+    let c_b = bob_conv.expect("bob direct");
+    assert_eq!(c_a.id, c_b.id);
+
+    // Both users send and decrypt across DPAPI restart.
+    message_send_core(&alice_state, &c_a.id, Some("Hello from Alice".into()), None, None)
+        .await
+        .expect("alice send");
+    message_send_core(&bob_state, &c_b.id, Some("Hello from Bob".into()), None, None)
+        .await
+        .expect("bob send");
+
+    let alice_restarted = AppState::new_for_test(alice_dpapi, shared_backend.clone());
+    let bob_restarted = AppState::new_for_test(bob_dpapi, shared_backend);
+    auth_restore_session_core(&alice_restarted).await.unwrap().unwrap();
+    auth_restore_session_core(&bob_restarted).await.unwrap().unwrap();
+
+    let a_msgs = message_list_core(&alice_restarted, &c_a.id, 50, None)
+        .await
+        .unwrap();
+    let b_msgs = message_list_core(&bob_restarted, &c_b.id, 50, None)
+        .await
+        .unwrap();
+    assert_eq!(a_msgs.len(), 2);
+    assert_eq!(b_msgs.len(), 2);
+    assert!(a_msgs.iter().all(|m| m.status == DecryptionStatus::Verified));
+    assert!(b_msgs.iter().all(|m| m.status == DecryptionStatus::Verified));
 }

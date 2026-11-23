@@ -12,6 +12,7 @@ interface UserProfileDto {
   username: string;
   display_name: string;
   avatar_url: string | null;
+  identity_fingerprint: string;
 }
 
 interface MessageDto {
@@ -42,6 +43,7 @@ const ALICE: UserProfileDto = {
   username: "alice",
   display_name: "Alice Vance",
   avatar_url: null,
+  identity_fingerprint: "A1B2 • C3D4 • E5F6 • 0718",
 };
 
 const BOB_MEMBER = {
@@ -73,6 +75,8 @@ const conversation = {
   name: null as string | null,
   host_id: ALICE.id,
   current_epoch: 1,
+  needs_rekey: false,
+  channel_fingerprint: "1122 • 3344 • 5566 • 7788" as string | null,
   members: [ALICE_MEMBER, BOB_MEMBER],
   latest_preview: "Hey, are we still on for tomorrow?",
   latest_timestamp: "2026-11-20T08:00:00.000Z",
@@ -96,6 +100,8 @@ const conversation2 = {
   name: null as string | null,
   host_id: ALICE.id,
   current_epoch: 1,
+  needs_rekey: false,
+  channel_fingerprint: "99AA • BBCC • DDEE • FF00" as string | null,
   members: [ALICE_MEMBER, CAROL_MEMBER],
   latest_preview: "Sounds good!",
   latest_timestamp: "2026-11-19T10:00:00.000Z",
@@ -217,6 +223,7 @@ const handlers: Handlers = {
       username: uname,
       display_name: String(displayName),
       avatar_url: null,
+      identity_fingerprint: "0F1E • 2D3C • 4B5A • 6978",
     };
     registeredUsers.set(uname, { password: String(password), profile });
     currentUser = profile;
@@ -272,6 +279,8 @@ const handlers: Handlers = {
       name: null as string | null,
       host_id: ALICE.id,
       current_epoch: 1,
+      needs_rekey: false,
+      channel_fingerprint: "CAFE • BABE • DEAD • BEEF" as string | null,
       members: [
         ALICE_MEMBER,
         {
@@ -307,7 +316,21 @@ const handlers: Handlers = {
   conversation_remove_group_member: () => conversation,
   conversation_leave_group: () => null,
 
-  message_list: ({ conversationId }) => messagesByConversation[String(conversationId)] ?? [],
+  message_list: ({ conversationId, limit, before }) => {
+    const all = [...(messagesByConversation[String(conversationId)] ?? [])].sort((a, b) =>
+      a.created_at.localeCompare(b.created_at)
+    );
+    const filtered =
+      typeof before === "string" && before.length > 0
+        ? all.filter((m) => m.created_at < before)
+        : all;
+    const n = typeof limit === "number" && limit > 0 ? Math.min(limit, 100) : 50;
+    return filtered.slice(-n);
+  },
+
+  message_save_attachment: () => true,
+  message_copy_image: () => null,
+  realtime_set_active_conversation: () => null,
 
   message_send: ({ conversationId, text, replyToMessageId }) => {
     const msg = makeMessage({

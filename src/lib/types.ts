@@ -5,6 +5,7 @@ export interface UserProfileDto {
   username: string;
   display_name: string;
   avatar_url: string | null;
+  identity_fingerprint: string;
 }
 
 export interface ContactDto {
@@ -31,6 +32,8 @@ export interface ConversationDto {
   name: string | null;
   host_id: string | null;
   current_epoch: number;
+  needs_rekey: boolean;
+  channel_fingerprint: string | null;
   members: ConversationMemberDto[];
   latest_preview: string | null;
   latest_timestamp: string | null;
