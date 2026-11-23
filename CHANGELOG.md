@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: give attachment copy and download buttons stable accessible names (issue #210)
+
 - fix: describe the full-size image preview action to screen readers (issue #208)
 
 - fix: show keyboard focus on the profile avatar (issue #206)
