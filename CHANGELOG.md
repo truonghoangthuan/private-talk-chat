@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: keep conversation search shortcuts from interrupting IME candidate selection (issue #150)
+
 - fix: make Keyboard Shortcuts help scroll in short windows without hiding Close (issue #148)
 
 - fix: make message notification dismissal a separate keyboard-accessible button (issue #146)
