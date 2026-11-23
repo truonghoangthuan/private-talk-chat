@@ -42,6 +42,33 @@ it.each([
   expect(markup).toContain(`<div class="sr-only" role="status">${status}</div>`);
 });
 
+it("gives the earlier-history button a themed keyboard focus outline", () => {
+  const markup = renderToStaticMarkup(
+    <MessageTimeline
+      messages={[{
+        id: "message", conversation_id: "chat", sender_id: "sender",
+        sender_username: "alex", sender_display_name: "Alex", sender_avatar_url: null,
+        epoch: 1, status: "verified", text: "Hello", attachment: null, reply_to: null,
+        is_pinned: false, pinned_at: null, pinned_by_display_name: null,
+        is_edited: false, edited_at: null, is_removed: false, removed_at: null,
+        created_at: "2026-11-23T00:00:00Z", seen_by: [],
+      }]}
+      currentUserId="viewer"
+      highlightedMessageId={null}
+      hasMoreHistory
+      onLoadEarlier={() => {}}
+      onEditMessage={async () => {}}
+      onRemoveMessage={async () => {}}
+      onReplyMessage={() => {}}
+      onTogglePinMessage={async () => {}}
+      onJumpToMessage={() => {}}
+    />,
+  );
+  const button = markup.match(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*?Load earlier messages<\/button>/)?.[0];
+  expect(button).toContain("focus-visible:outline-2");
+  expect(button).toContain("focus-visible:outline-[var(--text-primary)]");
+});
+
 it.each([
   [1, "1 new message"],
   [3, "3 new messages"],

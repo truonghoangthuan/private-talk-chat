@@ -180,7 +180,7 @@ export function MessageTimeline({
                   type="button"
                   onClick={handleLoadEarlierClick}
                   disabled={loadingEarlier}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[#6366F1]/40 disabled:opacity-60 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[#6366F1]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)] disabled:opacity-60 transition-colors"
                 >
                   {loadingEarlier ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />

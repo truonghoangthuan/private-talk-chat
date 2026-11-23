@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: show a clear keyboard focus ring on the Load earlier messages button (issue #232)
+
 - fix: announce when earlier chat messages are loading to screen readers (issue #230)
 
 - fix: give the composer attachment picker an explicit screen-reader label (issue #228)
