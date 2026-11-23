@@ -514,6 +514,8 @@ export function MessageComposer({
               ? "text-[#6366F1] bg-[#6366F1]/10"
               : "text-[var(--text-muted)] hover:text-[#6366F1]"
           }`}
+          aria-label="Require Ctrl or Command plus Enter to send"
+          aria-pressed={sendShortcut === "ctrl_enter"}
           title={
             sendShortcut === "ctrl_enter"
               ? "Send with: Ctrl+Enter (Enter inserts a newline). Click to switch to Enter-to-send."
