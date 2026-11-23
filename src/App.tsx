@@ -3,7 +3,7 @@ import { Download, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
 import { NavRail } from "./components/layout/NavRail";
-import { Sidebar } from "./components/layout/Sidebar";
+import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
 import { ChatHeader } from "./components/chat/ChatHeader";
 import { MessageTimeline } from "./components/chat/MessageTimeline";
 import { PinnedMessagesView } from "./components/chat/PinnedMessagesView";
@@ -125,6 +125,7 @@ export function App() {
   const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
   const [replyingTo, setReplyingTo] = useState<MessageDto | null>(null);
   const [activeTab, setActiveTab] = useState<"messages" | "pinned">("messages");
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("conversations");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [pinnedMessages, setPinnedMessages] = useState<PinnedMessageDto[]>([]);
@@ -218,6 +219,10 @@ export function App() {
   // different signed-in account on this machine.
   useEffect(() => {
     setManuallyUnreadConversationIds(user ? loadManuallyUnreadConversationIds(user.id) : []);
+  }, [user?.id]);
+
+  useEffect(() => {
+    setSidebarTab("conversations");
   }, [user?.id]);
 
   const handleToggleMutedConversation = useCallback(
@@ -402,7 +407,10 @@ export function App() {
         )
       ) {
         e.preventDefault();
-        document.getElementById("sidebar-conversation-filter")?.focus();
+        setSidebarTab("conversations");
+        requestAnimationFrame(() => {
+          document.getElementById("sidebar-conversation-filter")?.focus();
+        });
         return;
       }
       const unreadJumpDirection = getUnreadConversationJumpDirection(
@@ -844,6 +852,8 @@ export function App() {
             mutedConversationIds={mutedConversationIds}
             manuallyUnreadConversationIds={manuallyUnreadConversationIds}
             drafts={drafts}
+            activeTab={sidebarTab}
+            onTabChange={setSidebarTab}
             onToggleMuted={handleToggleMutedConversation}
             onToggleManuallyUnread={handleToggleManuallyUnreadConversation}
             onMarkAllRead={handleMarkAllConversationsRead}
@@ -855,6 +865,7 @@ export function App() {
               const conv = await tauriClient.conversationStartDirect(contactId);
               await refreshContactsAndConversations();
               setSelectedConversationId(conv.id);
+              setSidebarTab("conversations");
             }}
             onSelectConversation={handleSelectConversation}
             onOpenCreateGroup={() => setGroupDrawerMode("create")}

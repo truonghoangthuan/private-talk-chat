@@ -155,6 +155,33 @@ const messagesByConversation: Record<string, MessageDto[]> = {
   ],
 };
 
+interface ContactDto {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+  is_online: boolean;
+}
+
+let contacts: ContactDto[] = [
+  {
+    id: BOB_MEMBER.user_id,
+    username: BOB_MEMBER.username,
+    display_name: BOB_MEMBER.display_name,
+    avatar_url: null,
+    is_online: true,
+  },
+  {
+    id: CAROL_MEMBER.user_id,
+    username: CAROL_MEMBER.username,
+    display_name: CAROL_MEMBER.display_name,
+    avatar_url: null,
+    is_online: false,
+  },
+];
+
+const conversations = [conversation, conversation2];
+
 let currentUser: UserProfileDto | null = null;
 const registeredUsers = new Map<string, { password: string; profile: UserProfileDto }>([
   ["alice", { password: "password123", profile: ALICE }],
@@ -193,6 +220,7 @@ const handlers: Handlers = {
     };
     registeredUsers.set(uname, { password: String(password), profile });
     currentUser = profile;
+    contacts = [];
     return profile;
   },
 
@@ -208,30 +236,62 @@ const handlers: Handlers = {
     return currentUser;
   },
 
-  contact_list: () => [
-    {
-      id: BOB_MEMBER.user_id,
-      username: BOB_MEMBER.username,
-      display_name: BOB_MEMBER.display_name,
-      avatar_url: null,
-      is_online: true,
-    },
-  ],
+  contact_list: () => [...contacts],
 
   contact_add_by_username: ({ username }) => {
-    if (username === "nobody") fail("No user found with that username.");
-    return {
-      id: nextId("u"),
-      username: String(username),
-      display_name: String(username),
+    const uname = String(username);
+    if (uname === "nobody") fail("No user found with that username.");
+    const existing = contacts.find((c) => c.username === uname);
+    if (existing) return existing;
+    const added: ContactDto = {
+      id: uname === "failchat" ? "u-fail" : nextId("u"),
+      username: uname,
+      display_name: uname,
       avatar_url: null,
       is_online: false,
     };
+    contacts = [...contacts, added];
+    return added;
   },
 
-  conversation_list: () => [conversation, conversation2],
+  conversation_list: () => [...conversations],
 
-  conversation_start_direct: () => conversation,
+  conversation_start_direct: ({ contactUserId }) => {
+    const targetId = String(contactUserId);
+    if (targetId === "u-fail") {
+      fail("Unable to start direct chat.");
+    }
+    const existing = conversations.find(
+      (c) => !c.is_group && c.members.some((m) => m.user_id === targetId)
+    );
+    if (existing) return existing;
+    const contact = contacts.find((c) => c.id === targetId);
+    const created = {
+      id: nextId("c"),
+      is_group: false,
+      name: null as string | null,
+      host_id: ALICE.id,
+      current_epoch: 1,
+      members: [
+        ALICE_MEMBER,
+        {
+          user_id: targetId,
+          username: contact?.username ?? targetId,
+          display_name: contact?.display_name ?? targetId,
+          avatar_url: contact?.avatar_url ?? null,
+          is_online: contact?.is_online ?? false,
+          is_host: false,
+          joined_at: new Date().toISOString(),
+        },
+      ],
+      latest_preview: null as unknown as string,
+      latest_timestamp: new Date().toISOString(),
+      unread_count: 0,
+      updated_at: new Date().toISOString(),
+    };
+    conversations.push(created);
+    return created;
+  },
   conversation_create_group: ({ name }) => ({
     ...conversation,
     id: nextId("c"),
@@ -355,6 +415,10 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
     throw { message: `[e2e mock] no handler registered for Tauri command "${cmd}"` };
   }
   // Mirror a real IPC round trip so React effects/awaits behave realistically.
-  await new Promise((r) => setTimeout(r, 0));
+  const delayMs =
+    cmd === "conversation_start_direct"
+      ? Number(localStorage.getItem("e2e:startDirectDelayMs") || 0)
+      : 0;
+  await new Promise((r) => setTimeout(r, delayMs));
   return handler(args) as T;
 }

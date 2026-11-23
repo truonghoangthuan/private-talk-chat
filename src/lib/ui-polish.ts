@@ -2716,3 +2716,33 @@ export function toggleInlineFormatMarker(
   const newEnd = hasSelection ? end + markerLen : newStart;
   return { text: nextText, selectionStart: newStart, selectionEnd: newEnd };
 }
+
+/**
+ * Orders mutual contacts for the sidebar Contacts tab: online contacts first
+ * (combining `c.is_online` and live presence `onlineUserIds`), then offline
+ * contacts, sorted ascending by `display_name` case-insensitively within each
+ * group, tie-breaking by `username` (case-insensitive) then `id`. Never
+ * mutates the input array.
+ */
+export function sortContactsForSidebar(
+  contacts: ContactDto[],
+  onlineUserIds: Set<string>
+): ContactDto[] {
+  return [...contacts].sort((a, b) => {
+    const aOnline = a.is_online || onlineUserIds.has(a.id);
+    const bOnline = b.is_online || onlineUserIds.has(b.id);
+    if (aOnline !== bOnline) return aOnline ? -1 : 1;
+
+    const nameCmp = a.display_name.localeCompare(b.display_name, undefined, {
+      sensitivity: "base",
+    });
+    if (nameCmp !== 0) return nameCmp;
+
+    const userCmp = a.username.localeCompare(b.username, undefined, {
+      sensitivity: "base",
+    });
+    if (userCmp !== 0) return userCmp;
+
+    return a.id.localeCompare(b.id);
+  });
+}

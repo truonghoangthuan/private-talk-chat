@@ -113,6 +113,7 @@ import {
   INLINE_FORMAT_MARKERS,
   resolveComposerFormatShortcut,
   toggleInlineFormatMarker,
+  sortContactsForSidebar,
 } from "./ui-polish";
 import type { ContactDto, ConversationDto, MessageDto, PinnedMessageDto } from "./types";
 import type { MessageNotificationToast } from "./ui-polish";
@@ -3159,5 +3160,51 @@ describe("toggleInlineFormatMarker", () => {
   it("does not falsely detect an already-wrapped selection near the start of the text", () => {
     const result = toggleInlineFormatMarker("hi", 0, 2, INLINE_FORMAT_MARKERS.bold);
     expect(result.text).toBe("**hi**");
+  });
+});
+
+describe("sortContactsForSidebar", () => {
+  const makeContact = (overrides: Partial<ContactDto> = {}): ContactDto => ({
+    id: "u1",
+    username: "alice",
+    display_name: "Alice",
+    avatar_url: null,
+    is_online: false,
+    ...overrides,
+  });
+
+  it("handles an empty array", () => {
+    expect(sortContactsForSidebar([], new Set())).toEqual([]);
+  });
+
+  it("places online contacts (via is_online or onlineUserIds) before offline contacts", () => {
+    const offline = makeContact({ id: "u1", display_name: "Aaron", is_online: false });
+    const onlineProp = makeContact({ id: "u2", display_name: "Zack", is_online: true });
+    const onlineSet = makeContact({ id: "u3", display_name: "Maya", is_online: false });
+
+    const sorted = sortContactsForSidebar([offline, onlineProp, onlineSet], new Set(["u3"]));
+    expect(sorted.map((c) => c.id)).toEqual(["u3", "u2", "u1"]);
+  });
+
+  it("sorts case-insensitively by display_name within each group, tie-breaking by username then id", () => {
+    const b = makeContact({ id: "u2", username: "b_user", display_name: "bob", is_online: true });
+    const a1 = makeContact({ id: "u3", username: "alice_b", display_name: "Alice", is_online: true });
+    const a2 = makeContact({ id: "u1", username: "Alice_a", display_name: "alice", is_online: true });
+    const same1 = makeContact({ id: "u5", username: "same", display_name: "Carol", is_online: false });
+    const same2 = makeContact({ id: "u4", username: "same", display_name: "carol", is_online: false });
+
+    const sorted = sortContactsForSidebar([same1, b, a1, same2, a2], new Set());
+    expect(sorted.map((c) => c.id)).toEqual(["u1", "u3", "u2", "u4", "u5"]);
+  });
+
+  it("never mutates the input array", () => {
+    const input = [
+      makeContact({ id: "u1", display_name: "Zed", is_online: false }),
+      makeContact({ id: "u2", display_name: "Amy", is_online: true }),
+    ];
+    const snapshot = [...input];
+    const sorted = sortContactsForSidebar(input, new Set());
+    expect(sorted).not.toBe(input);
+    expect(input).toEqual(snapshot);
   });
 });
