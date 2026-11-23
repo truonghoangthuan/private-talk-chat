@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, CircleX, Search, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import { findMessageSearchMatches } from "../../lib/ui-polish";
 
@@ -25,6 +25,13 @@ export function MessageSearchBar({
 }: MessageSearchBarProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    setActiveIndex(0);
+    onQueryChange?.(value);
+  };
 
   const matches = useMemo(
     () => findMessageSearchMatches(messages, query),
@@ -78,19 +85,30 @@ export function MessageSearchBar({
     <div className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center gap-2">
       <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
       <input
+        ref={inputRef}
         autoFocus
         type="text"
         value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setActiveIndex(0);
-          onQueryChange?.(e.target.value);
-        }}
+        onChange={(e) => updateQuery(e.target.value)}
         onKeyDown={handleKeyDown}
         placeholder="Search in conversation..."
         aria-label="Search in conversation"
         className="flex-1 min-w-0 bg-transparent text-sm focus:outline-none placeholder:text-[var(--text-muted)]"
       />
+      {query !== "" && (
+        <button
+          type="button"
+          onClick={() => {
+            updateQuery("");
+            inputRef.current?.focus();
+          }}
+          aria-label="Clear search query"
+          title="Clear search query"
+          className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        >
+          <CircleX className="w-3.5 h-3.5" />
+        </button>
+      )}
       <span className="text-xs text-[var(--text-muted)] shrink-0 tabular-nums" role="status">
         {query.trim()
           ? matches.length > 0
