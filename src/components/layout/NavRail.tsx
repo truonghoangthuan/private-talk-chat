@@ -7,6 +7,7 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
+import { useId } from "react";
 import appIcon from "../../assets/app-icon.png";
 import type { UpdateStatusDto, UserProfileDto } from "../../lib/types";
 
@@ -36,6 +37,7 @@ export function NavRail({
   onLogout,
 }: NavRailProps) {
   const initials = user.display_name.slice(0, 2).toUpperCase();
+  const unreadDescriptionId = useId();
 
   return (
     <div className="flex flex-col items-center justify-between h-full w-full">
@@ -50,6 +52,8 @@ export function NavRail({
         <button
           onClick={onOpenProfile}
           className="relative group focus:outline-none"
+          aria-label="Open profile settings"
+          aria-describedby={totalUnread > 0 ? unreadDescriptionId : undefined}
           title={`${user.display_name} (@${user.username})`}
         >
           {user.avatar_url ? (
@@ -73,6 +77,11 @@ export function NavRail({
             </span>
           )}
         </button>
+        {totalUnread > 0 && (
+          <span hidden id={unreadDescriptionId}>
+            {`${totalUnread} unread ${totalUnread === 1 ? "message" : "messages"}`}
+          </span>
+        )}
       </div>
 
       <div className="flex flex-col items-center gap-3">
