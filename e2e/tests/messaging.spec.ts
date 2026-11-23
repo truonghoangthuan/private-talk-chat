@@ -93,6 +93,26 @@ test.describe("messaging", () => {
     await expect(search).toHaveCount(0);
   });
 
+  test("conversation search enables navigation only for multiple matches", async ({ page }) => {
+    await login(page);
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await expect(page.getByText("Hey Alice!")).toBeVisible();
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("textbox", { name: "Search in conversation" });
+    const previous = page.getByTitle("Previous match");
+    const next = page.getByTitle("Next match");
+
+    await search.fill("Hey Alice!");
+    await expect(page.getByRole("status").filter({ hasText: "1 of 1" })).toBeVisible();
+    await expect(previous).toBeDisabled();
+    await expect(next).toBeDisabled();
+
+    await search.fill("Hey");
+    await expect(previous).toBeEnabled();
+    await next.click();
+    await expect(page.getByRole("status").filter({ hasText: "2 of 2" })).toBeVisible();
+  });
+
   test("Escape closes conversation search from a focused result control", async ({ page }) => {
     await login(page);
     await conversationRow(page, "Hey, are we still on for tomorrow").click();

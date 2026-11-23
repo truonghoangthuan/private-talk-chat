@@ -38,6 +38,7 @@ export function MessageSearchBar({
     () => findMessageSearchMatches(messages, query),
     [messages, query]
   );
+  const canStepMatches = matches.length > 1;
 
   // Clamp the active index whenever the match set shrinks/changes, and jump
   // to whichever match is now active so navigating is a single keystroke.
@@ -55,7 +56,7 @@ export function MessageSearchBar({
   }, [matches, activeIndex]);
 
   const stepMatch = (delta: 1 | -1) => {
-    if (matches.length === 0) return;
+    if (!canStepMatches) return;
     setActiveIndex((cur) => (cur + delta + matches.length) % matches.length);
   };
 
@@ -124,7 +125,7 @@ export function MessageSearchBar({
       <button
         type="button"
         onClick={() => stepMatch(-1)}
-        disabled={matches.length === 0}
+        disabled={!canStepMatches}
         title="Previous match"
         className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent"
       >
@@ -133,7 +134,7 @@ export function MessageSearchBar({
       <button
         type="button"
         onClick={() => stepMatch(1)}
-        disabled={matches.length === 0}
+        disabled={!canStepMatches}
         title="Next match"
         className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent"
       >
