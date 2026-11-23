@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: wrap long no-match queries in the Quick Switcher (issue #166)
+
 - fix: wrap long no-match queries in the Pinned tab (issue #164)
 
 - fix: keep Quick Switcher results scrollable in short windows (issue #162)
