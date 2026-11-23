@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: name the full-screen image viewer's zoom and close controls for screen readers (issue #212)
+
 - fix: give attachment copy and download buttons stable accessible names (issue #210)
 
 - fix: describe the full-size image preview action to screen readers (issue #208)
