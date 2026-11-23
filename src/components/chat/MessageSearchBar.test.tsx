@@ -9,6 +9,16 @@ it("exposes a named search landmark for conversation messages", () => {
   expect(markup).toMatch(/^<div\b(?=[^>]*\brole="search")(?=[^>]*\baria-label="Conversation messages")/);
 });
 
+it("explicitly names the icon-only navigation and close buttons", () => {
+  const markup = renderToStaticMarkup(
+    <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />
+  );
+  for (const label of ["Previous match", "Next match", "Close search"]) {
+    const button = markup.match(new RegExp(`<button[^>]+title="${label}"[^>]*>`))?.[0];
+    expect(button, label).toContain(`aria-label="${label}"`);
+  }
+});
+
 it("provides a visible keyboard focus outline on the search field", () => {
   const markup = renderToStaticMarkup(
     <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />
