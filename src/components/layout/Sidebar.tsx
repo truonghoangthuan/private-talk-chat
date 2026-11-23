@@ -482,6 +482,7 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => onSelectConversation(conv.id)}
+                  aria-current={active || undefined}
                   className="flex-1 flex items-center gap-3 min-w-0 px-1.5 py-1.5 text-left"
                 >
                 <div className="relative shrink-0">

@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: identify the open conversation in the sidebar for screen readers (issue #202)
+
 - fix: clarify that the group chat header button opens Group Settings (issue #200)
 
 - fix: explicitly name the conversation header search and export buttons for screen readers (issue #198)
