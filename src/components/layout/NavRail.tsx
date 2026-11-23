@@ -51,7 +51,7 @@ export function NavRail({
 
         <button
           onClick={onOpenProfile}
-          className="relative group focus:outline-none"
+          className="relative group rounded-full focus:not-focus-visible:outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--text-primary)]"
           aria-label="Open profile settings"
           aria-describedby={totalUnread > 0 ? unreadDescriptionId : undefined}
           title={`${user.display_name} (@${user.username})`}

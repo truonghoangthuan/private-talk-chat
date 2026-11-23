@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: show keyboard focus on the profile avatar (issue #206)
+
 - fix: keep message notifications within narrow windows (issue #204)
 
 - fix: identify the open conversation in the sidebar for screen readers (issue #202)

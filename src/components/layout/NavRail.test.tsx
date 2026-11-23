@@ -55,6 +55,8 @@ it.each([
 
   const button = markup.match(/<button[^>]*aria-label="Open profile settings"[^>]*>/)?.[0];
   expect(button).toBeDefined();
+  expect(button).toContain("focus-visible:outline-2");
+  expect(button).toContain("focus-visible:outline-offset-4");
   const descriptionId = button?.match(/aria-describedby="([^"]+)"/)?.[1];
   if (unread > 0) {
     expect(descriptionId).toBeDefined();
