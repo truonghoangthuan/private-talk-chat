@@ -83,7 +83,7 @@ export function QuickSwitcherModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
+        className="flex max-h-full w-full max-w-md flex-col rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === "Escape" && !e.nativeEvent.isComposing) {
@@ -95,7 +95,7 @@ export function QuickSwitcherModal({
         role="dialog"
         aria-label="Jump to conversation"
       >
-        <div className="relative border-b border-[var(--border-hairline)]">
+        <div className="relative shrink-0 border-b border-[var(--border-hairline)]">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             ref={inputRef}
@@ -112,7 +112,7 @@ export function QuickSwitcherModal({
           />
         </div>
 
-        <div ref={listRef} className="max-h-72 overflow-y-auto py-1.5">
+        <div ref={listRef} className="min-h-0 max-h-72 overflow-y-auto py-1.5">
           {results.length === 0 ? (
             <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)]">
               No conversations match "{query.trim()}".

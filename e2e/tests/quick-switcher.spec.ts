@@ -1,6 +1,22 @@
 import { expect, test } from "@playwright/test";
 import { login } from "./helpers";
 
+test("Quick Switcher keeps results scrollable below the search field in a short window", async ({ page }) => {
+  await login(page);
+  await page.setViewportSize({ width: 700, height: 150 });
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "Jump to conversation" });
+  const input = dialog.getByRole("textbox");
+  const results = dialog.getByRole("button");
+  await expect(results).toHaveCount(2);
+
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  await input.press("ArrowUp");
+  await expect(results.last()).toBeInViewport({ ratio: 1 });
+  await expect(input).toBeInViewport({ ratio: 1 });
+  await expect(input).toBeFocused();
+});
+
 for (const key of ["Enter", "Space", "Escape"]) {
   test(`Quick Switcher handles ${key} on a focused result`, async ({ page }) => {
     await login(page);

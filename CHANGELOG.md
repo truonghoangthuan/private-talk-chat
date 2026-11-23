@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: keep Quick Switcher results scrollable in short windows (issue #162)
+
 - fix: keep pinned-message actions readable alongside long display names (issue #160)
 
 - fix: wrap long display names in the chat typing indicator (issue #158)
