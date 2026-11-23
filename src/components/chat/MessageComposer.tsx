@@ -393,6 +393,7 @@ export function MessageComposer({
             type="button"
             onClick={onCancelReply}
             className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            aria-label="Cancel reply"
             title="Cancel reply"
           >
             <X className="w-3.5 h-3.5" />

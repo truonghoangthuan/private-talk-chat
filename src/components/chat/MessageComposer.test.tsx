@@ -3,6 +3,26 @@ import { expect, it, vi } from "vitest";
 import * as preferences from "../../lib/preferences";
 import { MessageComposer } from "./MessageComposer";
 
+it("explicitly names the cancel reply button in the reply preview", () => {
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={{
+        id: "message", conversation_id: "chat", sender_id: "sender",
+        sender_username: "alex", sender_display_name: "Alex", sender_avatar_url: null,
+        epoch: 1, status: "verified", text: "Hello", attachment: null, reply_to: null,
+        is_pinned: false, pinned_at: null, pinned_by_display_name: null,
+        is_edited: false, edited_at: null, is_removed: false, removed_at: null,
+        created_at: "2026-11-23T00:00:00Z", seen_by: [],
+      }}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+  const button = markup.match(/<button\b[^>]*title="Cancel reply"[^>]*>/)?.[0];
+  expect(button).toContain('aria-label="Cancel reply"');
+});
+
 it("gives the message textbox an explicit label without replacing its placeholder", () => {
   const markup = renderToStaticMarkup(
     <MessageComposer
