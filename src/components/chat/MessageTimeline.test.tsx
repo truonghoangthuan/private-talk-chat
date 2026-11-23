@@ -1,6 +1,26 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { NewMessageJumpButton } from "./MessageTimeline";
+import { MessageTimeline, NewMessageJumpButton } from "./MessageTimeline";
+
+it("makes the message history scroll container a named keyboard tab stop", () => {
+  const markup = renderToStaticMarkup(
+    <MessageTimeline
+      messages={[]}
+      currentUserId="viewer"
+      highlightedMessageId={null}
+      onEditMessage={async () => {}}
+      onRemoveMessage={async () => {}}
+      onReplyMessage={() => {}}
+      onTogglePinMessage={async () => {}}
+      onJumpToMessage={() => {}}
+    />,
+  );
+  const scrollContainer = markup.match(/<div[^>]*class="[^"]*overflow-y-auto[^"]*"[^>]*>/)?.[0];
+
+  expect(scrollContainer).toContain('role="region"');
+  expect(scrollContainer).toContain('aria-label="Message history"');
+  expect(scrollContainer).toContain('tabindex="0"');
+});
 
 it.each([
   [1, "1 new message"],
