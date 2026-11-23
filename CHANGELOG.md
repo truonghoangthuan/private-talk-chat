@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: give the compact message spacing toggle a stable accessible name (issue #186)
+
 - fix: keep Keyboard Shortcuts help readable in narrow windows (issue #184)
 
 - fix: expose conversation message search as a named screen-reader landmark (issue #182)

@@ -119,6 +119,7 @@ export function ChatHeader({
           <button
             type="button"
             onClick={onToggleDensity}
+            aria-label="Compact message spacing"
             aria-pressed={density === "compact"}
             title={
               density === "compact"
