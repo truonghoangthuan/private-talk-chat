@@ -160,7 +160,10 @@ export function MessageTimeline({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto px-5 py-4"
+        role="region"
+        aria-label="Message history"
+        tabIndex={0}
+        className="h-full overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
       >
         {timelineItems.length === 0 ? (
           <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">

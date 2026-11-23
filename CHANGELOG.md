@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: make message history reachable for keyboard scrolling and screen-reader navigation (issue #216)
+
 - fix: describe the new-message jump action to screen readers (issue #214)
 
 - fix: name the full-screen image viewer's zoom and close controls for screen readers (issue #212)
