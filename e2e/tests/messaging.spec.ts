@@ -45,6 +45,26 @@ test.describe("messaging", () => {
     await expect(page.getByTitle("Next match")).toBeDisabled();
   });
 
+  test("the pinned filter stays editable after unpinning its only match", async ({ page }) => {
+    await login(page);
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await page.getByText("Hey Alice!", { exact: true }).hover();
+    await page.getByTitle("Pin message", { exact: true }).first().click();
+    await page.getByTitle("Unpin message", { exact: true }).first().waitFor();
+    await page.getByTitle("Pin message", { exact: true }).first().click();
+    await expect(page.getByTitle("Unpin message", { exact: true })).toHaveCount(2);
+    await page.getByRole("tab", { name: /^Pinned/ }).click();
+
+    const filter = page.getByRole("textbox", { name: "Filter pinned messages" });
+    await filter.fill("Hey Alice!");
+    await expect(page.getByRole("button", { name: "Unpin", exact: true })).toHaveCount(1);
+    await page.getByRole("button", { name: "Unpin", exact: true }).click();
+    await expect(page.getByText('No pinned messages match "Hey Alice!".')).toBeVisible();
+    await expect(filter).toBeVisible();
+    await filter.clear();
+    await expect(page.getByRole("button", { name: "Jump to message" })).toHaveCount(1);
+  });
+
   test("switching conversations loads the other conversation's history", async ({
     page,
   }) => {

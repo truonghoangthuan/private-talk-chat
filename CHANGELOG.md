@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: keep the pinned-message filter editable after unpinning leaves one message (issue #136)
+
 - feat: clear an in-conversation search without closing the search bar (issue #133)
 
 - feat: select or clear all matching contacts in the new group picker without changing selections outside the filter (issue #127)
