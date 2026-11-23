@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: make Quick Switcher results work with Enter, Space, and completed clicks, and let Escape dismiss from a focused result (issue #138)
+
 - fix: keep the pinned-message filter editable after unpinning leaves one message (issue #136)
 
 - feat: clear an in-conversation search without closing the search bar (issue #133)
