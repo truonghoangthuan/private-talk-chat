@@ -2,8 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { MessageToastStack } from "./MessageToastStack";
 
-it("renders open and dismiss as separate native buttons", () => {
-  const markup = renderToStaticMarkup(
+function renderToast() {
+  return renderToStaticMarkup(
     <MessageToastStack
       toasts={[{
         id: "toast-1",
@@ -16,7 +16,14 @@ it("renders open and dismiss as separate native buttons", () => {
       onDismiss={() => {}}
     />,
   );
+}
 
+it("caps the toast stack width to leave room for both gutters", () => {
+  expect(renderToast()).toMatch(/^<div class="[^"]*\bmax-w-\[calc\(100%-2rem\)\]/);
+});
+
+it("renders open and dismiss as separate native buttons", () => {
+  const markup = renderToast();
   expect(markup.match(/<button\b|<\/button>/g)).toEqual([
     "<button", "</button>", "<button", "</button>",
   ]);
