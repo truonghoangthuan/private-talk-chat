@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: keep pinned-message actions readable alongside long display names (issue #160)
+
 - fix: wrap long display names in the chat typing indicator (issue #158)
 
 - fix: explain that conversation search only covers loaded messages (issue #156)
