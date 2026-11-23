@@ -209,11 +209,12 @@ export function ChatHeader({
 
         {conversation.is_group && (
           <button
+            type="button"
             onClick={onOpenGroupDrawer}
             className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[#6366F1]/50 hover:bg-[var(--bg-hover)] text-xs font-medium flex items-center gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
           >
-            <Settings2 className="w-3.5 h-3.5" />
-            Group
+            <Settings2 aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+            Group Settings
           </button>
         )}
       </div>

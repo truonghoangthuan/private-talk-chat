@@ -2,6 +2,29 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { ChatHeader } from "./ChatHeader";
 
+it.each([true, false])("labels the settings button only for group chats (is_group=%s)", (isGroup) => {
+  const markup = renderToStaticMarkup(
+    <ChatHeader
+      conversation={{
+        id: "demo", is_group: isGroup, name: "Demo Group", host_id: null,
+        current_epoch: 1, needs_rekey: false, channel_fingerprint: null,
+        members: [], latest_preview: null, latest_timestamp: null,
+        unread_count: 0, updated_at: "",
+      }}
+      currentUserId="demo-user"
+      onlineUserIds={new Set()}
+      activeTab="messages"
+      pinnedCount={0}
+      searchOpen={false}
+      onTabChange={() => {}}
+      onToggleSearch={() => {}}
+      onOpenGroupDrawer={() => {}}
+    />,
+  );
+
+  expect(/<\/svg>Group Settings<\/button>/.test(markup)).toBe(isGroup);
+});
+
 it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (avatarUrl) => {
   const markup = renderToStaticMarkup(
     <ChatHeader
