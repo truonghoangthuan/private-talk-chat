@@ -60,6 +60,7 @@ import {
   dismissMessageToast,
   findLastEditableOwnMessageId,
   hasMoreOlderMessages,
+  respectReducedMotion,
   mergeOlderMessages,
   loadAppZoomPreference,
   saveAppZoomPreference,
@@ -611,7 +612,7 @@ export function App() {
       setTimeout(() => {
         const el = document.getElementById(`msg-${messageId}`);
         if (el) {
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.scrollIntoView({ behavior: respectReducedMotion("smooth"), block: "center" });
           setHighlightedMessageId(messageId);
           setTimeout(() => {
             setHighlightedMessageId((cur) => (cur === messageId ? null : cur));

@@ -10,6 +10,7 @@ applicable.
 
 ## [Unreleased]
 
+- fix: respect the system reduced-motion preference when scrolling the chat timeline (issue #144)
 - fix: let Escape close conversation search while a search button has keyboard focus (issue #142)
 
 - fix: reveal mute, mark unread, and pin actions when keyboard focus enters a sidebar conversation row (issue #140)

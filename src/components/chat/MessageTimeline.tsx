@@ -6,6 +6,7 @@ import {
   computeScrollFollowState,
   getTimelineScrollBehavior,
   isScrolledNearBottom,
+  respectReducedMotion,
   type MessageDensityPreference,
   shouldShowScrollToBottomButton,
 } from "../../lib/ui-polish";
@@ -102,7 +103,7 @@ export function MessageTimeline({
     setUnseenCount(nextUnseenCount);
     if (shouldAutoScroll) {
       bottomRef.current?.scrollIntoView({
-        behavior: getTimelineScrollBehavior(prevCount, messages.length),
+        behavior: respectReducedMotion(getTimelineScrollBehavior(prevCount, messages.length)),
       });
     }
     // Only re-run when the message list itself changes; unseenCount is read, not a trigger.
@@ -131,7 +132,7 @@ export function MessageTimeline({
   };
 
   const jumpToLatest = () => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    bottomRef.current?.scrollIntoView({ behavior: respectReducedMotion("smooth") });
     wasNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnseenCount(0);
