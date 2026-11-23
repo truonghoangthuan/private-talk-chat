@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: disable conversation search arrows when there is no other match (issue #174)
+
 - feat: add a keyboard-accessible close button to the Quick Switcher (issue #172)
 
 - fix: distinguish an empty Quick Switcher from no search matches (issue #170)
