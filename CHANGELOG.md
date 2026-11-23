@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: wrap long display names in the chat typing indicator (issue #158)
+
 - fix: explain that conversation search only covers loaded messages (issue #156)
 
 - fix: let keyboard users resize the conversation sidebar from its divider (issue #154)
