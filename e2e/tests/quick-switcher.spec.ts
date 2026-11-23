@@ -17,6 +17,17 @@ test("Quick Switcher keeps results scrollable below the search field in a short 
   await expect(input).toBeFocused();
 });
 
+test("Quick Switcher wraps a long no-match query without horizontal scrolling", async ({ page }) => {
+  await login(page);
+  await page.setViewportSize({ width: 420, height: 600 });
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "Jump to conversation" });
+  await dialog.getByRole("textbox").fill("x".repeat(140));
+  const emptyState = dialog.getByText(/^No conversations match/);
+  await expect(emptyState).toBeVisible();
+  expect(await emptyState.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+});
+
 for (const key of ["Enter", "Space", "Escape"]) {
   test(`Quick Switcher handles ${key} on a focused result`, async ({ page }) => {
     await login(page);

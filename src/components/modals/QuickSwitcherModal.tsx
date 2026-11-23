@@ -114,7 +114,7 @@ export function QuickSwitcherModal({
 
         <div ref={listRef} className="min-h-0 max-h-72 overflow-y-auto py-1.5">
           {results.length === 0 ? (
-            <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)]">
+            <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
               No conversations match "{query.trim()}".
             </div>
           ) : (
