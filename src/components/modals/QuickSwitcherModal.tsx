@@ -120,6 +120,13 @@ export function QuickSwitcherModal({
           </button>
         </div>
 
+        <span role="status" className="sr-only">
+          {!query.trim()
+            ? ""
+            : results.length === 0
+              ? "No conversations found."
+              : `${results.length} conversation${results.length === 1 ? "" : "s"} found.`}
+        </span>
         <div ref={listRef} className="min-h-0 max-h-72 overflow-y-auto py-1.5">
           {results.length === 0 ? (
             <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
