@@ -560,7 +560,7 @@ export function Sidebar({
                   className={`shrink-0 p-1.5 rounded-lg transition-opacity ${
                     isMuted
                       ? "opacity-100 text-[var(--text-muted)]"
-                      : "opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
+                      : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
                   {isMuted ? (
@@ -578,7 +578,7 @@ export function Sidebar({
                     className={`shrink-0 p-1.5 rounded-lg transition-opacity ${
                       isManuallyUnread
                         ? "opacity-100 text-[#6366F1]"
-                        : "opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
+                        : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     <Circle className={`w-3.5 h-3.5 ${isManuallyUnread ? "fill-current" : ""}`} />
@@ -592,7 +592,7 @@ export function Sidebar({
                   className={`shrink-0 p-1.5 rounded-lg transition-opacity ${
                     isPinned
                       ? "opacity-100 text-[#6366F1]"
-                      : "opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
+                      : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
                   <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-current" : ""}`} />

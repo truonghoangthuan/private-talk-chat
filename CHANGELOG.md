@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: reveal mute, mark unread, and pin actions when keyboard focus enters a sidebar conversation row (issue #140)
+
 - fix: make Quick Switcher results work with Enter, Space, and completed clicks, and let Escape dismiss from a focused result (issue #138)
 
 - fix: keep the pinned-message filter editable after unpinning leaves one message (issue #136)
