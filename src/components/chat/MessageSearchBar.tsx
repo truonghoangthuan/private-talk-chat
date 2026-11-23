@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, CircleX, Search, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import { findMessageSearchMatches } from "../../lib/ui-polish";
@@ -26,6 +26,7 @@ export function MessageSearchBar({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const scopeId = useId();
 
   const updateQuery = (value: string) => {
     setQuery(value);
@@ -78,7 +79,7 @@ export function MessageSearchBar({
 
   return (
     <div
-      className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center gap-2"
+      className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex flex-wrap items-center gap-x-2 gap-y-1"
       onKeyDown={(e) => {
         if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
         e.preventDefault();
@@ -96,6 +97,7 @@ export function MessageSearchBar({
         onKeyDown={handleInputKeyDown}
         placeholder="Search in conversation..."
         aria-label="Search in conversation"
+        aria-describedby={scopeId}
         className="flex-1 min-w-0 bg-transparent text-sm focus:outline-none placeholder:text-[var(--text-muted)]"
       />
       {query !== "" && (
@@ -145,6 +147,9 @@ export function MessageSearchBar({
       >
         <X className="w-3.5 h-3.5" />
       </button>
+      <p id={scopeId} className="basis-full text-xs text-[var(--text-muted)]">
+        Search only covers loaded messages.
+      </p>
     </div>
   );
 }
