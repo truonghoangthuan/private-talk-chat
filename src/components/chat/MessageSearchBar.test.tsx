@@ -2,6 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { MessageSearchBar } from "./MessageSearchBar";
 
+it("provides a visible keyboard focus outline on the search field", () => {
+  const markup = renderToStaticMarkup(
+    <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />
+  );
+  expect(markup.match(/<input[^>]+class="([^"]+)"/)?.[1]?.split(" "))
+    .toContain("focus-visible:outline-2");
+});
+
 it("shows the loaded-history scope and describes the search input with it", () => {
   const markup = renderToStaticMarkup(
     <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />
