@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: give the sidebar unread filter a stable accessible name and expose its exact count (issue #190)
+
 - fix: name the profile avatar action and describe its unread message count for screen readers (issue #188)
 
 - fix: give the compact message spacing toggle a stable accessible name (issue #186)
