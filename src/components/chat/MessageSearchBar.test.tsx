@@ -10,6 +10,16 @@ it("provides a visible keyboard focus outline on the search field", () => {
     .toContain("focus-visible:outline-2");
 });
 
+it("provides a visible keyboard focus outline on the search buttons", () => {
+  const markup = renderToStaticMarkup(
+    <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />
+  );
+  for (const title of ["Previous match", "Next match", "Close search"]) {
+    const button = markup.match(new RegExp(`<button[^>]+title="${title}"[^>]*>`))?.[0];
+    expect(button, title).toContain("focus-visible:outline-2");
+  }
+});
+
 it("shows the loaded-history scope and describes the search input with it", () => {
   const markup = renderToStaticMarkup(
     <MessageSearchBar messages={[]} onJumpToMessage={() => {}} onClose={() => {}} />
