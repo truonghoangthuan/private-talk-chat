@@ -115,6 +115,8 @@ export function PinnedMessagesView({
 
             {message.attachment && (
               <MediaViewer
+                conversationId={message.conversation_id}
+                messageId={message.id}
                 attachment={message.attachment}
                 isOwn={message.sender_id === currentUserId}
               />

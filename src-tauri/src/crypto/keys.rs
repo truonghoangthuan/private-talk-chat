@@ -5,7 +5,7 @@ use chacha20poly1305::{
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -306,4 +306,34 @@ pub fn unwrap_epoch_key_for_recipient(
     let mut epoch_key = Zeroizing::new([0u8; 32]);
     epoch_key.copy_from_slice(&plain);
     Ok(epoch_key)
+}
+
+fn format_digest_64(hash: &[u8]) -> String {
+    format!(
+        "{:02X}{:02X} • {:02X}{:02X} • {:02X}{:02X} • {:02X}{:02X}",
+        hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7]
+    )
+}
+
+/// Computes an irreversible 64-bit SHA-256 identity fingerprint from the user's public keys.
+pub fn compute_identity_fingerprint(x25519_pub: &[u8; 32], ed25519_pub: &[u8; 32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"privatetalk-id-fp-v1:");
+    hasher.update(x25519_pub);
+    hasher.update(ed25519_pub);
+    format_digest_64(&hasher.finalize())
+}
+
+/// Computes an irreversible 64-bit SHA-256 channel fingerprint bound to conversation, epoch, and key.
+pub fn compute_channel_fingerprint(
+    conversation_id: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"privatetalk-chan-fp-v1:");
+    hasher.update(conversation_id.as_bytes());
+    hasher.update(&epoch.to_be_bytes());
+    hasher.update(epoch_key);
+    format_digest_64(&hasher.finalize())
 }

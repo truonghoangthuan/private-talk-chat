@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod dpapi;
 pub mod notifications;
 pub mod taskbar;
@@ -16,4 +17,6 @@ pub enum PlatformError {
     TaskbarError,
     #[error("notification error")]
     NotificationError,
+    #[error("clipboard image operation failed")]
+    ClipboardError,
 }

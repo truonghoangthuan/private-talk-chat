@@ -21,12 +21,11 @@ pub const DEFAULT_UPDATE_FEED_URL: &str =
 const COMPILE_TIME_PUBKEY: Option<&str> = option_env!("PRIVATE_TALK_UPDATER_PUBKEY");
 const COMPILE_TIME_UPDATE_URL: Option<&str> = option_env!("PRIVATE_TALK_UPDATE_URL");
 
-/// Deterministic fallback 32-byte Ed25519 public key used when `PRIVATE_TALK_UPDATER_PUBKEY` is unset.
-const DEFAULT_UPDATER_PUBKEY_HEX: &str =
-    "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
-
 pub const MAX_INSTALLER_BYTES: u64 = 104_857_600;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CHUNK_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SemanticVersion {
@@ -162,15 +161,49 @@ pub fn decode_key_32(raw: &str, code: &'static str) -> Result<[u8; 32], AppError
     Err(AppError::new(code, "Key must be 32-byte hex or base64."))
 }
 
-pub fn embedded_public_key_bytes() -> Result<[u8; 32], AppError> {
+pub fn resolve_trusted_pubkey(
+    runtime_env: Option<&str>,
+    compile_time: Option<&str>,
+    allow_runtime_override: bool,
+) -> Option<[u8; 32]> {
+    let runtime = if allow_runtime_override {
+        runtime_env.map(str::trim).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let compiled = compile_time.map(str::trim).filter(|s| !s.is_empty());
+    let raw = runtime.or(compiled)?;
+    decode_key_32(raw, "UPDATE_SIGNATURE_INVALID").ok()
+}
+
+pub fn resolve_feed_url(
+    runtime_env: Option<&str>,
+    compile_time: Option<&str>,
+    allow_runtime_override: bool,
+) -> String {
+    let runtime = if allow_runtime_override {
+        runtime_env.map(str::trim).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let compiled = compile_time.map(str::trim).filter(|s| !s.is_empty());
+    runtime
+        .or(compiled)
+        .unwrap_or(DEFAULT_UPDATE_FEED_URL)
+        .to_string()
+}
+
+pub fn embedded_public_key_bytes() -> Option<[u8; 32]> {
+    #[cfg(debug_assertions)]
     let runtime_env = std::env::var("PRIVATE_TALK_UPDATER_PUBKEY").ok();
-    let raw = runtime_env
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(COMPILE_TIME_PUBKEY)
-        .unwrap_or(DEFAULT_UPDATER_PUBKEY_HEX);
-    decode_key_32(raw, "UPDATE_SIGNATURE_INVALID")
+    #[cfg(not(debug_assertions))]
+    let runtime_env: Option<String> = None;
+
+    resolve_trusted_pubkey(
+        runtime_env.as_deref(),
+        COMPILE_TIME_PUBKEY,
+        cfg!(debug_assertions),
+    )
 }
 
 pub fn canonical_signing_payload(
@@ -397,16 +430,24 @@ pub trait UpdateFeedTransport: Send + Sync {
 
 pub struct HttpUpdateFeedTransport {
     client: Client,
+    chunk_timeout: Duration,
 }
 
 impl HttpUpdateFeedTransport {
     pub fn new() -> Self {
+        Self::with_chunk_timeout(CHUNK_INACTIVITY_TIMEOUT)
+    }
+
+    pub fn with_chunk_timeout(chunk_timeout: Duration) -> Self {
         let client = Client::builder()
             .user_agent(concat!("PrivateTalk/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(30))
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .expect("reqwest client");
-        Self { client }
+        Self {
+            client,
+            chunk_timeout,
+        }
     }
 }
 
@@ -435,13 +476,14 @@ impl UpdateFeedTransport for HttpUpdateFeedTransport {
             let resp = self
                 .client
                 .get(url)
+                .timeout(MANIFEST_TIMEOUT)
                 .send()
                 .await
                 .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Unable to reach GitHub Releases."))?;
             check_http_success(&resp, "Release feed")?;
-            let bytes = resp
-                .bytes()
+            let bytes = tokio::time::timeout(MANIFEST_TIMEOUT, resp.bytes())
                 .await
+                .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Timed out reading release manifest."))?
                 .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Failed reading release manifest."))?;
             if bytes.len() > 256 * 1024 {
                 return Err(AppError::new(
@@ -459,11 +501,9 @@ impl UpdateFeedTransport for HttpUpdateFeedTransport {
         on_progress: ProgressCallback<'a>,
     ) -> BoxFuture<'a, Result<Vec<u8>, AppError>> {
         Box::pin(async move {
-            let mut resp = self
-                .client
-                .get(url)
-                .send()
+            let mut resp = tokio::time::timeout(self.chunk_timeout, self.client.get(url).send())
                 .await
+                .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Update download timed out waiting for response."))?
                 .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Unable to download update package."))?;
             check_http_success(&resp, "Update download")?;
 
@@ -482,9 +522,24 @@ impl UpdateFeedTransport for HttpUpdateFeedTransport {
                     .map(|l| usize::try_from(l).unwrap_or(0))
                     .unwrap_or(0),
             );
-            while let Some(chunk) = resp.chunk().await.map_err(|_| {
-                AppError::new("UPDATE_NETWORK_ERROR", "Download interrupted before completion.")
-            })? {
+            loop {
+                let next_chunk = tokio::time::timeout(self.chunk_timeout, resp.chunk())
+                    .await
+                    .map_err(|_| {
+                        AppError::new(
+                            "UPDATE_NETWORK_ERROR",
+                            "Download stalled before completion.",
+                        )
+                    })?
+                    .map_err(|_| {
+                        AppError::new(
+                            "UPDATE_NETWORK_ERROR",
+                            "Download interrupted before completion.",
+                        )
+                    })?;
+                let Some(chunk) = next_chunk else {
+                    break;
+                };
                 if buf.len().saturating_add(chunk.len()) as u64 > MAX_INSTALLER_BYTES {
                     return Err(AppError::new(
                         "UPDATE_HASH_MISMATCH",
@@ -533,28 +588,27 @@ pub fn default_windows_installer_launcher() -> InstallerLauncher {
 pub struct UpdaterConfig {
     pub current_version: SemanticVersion,
     pub feed_url: String,
-    pub trusted_pubkey: [u8; 32],
+    pub trusted_pubkey: Option<[u8; 32]>,
     pub updates_dir: PathBuf,
     pub allow_loopback_http: bool,
 }
 
 impl UpdaterConfig {
     pub fn from_env() -> Self {
-        let feed_url = std::env::var("PRIVATE_TALK_UPDATE_URL")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                COMPILE_TIME_UPDATE_URL
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| DEFAULT_UPDATE_FEED_URL.to_string());
-        let allow_loopback_http = is_loopback_http_url(&feed_url);
+        #[cfg(debug_assertions)]
+        let runtime_url = std::env::var("PRIVATE_TALK_UPDATE_URL").ok();
+        #[cfg(not(debug_assertions))]
+        let runtime_url: Option<String> = None;
+
+        let feed_url = resolve_feed_url(
+            runtime_url.as_deref(),
+            COMPILE_TIME_UPDATE_URL,
+            cfg!(debug_assertions),
+        );
+        let allow_loopback_http = cfg!(debug_assertions) && is_loopback_http_url(&feed_url);
         let current_version =
             SemanticVersion::parse(env!("CARGO_PKG_VERSION")).expect("valid Cargo package version");
-        let trusted_pubkey = embedded_public_key_bytes().unwrap_or([0u8; 32]);
+        let trusted_pubkey = embedded_public_key_bytes();
         let updates_dir = default_updates_dir();
         cleanup_stale_installers(&updates_dir);
 
@@ -661,6 +715,25 @@ impl UpdaterManager {
         let _guard = self.acquire_in_flight()?;
         let current_ver_str = self.config.current_version.to_string();
 
+        let Some(trusted_pubkey) = self.config.trusted_pubkey else {
+            self.inner.lock().expect("updater mutex").available_manifest = None;
+            let failed = UpdateStatusDto {
+                phase: UpdatePhase::VerificationFailed,
+                current_version: current_ver_str,
+                latest_version: None,
+                release_notes: None,
+                published_at: None,
+                progress_percent: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+                error_code: Some("UPDATE_NOT_CONFIGURED".to_string()),
+                error_message: Some(
+                    "Auto-updater public signing key is not configured in this build.".to_string(),
+                ),
+            };
+            return Ok(self.set_status_and_emit(failed, &emit));
+        };
+
         if !self.config.feed_url.starts_with("https://")
             && !(self.config.allow_loopback_http && is_loopback_http_url(&self.config.feed_url))
         {
@@ -741,7 +814,7 @@ impl UpdaterManager {
 
         let remote_version = match validate_and_verify_manifest(
             &manifest,
-            &self.config.trusted_pubkey,
+            &trusted_pubkey,
             self.config.allow_loopback_http,
         ) {
             Ok(v) => v,
@@ -818,6 +891,25 @@ impl UpdaterManager {
         let _guard = self.acquire_in_flight()?;
         let current_ver_str = self.config.current_version.to_string();
 
+        let Some(trusted_pubkey) = self.config.trusted_pubkey else {
+            self.inner.lock().expect("updater mutex").available_manifest = None;
+            let failed = UpdateStatusDto {
+                phase: UpdatePhase::VerificationFailed,
+                current_version: current_ver_str,
+                latest_version: None,
+                release_notes: None,
+                published_at: None,
+                progress_percent: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+                error_code: Some("UPDATE_NOT_CONFIGURED".to_string()),
+                error_message: Some(
+                    "Auto-updater public signing key is not configured in this build.".to_string(),
+                ),
+            };
+            return Ok((self.set_status_and_emit(failed, &emit), false));
+        };
+
         let manifest = {
             let inner = self.inner.lock().expect("updater mutex");
             inner.available_manifest.clone()
@@ -831,7 +923,7 @@ impl UpdaterManager {
 
         let remote_version = match validate_and_verify_manifest(
             &manifest,
-            &self.config.trusted_pubkey,
+            &trusted_pubkey,
             self.config.allow_loopback_http,
         ) {
             Ok(v) if v > self.config.current_version => v,
@@ -923,7 +1015,7 @@ impl UpdaterManager {
         if let Err(err) = verify_installer_bytes(
             &manifest,
             &installer_bytes,
-            &self.config.trusted_pubkey,
+            &trusted_pubkey,
             self.config.allow_loopback_http,
         ) {
             tracing::warn!(

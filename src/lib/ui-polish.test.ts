@@ -22,7 +22,6 @@ import {
   formatMessageTimestamp,
   formatOfflineDuration,
   getAdjacentConversationId,
-  getAttachmentPreviewKind,
   getConversationSwitchDirection,
   getNextUnreadConversationId,
   getUnreadConversationJumpDirection,
@@ -75,7 +74,6 @@ import {
   togglePinnedConversationId,
   updateDraft,
   upsertMessageWithReplySync,
-  validateAttachmentFile,
   shouldShowMessageNotificationToast,
   buildMessageNotificationPreview,
   appendMessageToast,
@@ -100,7 +98,6 @@ import {
   MIN_LIGHTBOX_ZOOM,
   MAX_LIGHTBOX_ZOOM,
   sanitizeAttachmentDownloadFilename,
-  triggerBlobDownload,
   clampAppZoomLevel,
   stepAppZoomLevel,
   loadAppZoomPreference,
@@ -109,11 +106,12 @@ import {
   MIN_APP_ZOOM,
   MAX_APP_ZOOM,
   DEFAULT_APP_ZOOM,
-  canCopyImageMimeTypeDirectly,
   INLINE_FORMAT_MARKERS,
   resolveComposerFormatShortcut,
   toggleInlineFormatMarker,
   sortContactsForSidebar,
+  createUserIdListStorage,
+  applyMessageUpsertToConversations,
 } from "./ui-polish";
 import type { ContactDto, ConversationDto, MessageDto, PinnedMessageDto } from "./types";
 import type { MessageNotificationToast } from "./ui-polish";
@@ -391,41 +389,6 @@ describe("sanitizeAttachmentDownloadFilename", () => {
   });
 });
 
-describe("triggerBlobDownload", () => {
-  it("is a safe no-op in an environment without document/URL (e.g. Vitest's node environment)", () => {
-    expect(() =>
-      triggerBlobDownload(new Blob(["x"], { type: "application/octet-stream" }), "file.bin")
-    ).not.toThrow();
-  });
-});
-
-describe("canCopyImageMimeTypeDirectly", () => {
-  it("allows the two widely-supported clipboard image types through unchanged", () => {
-    expect(canCopyImageMimeTypeDirectly("image/png")).toBe(true);
-    expect(canCopyImageMimeTypeDirectly("image/jpeg")).toBe(true);
-  });
-
-  it("is case-insensitive", () => {
-    expect(canCopyImageMimeTypeDirectly("IMAGE/PNG")).toBe(true);
-  });
-
-  it("treats the colloquial image/jpg variant the same as image/jpeg", () => {
-    expect(canCopyImageMimeTypeDirectly("image/jpg")).toBe(true);
-  });
-
-  it("requires PNG conversion for formats the clipboard doesn't reliably accept", () => {
-    expect(canCopyImageMimeTypeDirectly("image/webp")).toBe(false);
-    expect(canCopyImageMimeTypeDirectly("image/gif")).toBe(false);
-    expect(canCopyImageMimeTypeDirectly("image/svg+xml")).toBe(false);
-  });
-
-  it("falls back to requiring conversion for null, undefined, or empty input", () => {
-    expect(canCopyImageMimeTypeDirectly(null)).toBe(false);
-    expect(canCopyImageMimeTypeDirectly(undefined)).toBe(false);
-    expect(canCopyImageMimeTypeDirectly("")).toBe(false);
-  });
-});
-
 function makeConv(overrides: Partial<ConversationDto> = {}): ConversationDto {
   return {
     id: "c1",
@@ -433,6 +396,8 @@ function makeConv(overrides: Partial<ConversationDto> = {}): ConversationDto {
     name: null,
     host_id: null,
     current_epoch: 1,
+    needs_rekey: false,
+    channel_fingerprint: null,
     members: [
       {
         user_id: "u1",
@@ -1522,67 +1487,6 @@ describe("shouldOpenMediaLightbox", () => {
   it("does not open the lightbox for an unrecognized or empty mime type", () => {
     expect(shouldOpenMediaLightbox("application/octet-stream")).toBe(false);
     expect(shouldOpenMediaLightbox("")).toBe(false);
-  });
-});
-
-describe("getAttachmentPreviewKind", () => {
-  it("previews any image mime type as a real thumbnail", () => {
-    expect(getAttachmentPreviewKind("image/png")).toBe("image");
-    expect(getAttachmentPreviewKind("image/jpeg")).toBe("image");
-    expect(getAttachmentPreviewKind("image/webp")).toBe("image");
-    expect(getAttachmentPreviewKind("image/gif")).toBe("image");
-  });
-
-  it("previews any video mime type as a generic video badge", () => {
-    expect(getAttachmentPreviewKind("video/mp4")).toBe("video");
-    expect(getAttachmentPreviewKind("video/webm")).toBe("video");
-  });
-
-  it("falls back to a generic file badge for an unrecognized or empty mime type", () => {
-    expect(getAttachmentPreviewKind("application/octet-stream")).toBe("file");
-    expect(getAttachmentPreviewKind("")).toBe("file");
-  });
-});
-
-describe("validateAttachmentFile", () => {
-  it("accepts every allowed mime type under the size limit", () => {
-    for (const mime of [
-      "image/png",
-      "image/jpeg",
-      "image/webp",
-      "image/gif",
-      "video/mp4",
-      "video/webm",
-    ]) {
-      expect(validateAttachmentFile(mime, 1024)).toEqual({ ok: true });
-    }
-  });
-
-  it("rejects a disallowed mime type regardless of size", () => {
-    expect(validateAttachmentFile("application/pdf", 1024)).toEqual({
-      ok: false,
-      error: "Allowed formats: PNG, JPG, WEBP, GIF, MP4, WEBM.",
-    });
-    expect(validateAttachmentFile("", 1024)).toEqual({
-      ok: false,
-      error: "Allowed formats: PNG, JPG, WEBP, GIF, MP4, WEBM.",
-    });
-  });
-
-  it("rejects an allowed mime type once it exceeds the 50 MB cap", () => {
-    const fiftyMb = 50 * 1024 * 1024;
-    expect(validateAttachmentFile("image/png", fiftyMb)).toEqual({ ok: true });
-    expect(validateAttachmentFile("image/png", fiftyMb + 1)).toEqual({
-      ok: false,
-      error: "Attachment exceeds the 50 MB limit.",
-    });
-  });
-
-  it("checks mime type before size, so an over-size disallowed file reports the format error", () => {
-    expect(validateAttachmentFile("application/pdf", 100 * 1024 * 1024)).toEqual({
-      ok: false,
-      error: "Allowed formats: PNG, JPG, WEBP, GIF, MP4, WEBM.",
-    });
   });
 });
 
@@ -3206,5 +3110,60 @@ describe("sortContactsForSidebar", () => {
     const sorted = sortContactsForSidebar(input, new Set());
     expect(sorted).not.toBe(input);
     expect(input).toEqual(snapshot);
+  });
+});
+
+describe("createUserIdListStorage", () => {
+  it("toggles IDs immutably and handles missing localStorage gracefully", () => {
+    const store = createUserIdListStorage("test:list:");
+    const added = store.toggle([], "c1");
+    expect(added).toEqual(["c1"]);
+    expect(store.toggle(added, "c1")).toEqual([]);
+    expect(store.load("user-1")).toEqual([]);
+  });
+});
+
+describe("applyMessageUpsertToConversations", () => {
+  it("updates preview, unread_count, and sort order incrementally without full reload", () => {
+    const c1 = makeConv({
+      id: "c1",
+      latest_preview: "old 1",
+      latest_timestamp: "2026-11-20T08:00:00Z",
+      updated_at: "2026-11-20T08:00:00Z",
+      unread_count: 0,
+    });
+    const c2 = makeConv({
+      id: "c2",
+      latest_preview: "old 2",
+      latest_timestamp: "2026-11-20T09:00:00Z",
+      updated_at: "2026-11-20T09:00:00Z",
+      unread_count: 0,
+    });
+    const incoming = makeMsg({
+      id: "m-new",
+      conversation_id: "c1",
+      sender_id: "u2",
+      text: "Incoming msg",
+      created_at: "2026-11-20T10:00:00Z",
+    });
+
+    const { next, found } = applyMessageUpsertToConversations(
+      [c2, c1],
+      incoming,
+      "u1",
+      "c2"
+    );
+    expect(found).toBe(true);
+    expect(next.map((c) => c.id)).toEqual(["c1", "c2"]);
+    expect(next[0].latest_preview).toBe("Incoming msg");
+    expect(next[0].unread_count).toBe(1);
+
+    const unknown = applyMessageUpsertToConversations(
+      [c2, c1],
+      makeMsg({ conversation_id: "c-unknown" }),
+      "u1",
+      null
+    );
+    expect(unknown.found).toBe(false);
   });
 });

@@ -117,8 +117,6 @@ async fn restore_session_refreshes_expired_jwt_and_persists_new_tokens() {
                     "avatar_path": null,
                     "public_enc_key": "\\x0102",
                     "public_sign_key": "\\x0304",
-                    "wrapped_priv_keys": "\\x0506",
-                    "kdf_salt": "\\x0708",
                     "created_at": "2026-01-01T00:00:00Z",
                     "updated_at": "2026-01-01T00:00:00Z"
                 }])
@@ -228,8 +226,6 @@ async fn rpc_add_mutual_contact_maps_401_jwt_expired_to_auth_rejected_and_active
                     "avatar_path": null,
                     "public_enc_key": "\\x0102",
                     "public_sign_key": "\\x0304",
-                    "wrapped_priv_keys": "\\x0506",
-                    "kdf_salt": "\\x0708",
                     "created_at": "2026-01-01T00:00:00Z",
                     "updated_at": "2026-01-01T00:00:00Z"
                 })
@@ -267,4 +263,132 @@ async fn rpc_add_mutual_contact_maps_401_jwt_expired_to_auth_rejected_and_active
         state.active_session().expect("session").supabase_access_token,
         fresh_jwt
     );
+}
+
+#[tokio::test]
+async fn profile_key_backups_isolated_from_public_profile_queries() {
+    use private_talk_lib::commands::auth::{auth_login_core, auth_register_core, LoginArgs, RegisterArgs};
+
+    let dir = tempdir().expect("tempdir");
+    let backend = SupabaseClient::new_local();
+    let alice_state = AppState::new_for_test(dir.path().join("alice.dpapi"), backend.clone());
+    let bob_state = AppState::new_for_test(dir.path().join("bob.dpapi"), backend.clone());
+
+    let alice = auth_register_core(
+        &alice_state,
+        RegisterArgs {
+            username: "alice_sec".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .expect("register alice");
+    let _bob = auth_register_core(
+        &bob_state,
+        RegisterArgs {
+            username: "bob_sec".into(),
+            password: "bob-password-123".into(),
+            display_name: "Bob".into(),
+        },
+    )
+    .await
+    .expect("register bob");
+
+    let alice_id = Uuid::parse_str(&alice.id).unwrap();
+    let bob_sess = bob_state.active_session().unwrap();
+    let serialized_profile = serde_json::to_value(
+        backend
+            .get_profile(&bob_sess.supabase_access_token, alice_id)
+            .await
+            .expect("public profile"),
+    )
+    .expect("json");
+    assert!(serialized_profile.get("wrapped_priv_keys").is_none());
+    assert!(serialized_profile.get("kdf_salt").is_none());
+
+    let contact = contact_add_by_username_core(&bob_state, "alice_sec")
+        .await
+        .expect("add contact");
+    assert_eq!(contact.id, alice.id);
+
+    // Owner login retrieves key backup and unwraps cleanly.
+    let relogin = AppState::new_for_test(dir.path().join("alice2.dpapi"), backend);
+    let logged = auth_login_core(
+        &relogin,
+        LoginArgs {
+            username: "alice_sec".into(),
+            password: "alice-password-123".into(),
+        },
+    )
+    .await
+    .expect("owner login succeeds");
+    assert_eq!(logged.id, alice.id);
+}
+
+#[tokio::test]
+async fn post_logout_mutation_does_not_resurrect_session_and_preserves_refresh_token() {
+    use private_talk_lib::commands::auth::auth_logout_core;
+
+    let dir = tempdir().expect("tempdir");
+    let session_path = dir.path().join("session.dpapi");
+    let user_id = Uuid::new_v4();
+    let expired_jwt = make_test_jwt(1_000);
+    let fresh_jwt = make_test_jwt(Utc::now().timestamp() + 3600);
+    let fresh_jwt_srv = fresh_jwt.clone();
+
+    let url = spawn_mock_supabase(move |line, _| {
+        if line.starts_with("POST /auth/v1/token?grant_type=refresh_token") {
+            return (
+                200,
+                serde_json::json!({
+                    "access_token": fresh_jwt_srv,
+                    "refresh_token": "rotated-refresh-token",
+                    "user": { "id": user_id }
+                })
+                .to_string(),
+            );
+        }
+        (404, "{}".to_string())
+    })
+    .await;
+
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url,
+        anon_key: "anon".to_string(),
+    }));
+    let state = AppState::new_for_test(session_path.clone(), client);
+    let initial = sample_session(user_id, expired_jwt, "initial-refresh".to_string());
+    save_session_to_path(&session_path, &initial).expect("save");
+    *state.session.lock().expect("session") = Some(initial);
+
+    // Refresh + targeted mutation preserves both rotated token and added epoch key.
+    let active = state.ensure_active_session().await.expect("refreshed");
+    assert_eq!(active.supabase_refresh_token, "rotated-refresh-token");
+    state
+        .mutate_session_for_user(user_id, |cur| {
+            cur.cached_epoch_keys
+                .insert("conv:1".to_string(), [42u8; 32]);
+        })
+        .expect("mutate");
+
+    let persisted = load_session_from_path(&session_path)
+        .expect("load")
+        .expect("present");
+    assert_eq!(persisted.supabase_refresh_token, "rotated-refresh-token");
+    assert_eq!(persisted.cached_epoch_keys.get("conv:1"), Some(&[42u8; 32]));
+
+    // After logout, stale background mutate_session_for_user must NOT recreate session.dpapi.
+    auth_logout_core(&state).await.expect("logout");
+    assert!(!session_path.exists());
+
+    let res = state
+        .mutate_session_for_user(user_id, |cur| {
+            cur.cached_epoch_keys
+                .insert("conv:2".to_string(), [99u8; 32]);
+        })
+        .expect("no-op ok");
+    assert!(res.is_none());
+    assert!(!session_path.exists());
+    assert!(state.active_session().is_err());
 }

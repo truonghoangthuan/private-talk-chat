@@ -375,3 +375,112 @@ async fn pins_shared_authorization_ordering_and_auto_unpin_on_remove() {
         "FORBIDDEN"
     );
 }
+
+#[tokio::test]
+async fn edit_tampered_message_and_missing_media_path_fail_closed() {
+    use private_talk_lib::crypto::aead::AttachmentMetadata;
+
+    let dir = tempdir().expect("tempdir");
+    let shared_supabase = SupabaseClient::new_local();
+    let alice_state = AppState::new_for_test(dir.path().join("alice.dpapi"), shared_supabase.clone());
+    let bob_state = AppState::new_for_test(dir.path().join("bob.dpapi"), shared_supabase.clone());
+
+    auth_register_core(
+        &alice_state,
+        RegisterArgs {
+            username: "alice_fc".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let bob = auth_register_core(
+        &bob_state,
+        RegisterArgs {
+            username: "bob_fc".into(),
+            password: "bob-password-123".into(),
+            display_name: "Bob".into(),
+        },
+    )
+    .await
+    .unwrap();
+    contact_add_by_username_core(&alice_state, &bob.username)
+        .await
+        .unwrap();
+    let conv = conversation_start_direct_core(&alice_state, &bob.id)
+        .await
+        .unwrap();
+    let sent = message_send_core(&alice_state, &conv.id, Some("Legit".into()), None, None)
+        .await
+        .unwrap();
+
+    // Tamper ciphertext in store -> message_edit_core must fail closed with VERIFICATION_FAILED.
+    let sent_uuid = Uuid::parse_str(&sent.id).unwrap();
+    {
+        let mut store = shared_supabase.local_store.lock().unwrap();
+        let row = store.messages.iter_mut().find(|m| m.id == sent_uuid).unwrap();
+        if let Some(ct) = row.ciphertext.as_mut() {
+            ct[0] ^= 0xFF;
+        }
+    }
+    let edit_err = message_edit_core(&alice_state, &sent.id, "Overwrite tampered")
+        .await
+        .expect_err("tampered message edit must fail closed");
+    assert_eq!(edit_err.code, "VERIFICATION_FAILED");
+
+    // Envelope declaring attachment without media_object_path must fail closed on decrypt.
+    let cid = Uuid::parse_str(&conv.id).unwrap();
+    let bad_att_id = Uuid::new_v4();
+    let alice_sess = alice_state.active_session().unwrap();
+    let epoch_key = ensure_epoch_key(&alice_state, cid, 1).await.unwrap();
+    let env = EncryptedMessageEnvelope {
+        text: Some("Missing blob".into()),
+        attachment: Some(AttachmentMetadata {
+            mime_type: "image/png".into(),
+            file_name: "ghost.png".into(),
+            size_bytes: 123,
+            media_nonce: "AAAAAAAAAAAAAAAA".into(),
+            media_sha256: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+        }),
+        reply_to_message_id: None,
+    };
+    let enc = encrypt_and_sign_message(
+        cid,
+        bad_att_id,
+        1,
+        &epoch_key,
+        &alice_sess.ed25519_private_key,
+        &env,
+    )
+    .unwrap();
+    shared_supabase
+        .insert_message(
+            &alice_sess.supabase_access_token,
+            &MessageRow {
+                id: bad_att_id,
+                conversation_id: cid,
+                sender_id: alice_sess.user_id,
+                epoch: 1,
+                nonce: Some(enc.nonce.to_vec()),
+                ciphertext: Some(enc.ciphertext),
+                signature: Some(enc.signature.to_vec()),
+                media_object_path: None,
+                is_edited: false,
+                edited_at: None,
+                is_removed: false,
+                removed_at: None,
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let listed = message_list_core(&bob_state, &conv.id, 50, None)
+        .await
+        .unwrap();
+    let bad_dto = listed.iter().find(|m| m.id == bad_att_id.to_string()).unwrap();
+    assert_eq!(bad_dto.status, DecryptionStatus::VerificationFailed);
+    assert!(bad_dto.text.is_none());
+    assert!(bad_dto.attachment.is_none());
+}

@@ -9,8 +9,9 @@ use private_talk_lib::platform::dpapi::{
     load_session_from_path, save_session_to_path, DpapiProtectedSession,
 };
 use private_talk_lib::updater::{
-    build_signed_manifest, BoxFuture, HttpUpdateFeedTransport, ProgressCallback, ReleaseManifest,
-    SemanticVersion, UpdateFeedTransport, UpdatePhase, UpdaterConfig, UpdaterManager,
+    build_signed_manifest, resolve_feed_url, resolve_trusted_pubkey, BoxFuture,
+    HttpUpdateFeedTransport, ProgressCallback, ReleaseManifest, SemanticVersion,
+    UpdateFeedTransport, UpdatePhase, UpdaterConfig, UpdaterManager,
 };
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -59,7 +60,7 @@ fn test_config(updates_dir: PathBuf, pubkey: [u8; 32], feed_url: &str) -> Update
     UpdaterConfig {
         current_version: SemanticVersion::parse("0.1.0").unwrap(),
         feed_url: feed_url.to_string(),
-        trusted_pubkey: pubkey,
+        trusted_pubkey: Some(pubkey),
         updates_dir,
         allow_loopback_http: false,
     }
@@ -435,7 +436,7 @@ async fn http_transport_surfaces_status_without_leaking_credentials_and_respects
     let make_loopback_cfg = |addr: std::net::SocketAddr, sub: &str| UpdaterConfig {
         current_version: SemanticVersion::parse("0.2.0").unwrap(),
         feed_url: format!("http://{addr}/latest.json"),
-        trusted_pubkey: pubkey,
+        trusted_pubkey: Some(pubkey),
         updates_dir: dir.path().join(sub),
         allow_loopback_http: true,
     };
@@ -475,4 +476,100 @@ fn windows_installer_launcher_uses_in_place_update_flags() {
         private_talk_lib::updater::windows_installer_args(),
         ["/P", "/UPDATE", "/R"]
     );
+}
+
+#[tokio::test]
+async fn missing_trusted_pubkey_fails_closed_even_for_zero_seed_signatures() {
+    let dir = tempdir().expect("tempdir");
+    let zero_seed = [0u8; 32];
+    let installer = b"MZ-zero-seed-forged-installer".to_vec();
+    let zero_signed = sample_manifest(&zero_seed, "0.2.0", &installer);
+
+    let cfg = UpdaterConfig {
+        current_version: SemanticVersion::parse("0.1.0").unwrap(),
+        feed_url: "https://github.com/test/latest.json".to_string(),
+        trusted_pubkey: None,
+        updates_dir: dir.path().join("u_none"),
+        allow_loopback_http: false,
+    };
+    let mgr = UpdaterManager::new(
+        cfg,
+        Arc::new(MockTransport {
+            manifest_result: Ok(serde_json::to_vec(&zero_signed).unwrap()),
+            installer_result: Ok(installer),
+            delay_notify: None,
+        }),
+        Arc::new(|_| Ok(())),
+    );
+    let check_res = mgr.check_for_updates(false, |_| {}).await.unwrap();
+    assert_eq!(check_res.phase, UpdatePhase::VerificationFailed);
+    assert_eq!(check_res.error_code.as_deref(), Some("UPDATE_NOT_CONFIGURED"));
+
+    // Release resolver ignores runtime overrides completely.
+    let (_, compile_pub) = test_keys(5);
+    let (_, attacker_pub) = test_keys(99);
+    let compile_hex = hex::encode(compile_pub);
+    let attacker_hex = hex::encode(attacker_pub);
+    assert_eq!(
+        resolve_trusted_pubkey(Some(&attacker_hex), Some(&compile_hex), false),
+        Some(compile_pub)
+    );
+    assert_eq!(
+        resolve_trusted_pubkey(Some(&attacker_hex), None, false),
+        None
+    );
+    assert_eq!(
+        resolve_feed_url(Some("https://evil.example.com/latest.json"), Some("https://official.example.com/latest.json"), false),
+        "https://official.example.com/latest.json"
+    );
+}
+
+#[tokio::test]
+async fn slow_multi_chunk_download_succeeds_and_stalled_chunk_times_out() {
+    // 1. Multi-chunk transfer whose total duration exceeds per-chunk timeout succeeds as long as each chunk arrives in time.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let slow_addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n")
+                .await;
+            for chunk in [b"abcde", b"fghij", b"klmno"] {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                let _ = sock.write_all(chunk).await;
+            }
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let transport = HttpUpdateFeedTransport::with_chunk_timeout(std::time::Duration::from_millis(120));
+    let mut cb = |_, _| {};
+    let downloaded = transport
+        .download_installer(&format!("http://{slow_addr}/pkg.exe"), &mut cb)
+        .await
+        .expect("steady slow multi-chunk transfer must succeed");
+    assert_eq!(downloaded, b"abcdefghijklmno");
+
+    // 2. Stalled transfer with no chunk within chunk_timeout fails with UPDATE_NETWORK_ERROR.
+    let stall_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let stall_addr = stall_listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = stall_listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc")
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    });
+
+    let mut cb2 = |_, _| {};
+    let err = transport
+        .download_installer(&format!("http://{stall_addr}/stall.exe"), &mut cb2)
+        .await
+        .expect_err("stalled transfer must time out");
+    assert_eq!(err.code, "UPDATE_NETWORK_ERROR");
 }

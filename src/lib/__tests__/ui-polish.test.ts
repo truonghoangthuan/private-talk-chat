@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { MessageDto } from "../types";
 import {
   buildTimelineItems,
-  formatCryptoFingerprint,
   getTimelineScrollBehavior,
   upsertMessageWithReplySync,
   validateAttachmentPath,
@@ -34,23 +33,6 @@ function makeMessage(overrides: Partial<MessageDto> = {}): MessageDto {
     ...overrides,
   };
 }
-
-describe("formatCryptoFingerprint", () => {
-  it("produces deterministic XXXX • XXXX uppercase hex format", () => {
-    const first = formatCryptoFingerprint("user-123:alice");
-    const second = formatCryptoFingerprint("user-123:alice");
-
-    expect(first).toBe(second);
-    expect(first).toMatch(/^[0-9A-F]{4} • [0-9A-F]{4}$/);
-  });
-
-  it("changes output when conversation epoch increments", () => {
-    const epoch1 = formatCryptoFingerprint("conv-1:epoch-1");
-    const epoch2 = formatCryptoFingerprint("conv-1:epoch-2");
-
-    expect(epoch1).not.toBe(epoch2);
-  });
-});
 
 describe("buildTimelineItems", () => {
   it("groups consecutive verified same-sender messages within 120s in the same epoch", () => {

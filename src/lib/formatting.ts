@@ -1,0 +1,238 @@
+export interface MessageTextSegment {
+  text: string;
+  isLink: boolean;
+}
+
+export interface MessageFormatSegment {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  strikethrough: boolean;
+  code: boolean;
+}
+
+export interface MessageTimestampLabel {
+  timeLabel: string;
+  dateLabel: string | null;
+}
+
+const INLINE_FORMAT_PATTERN =
+  /\*\*([^\s*](?:[^*]*[^\s*])?)\*\*|~~([^\s~](?:[^~]*[^\s~])?)~~|`([^`]+)`|\*([^\s*](?:[^*]*[^\s*])?)\*/g;
+const MESSAGE_URL_PATTERN = /https?:\/\/[^\s]+/gi;
+
+function plainFormatSegment(text: string): MessageFormatSegment {
+  return { text, bold: false, italic: false, strikethrough: false, code: false };
+}
+
+export function splitMessageTextIntoFormatSegments(text: string): MessageFormatSegment[] {
+  if (!text) return [];
+
+  const segments: MessageFormatSegment[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  INLINE_FORMAT_PATTERN.lastIndex = 0;
+
+  while ((match = INLINE_FORMAT_PATTERN.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push(plainFormatSegment(text.slice(lastIndex, match.index)));
+    }
+    if (match[1] !== undefined) {
+      segments.push({ text: match[1], bold: true, italic: false, strikethrough: false, code: false });
+    } else if (match[2] !== undefined) {
+      segments.push({ text: match[2], bold: false, italic: false, strikethrough: true, code: false });
+    } else if (match[3] !== undefined) {
+      segments.push({ text: match[3], bold: false, italic: false, strikethrough: false, code: true });
+    } else {
+      segments.push({ text: match[4], bold: false, italic: true, strikethrough: false, code: false });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push(plainFormatSegment(text.slice(lastIndex)));
+  }
+
+  return segments;
+}
+
+export function splitMessageTextIntoLinkSegments(text: string): MessageTextSegment[] {
+  if (!text) return [];
+
+  const segments: MessageTextSegment[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  MESSAGE_URL_PATTERN.lastIndex = 0;
+
+  while ((match = MESSAGE_URL_PATTERN.exec(text)) !== null) {
+    let url = match[0];
+    let end = match.index + url.length;
+
+    while (url.length > 0) {
+      const lastChar = url[url.length - 1];
+      if (/[.,!?;:'"]/.test(lastChar)) {
+        url = url.slice(0, -1);
+        end -= 1;
+        continue;
+      }
+      if (lastChar === ")" || lastChar === "]" || lastChar === "}") {
+        const opener = lastChar === ")" ? "(" : lastChar === "]" ? "[" : "{";
+        const openCount = url.split(opener).length - 1;
+        const closeCount = url.split(lastChar).length - 1;
+        if (closeCount > openCount) {
+          url = url.slice(0, -1);
+          end -= 1;
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (!url) continue;
+
+    if (match.index > lastIndex) {
+      segments.push({ text: text.slice(lastIndex, match.index), isLink: false });
+    }
+    segments.push({ text: url, isLink: true });
+    lastIndex = end;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({ text: text.slice(lastIndex), isLink: false });
+  }
+
+  return segments;
+}
+
+export function formatMessageTimestamp(
+  isoString: string,
+  referenceNow: Date = new Date(),
+  use24Hour: boolean = false
+): MessageTimestampLabel {
+  const sent = new Date(isoString);
+  const timeLabel = sent.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: !use24Hour,
+  });
+
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(referenceNow) - startOfDay(sent)) / 86_400_000);
+
+  if (dayDiff <= 0) return { timeLabel, dateLabel: null };
+  if (dayDiff === 1) return { timeLabel, dateLabel: "Yesterday" };
+
+  const sameYear = sent.getFullYear() === referenceNow.getFullYear();
+  const dateLabel = sent.toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    year: sameYear ? undefined : "numeric",
+  });
+  return { timeLabel, dateLabel };
+}
+
+export function formatFullMessageTimestamp(
+  isoString: string,
+  use24Hour: boolean = false
+): string {
+  const sent = new Date(isoString);
+  const datePart = sent.toLocaleDateString([], {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+  const timePart = sent.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: !use24Hour,
+  });
+  return `${datePart} at ${timePart}`;
+}
+
+export function sanitizeAttachmentDownloadFilename(
+  fileName: string | null | undefined
+): string {
+  const fallback = "attachment";
+  if (!fileName) return fallback;
+  const base = fileName.split(/[\\/]/).pop() ?? "";
+  const cleaned = base
+    .replace(/[<>:"|?*\u0000-\u001f]/g, "_")
+    .replace(/^\.+/, "")
+    .trim();
+  return cleaned || fallback;
+}
+
+export function computeDocumentTitle(appName: string, totalUnread: number): string {
+  if (totalUnread <= 0) return appName;
+  const display = totalUnread > 99 ? "99+" : String(totalUnread);
+  return `(${display}) ${appName}`;
+}
+
+export function formatOfflineDuration(durationMs: number): string {
+  const totalSeconds =
+    Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs / 1000) : 0;
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (totalMinutes < 60) {
+    return seconds > 0 ? `${totalMinutes}m ${seconds}s` : `${totalMinutes}m`;
+  }
+
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+}
+
+export function messageMentionsUser(
+  text: string | null | undefined,
+  username: string
+): boolean {
+  const trimmedUsername = username.trim();
+  if (!text || !trimmedUsername) return false;
+  const escaped = trimmedUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(^|\\s)@${escaped}(?!\\w)`, "i");
+  return pattern.test(text);
+}
+
+export type PasswordStrengthLabel = "Too short" | "Weak" | "Fair" | "Good" | "Strong";
+
+export interface PasswordStrengthResult {
+  label: PasswordStrengthLabel;
+  score: 0 | 1 | 2 | 3 | 4;
+}
+
+export function assessPasswordStrength(password: string): PasswordStrengthResult {
+  if (password.length < 8) {
+    return { label: "Too short", score: 0 };
+  }
+  const classCount =
+    (/[a-z]/.test(password) ? 1 : 0) +
+    (/[A-Z]/.test(password) ? 1 : 0) +
+    (/[0-9]/.test(password) ? 1 : 0) +
+    (/[^a-zA-Z0-9]/.test(password) ? 1 : 0);
+
+  let points = 0;
+  if (password.length >= 10) points += 1;
+  if (password.length >= 14) points += 1;
+  if (classCount >= 2) points += 1;
+  if (classCount >= 3) points += 1;
+
+  const score = Math.min(4, Math.max(1, points)) as 1 | 2 | 3 | 4;
+  const labelsByScore: Record<1 | 2 | 3 | 4, PasswordStrengthLabel> = {
+    1: "Weak",
+    2: "Fair",
+    3: "Good",
+    4: "Strong",
+  };
+  return { label: labelsByScore[score], score };
+}
+
+export function resolvePasswordInputType(visible: boolean): "text" | "password" {
+  return visible ? "text" : "password";
+}
+
+export function getPasswordVisibilityToggleLabel(visible: boolean): string {
+  return visible ? "Hide password" : "Show password";
+}

@@ -82,9 +82,15 @@ pub struct ProfileRow {
     pub avatar_path: Option<String>,
     pub public_enc_key: Vec<u8>,
     pub public_sign_key: Vec<u8>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileKeyBackupRow {
+    pub id: Uuid,
     pub wrapped_priv_keys: Vec<u8>,
     pub kdf_salt: Vec<u8>,
-    pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -96,6 +102,8 @@ pub struct ConversationRow {
     pub direct_pair_key: Option<String>,
     pub host_id: Option<Uuid>,
     pub current_epoch: i32,
+    #[serde(default)]
+    pub needs_rekey: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -159,6 +167,7 @@ pub struct PinnedMessageRow {
 pub struct LocalLoopbackStore {
     pub auth_passwords: HashMap<String, (Uuid, String)>,
     pub profiles: HashMap<Uuid, ProfileRow>,
+    pub profile_key_backups: HashMap<Uuid, ProfileKeyBackupRow>,
     pub contacts: HashMap<Uuid, Vec<Uuid>>,
     pub conversations: HashMap<Uuid, ConversationRow>,
     pub members: Vec<ConversationMemberRow>,

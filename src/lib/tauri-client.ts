@@ -123,6 +123,21 @@ export const tauriClient = {
   typingSetStatus: (conversationId: string, isTyping: boolean) =>
     invoke<void>("typing_set_status", { conversationId, isTyping }),
 
+  realtimeSetActiveConversation: (conversationId: string | null) =>
+    invoke<void>("realtime_set_active_conversation", { conversationId }),
+
+  messageSaveAttachment: (conversationId: string, messageId: string) =>
+    invoke<boolean>("message_save_attachment", {
+      conversationId,
+      messageId,
+    }),
+
+  messageCopyImage: (conversationId: string, messageId: string) =>
+    invoke<void>("message_copy_image", {
+      conversationId,
+      messageId,
+    }),
+
   // Application Updater
   updateGetStatus: () => invoke<UpdateStatusDto>("update_get_status"),
 
@@ -176,13 +191,6 @@ export const tauriClient = {
 
   onContactAdded: (cb: (contact: ContactDto) => void): Promise<UnlistenFn> =>
     listen("realtime:contact_added", (e) => cb(e.payload as ContactDto)),
-
-  onNavigateConversation: (
-    cb: (payload: { conversation_id: string }) => void
-  ): Promise<UnlistenFn> =>
-    listen("window:navigate_conversation", (e) =>
-      cb(e.payload as { conversation_id: string })
-    ),
 
   onUpdateStateChanged: (
     cb: (status: UpdateStatusDto) => void

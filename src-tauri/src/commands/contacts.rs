@@ -35,6 +35,7 @@ pub async fn contact_list_core(state: &AppState) -> Result<Vec<ContactDto>, AppE
         .supabase
         .list_contacts(&sess.supabase_access_token, sess.user_id)
         .await?;
+    state.profile_cache.insert_many(&rows);
 
     let mut contacts = Vec::with_capacity(rows.len());
     for row in rows {
