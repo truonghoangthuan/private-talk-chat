@@ -157,6 +157,9 @@ export function MessageTimeline({
 
   return (
     <div className="relative flex-1 min-h-0">
+      <div className="sr-only" role="status">
+        {loadingEarlier ? "Loading earlier messages…" : ""}
+      </div>
       <div
         ref={scrollRef}
         onScroll={handleScroll}

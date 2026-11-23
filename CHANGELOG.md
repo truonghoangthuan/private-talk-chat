@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: announce when earlier chat messages are loading to screen readers (issue #230)
+
 - fix: give the composer attachment picker an explicit screen-reader label (issue #228)
 
 - fix: give the composer’s Send button an explicit screen-reader label (issue #226)
