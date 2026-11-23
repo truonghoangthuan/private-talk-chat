@@ -543,6 +543,7 @@ export function MessageComposer({
           type="submit"
           disabled={sending || (!text.trim() && !attachmentPath)}
           className="p-2.5 rounded-xl bg-[#6366F1] text-white hover:bg-[#6366F1]/90 active:scale-95 disabled:opacity-40 transition-all duration-150"
+          aria-label="Send encrypted message"
           title="Send encrypted message"
         >
           <Send className="w-4 h-4" />
