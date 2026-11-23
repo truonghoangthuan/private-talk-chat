@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: give the message composer textbox an explicit screen-reader label (issue #218)
+
 - fix: make message history reachable for keyboard scrolling and screen-reader navigation (issue #216)
 
 - fix: describe the new-message jump action to screen readers (issue #214)

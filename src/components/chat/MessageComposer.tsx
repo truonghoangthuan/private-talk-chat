@@ -529,6 +529,7 @@ export function MessageComposer({
             handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)
           }
           onKeyDown={handleKeyDown}
+          aria-label="Write an encrypted message"
           placeholder="Write an encrypted message..."
           className="flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-auto rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
         />
