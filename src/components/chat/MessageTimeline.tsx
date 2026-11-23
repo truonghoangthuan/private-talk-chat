@@ -41,6 +41,21 @@ interface MessageTimelineProps {
   onAutoEditConsumed?: () => void;
 }
 
+export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
+  const label = count === 1 ? "1 new message" : `${count} new messages`;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${label}, jump to latest`}
+      className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#6366F1] text-white text-xs font-medium shadow-lg hover:bg-[#6366F1]/90 active:scale-95 transition-all duration-150"
+    >
+      <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+      {label}
+    </button>
+  );
+}
+
 export function MessageTimeline({
   messages,
   currentUserId,
@@ -220,14 +235,7 @@ export function MessageTimeline({
       </div>
 
       {unseenCount > 0 && (
-        <button
-          type="button"
-          onClick={jumpToLatest}
-          className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#6366F1] text-white text-xs font-medium shadow-lg hover:bg-[#6366F1]/90 active:scale-95 transition-all duration-150"
-        >
-          <ArrowDown className="w-3.5 h-3.5" />
-          {unseenCount === 1 ? "1 new message" : `${unseenCount} new messages`}
-        </button>
+        <NewMessageJumpButton count={unseenCount} onClick={jumpToLatest} />
       )}
 
       {showScrollToBottomButton && (

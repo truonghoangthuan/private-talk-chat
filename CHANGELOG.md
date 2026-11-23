@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: describe the new-message jump action to screen readers (issue #214)
+
 - fix: name the full-screen image viewer's zoom and close controls for screen readers (issue #212)
 
 - fix: give attachment copy and download buttons stable accessible names (issue #210)
