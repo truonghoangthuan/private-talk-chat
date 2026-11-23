@@ -127,6 +127,7 @@ export function MediaViewer({
               disabled={copyingImage}
               className="p-0.5 rounded hover:bg-white/15 disabled:opacity-60 transition-colors"
               title={imageCopied ? "Copied!" : "Copy image"}
+              aria-label="Copy image"
             >
               {copyingImage ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -143,6 +144,7 @@ export function MediaViewer({
             disabled={downloading}
             className="p-0.5 rounded hover:bg-white/15 disabled:opacity-60 transition-colors"
             title="Download attachment"
+            aria-label="Download attachment"
           >
             {downloading ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -168,6 +170,7 @@ export function MediaViewer({
             disabled={copyingImage}
             className="absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
             title={imageCopied ? "Copied!" : "Copy image"}
+            aria-label="Copy image"
           >
             {copyingImage ? (
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -183,6 +186,7 @@ export function MediaViewer({
             disabled={downloading}
             className="absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
             title="Download attachment"
+            aria-label="Download attachment"
           >
             {downloading ? (
               <Loader2 className="w-5 h-5 animate-spin" />
