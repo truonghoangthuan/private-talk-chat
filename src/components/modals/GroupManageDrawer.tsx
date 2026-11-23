@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { Crown, LogOut, Search, UserMinus, UserPlus, X } from "lucide-react";
 import type { ContactDto, ConversationDto } from "../../lib/types";
-import { filterContacts } from "../../lib/ui-polish";
+import {
+  areAllVisibleContactsSelected,
+  filterContacts,
+  toggleVisibleContacts,
+} from "../../lib/conversations";
 
 interface GroupManageDrawerProps {
   mode: "create" | "manage";
@@ -44,6 +48,8 @@ export function GroupManageDrawer({
   );
   const addableContacts = contacts.filter((c) => !existingMemberIds.has(c.id));
   const filteredContacts = filterContacts(contacts, contactQuery);
+  const visibleContactIds = filteredContacts.map((contact) => contact.id);
+  const allVisibleSelected = areAllVisibleContactsSelected(selectedContactIds, visibleContactIds);
   const filteredAddableContacts = filterContacts(addableContacts, contactQuery);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -121,8 +127,24 @@ export function GroupManageDrawer({
             </div>
 
             <div className="flex-1 overflow-y-auto">
-              <div className="text-xs font-medium text-[var(--text-muted)] mb-2">
-                Select Contacts
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs font-medium">
+                <div className="text-[var(--text-muted)]">
+                  Select Contacts{" "}
+                  <span role="status">({selectedContactIds.length} selected)</span>
+                </div>
+                {visibleContactIds.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      setSelectedContactIds((previous) => toggleVisibleContacts(previous, visibleContactIds))
+                    }
+                    className="rounded px-1.5 py-1 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  >
+                    {allVisibleSelected ? "Clear all" : "Select all"}
+                    {contactQuery.trim() ? " matches" : ""}
+                  </button>
+                )}
               </div>
               {contacts.length > 5 && (
                 <div className="relative mb-2">

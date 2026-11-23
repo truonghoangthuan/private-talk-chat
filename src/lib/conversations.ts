@@ -118,6 +118,23 @@ export function filterContacts(contacts: ContactDto[], query: string): ContactDt
   });
 }
 
+export function areAllVisibleContactsSelected(
+  selectedIds: readonly string[],
+  visibleIds: readonly string[]
+): boolean {
+  const selected = new Set(selectedIds);
+  return visibleIds.length > 0 && visibleIds.every((id) => selected.has(id));
+}
+
+export function toggleVisibleContacts(selectedIds: string[], visibleIds: readonly string[]): string[] {
+  if (!visibleIds.length) return selectedIds;
+  if (areAllVisibleContactsSelected(selectedIds, visibleIds)) {
+    const visible = new Set(visibleIds);
+    return selectedIds.filter((id) => !visible.has(id));
+  }
+  return [...new Set([...selectedIds, ...visibleIds])];
+}
+
 export function sortContactsForSidebar(
   contacts: ContactDto[],
   onlineUserIds: Set<string>
