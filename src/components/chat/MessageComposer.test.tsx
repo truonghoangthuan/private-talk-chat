@@ -3,6 +3,20 @@ import { expect, it, vi } from "vitest";
 import * as preferences from "../../lib/preferences";
 import { MessageComposer } from "./MessageComposer";
 
+it("explicitly names the icon-only submit button", () => {
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+  const button = markup.match(/<button\b[^>]*type="submit"[^>]*>/)?.[0];
+  expect(button).toContain('aria-label="Send encrypted message"');
+  expect(button).toContain('title="Send encrypted message"');
+});
+
 it("explicitly names the cancel reply button in the reply preview", () => {
   const markup = renderToStaticMarkup(
     <MessageComposer

@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: give the composer’s Send button an explicit screen-reader label (issue #226)
+
 - fix: give the composer’s Cancel reply button an explicit screen-reader label (issue #224)
 
 - fix: announce whether the composer requires Ctrl or Command plus Enter to send (issue #222)
