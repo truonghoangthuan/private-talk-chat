@@ -59,6 +59,7 @@ export function QuickSwitcherModal({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (results.length > 0) setActiveIndex((i) => (i + 1) % results.length);
@@ -85,7 +86,7 @@ export function QuickSwitcherModal({
         className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === "Escape") {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
             onClose();

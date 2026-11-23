@@ -17,6 +17,24 @@ for (const key of ["Enter", "Space", "Escape"]) {
   });
 }
 
+for (const key of ["Enter", "ArrowUp", "ArrowDown", "Escape"]) {
+  test(`Quick Switcher leaves composing ${key} to the input method`, async ({ page }) => {
+    await login(page);
+    await page.keyboard.press("Control+k");
+    const dialog = page.getByRole("dialog", { name: "Jump to conversation" });
+    const input = dialog.getByRole("textbox");
+    await input.fill("Sounds good");
+    const allowed = await input.evaluate((element, composingKey) =>
+      element.dispatchEvent(new KeyboardEvent("keydown", {
+        key: composingKey, isComposing: true, bubbles: true, cancelable: true,
+      })), key);
+    expect(allowed).toBe(true);
+    await expect(dialog).toBeVisible();
+    await input.press(key === "Escape" ? "Escape" : "Enter");
+    await expect(dialog).toBeHidden();
+  });
+}
+
 test("Quick Switcher opens a result only on a completed primary click", async ({ page }) => {
   await login(page);
   await page.keyboard.press("Control+k");
