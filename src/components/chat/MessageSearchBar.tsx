@@ -11,6 +11,9 @@ interface MessageSearchBarProps {
   onQueryChange?: (query: string) => void;
 }
 
+const buttonClassName =
+  "p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current";
+
 /**
  * Inline search bar for the currently-open conversation's loaded message
  * history (client-side substring match only — no backend search endpoint).
@@ -110,7 +113,7 @@ export function MessageSearchBar({
           }}
           aria-label="Clear search query"
           title="Clear search query"
-          className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          className={buttonClassName}
         >
           <CircleX className="w-3.5 h-3.5" />
         </button>
@@ -127,7 +130,7 @@ export function MessageSearchBar({
         onClick={() => stepMatch(-1)}
         disabled={!canStepMatches}
         title="Previous match"
-        className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent"
+        className={`${buttonClassName} disabled:opacity-30 disabled:hover:bg-transparent`}
       >
         <ChevronUp className="w-3.5 h-3.5" />
       </button>
@@ -136,7 +139,7 @@ export function MessageSearchBar({
         onClick={() => stepMatch(1)}
         disabled={!canStepMatches}
         title="Next match"
-        className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent"
+        className={`${buttonClassName} disabled:opacity-30 disabled:hover:bg-transparent`}
       >
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
@@ -144,7 +147,7 @@ export function MessageSearchBar({
         type="button"
         onClick={onClose}
         title="Close search"
-        className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        className={buttonClassName}
       >
         <X className="w-3.5 h-3.5" />
       </button>
