@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: show keyboard focus on the conversation search field (issue #168)
+
 - fix: wrap long no-match queries in the Quick Switcher (issue #166)
 
 - fix: wrap long no-match queries in the Pinned tab (issue #164)

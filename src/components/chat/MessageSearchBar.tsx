@@ -98,7 +98,7 @@ export function MessageSearchBar({
         placeholder="Search in conversation..."
         aria-label="Search in conversation"
         aria-describedby={scopeId}
-        className="flex-1 min-w-0 bg-transparent text-sm focus:outline-none placeholder:text-[var(--text-muted)]"
+        className="flex-1 min-w-0 rounded-sm bg-transparent px-1 text-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current placeholder:text-[var(--text-muted)]"
       />
       {query !== "" && (
         <button
