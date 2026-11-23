@@ -10,6 +10,8 @@ applicable.
 
 ## [Unreleased]
 
+- fix: distinguish an empty Quick Switcher from no search matches (issue #170)
+
 - fix: show keyboard focus on the conversation search field (issue #168)
 
 - fix: wrap long no-match queries in the Quick Switcher (issue #166)
