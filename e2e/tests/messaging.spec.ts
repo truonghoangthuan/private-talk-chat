@@ -26,6 +26,30 @@ test.describe("messaging", () => {
     await expect(composer).toHaveValue("");
   });
 
+  test("search jumps honor reduced motion without changing default scrolling", async ({ page }) => {
+    await page.addInitScript(() => {
+      const scrollIntoView = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (options) {
+        if (this.id.startsWith("msg-") && typeof options === "object") {
+          this.setAttribute("data-test-scroll-behavior", options.behavior ?? "auto");
+        }
+        scrollIntoView.call(this, options);
+      };
+    });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await login(page);
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await expect(page.getByText("Hey Alice!")).toBeVisible();
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("textbox", { name: "Search in conversation" });
+    await search.fill("Hey Alice");
+    await expect(page.locator('[data-test-scroll-behavior="auto"]')).toContainText("Hey Alice!");
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await search.fill("still on for tomorrow");
+    await expect(page.locator('[data-test-scroll-behavior="smooth"]')).toContainText("still on for tomorrow");
+  });
+
   test("clearing search removes highlights and returns focus without closing it", async ({ page }) => {
     await login(page);
     await conversationRow(page, "Hey, are we still on for tomorrow").click();
