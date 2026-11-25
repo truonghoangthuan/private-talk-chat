@@ -78,7 +78,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
     assert_eq!(group.host_id.as_deref(), Some(alice.id.as_str()));
 
     // Alice sends message in epoch 1
-    let msg1 = message_send_core(&alice_state, &group.id, Some("Epoch 1 secret".into()), None, None)
+    let msg1 = message_send_core(&alice_state, &group.id, Some("Epoch 1 secret".into()), None, None, None)
         .await
         .expect("send msg1");
 
@@ -136,6 +136,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
         &alice_state,
         &group.id,
         Some("Epoch 2 post-removal secret".into()),
+        None,
         None,
         None,
     )
@@ -232,6 +233,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
         &bob_state,
         &group.id,
         Some("Epoch 3 post-leave secret".into()),
+        None,
         None,
         None,
     )
@@ -342,11 +344,12 @@ async fn concurrent_post_leave_senders_converge_on_single_epoch() {
         .expect("alice leaves");
 
     let (res_bob, res_charlie) = tokio::join!(
-        message_send_core(&bob_state, &group.id, Some("From Bob".into()), None, None),
+        message_send_core(&bob_state, &group.id, Some("From Bob".into()), None, None, None),
         message_send_core(
             &charlie_state,
             &group.id,
             Some("From Charlie".into()),
+            None,
             None,
             None
         )
@@ -455,6 +458,7 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
         None,
         Some(oversized.to_string_lossy().into()),
         None,
+        None,
     )
     .await
     .is_err());
@@ -470,6 +474,7 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
         Some("Photo attached".into()),
         Some(media_file.to_string_lossy().into()),
         None,
+        None,
     )
     .await
     .expect("send media msg");
@@ -480,7 +485,10 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
         .expect("bob reads media msg");
     assert_eq!(bob_msgs.len(), 1);
     let url = &bob_msgs[0].attachment.as_ref().expect("att").media_url;
-    let uri_path = url.trim_start_matches("privatetalk-media://localhost");
+    let uri_path = url
+        .strip_prefix("http://privatetalk-media.localhost")
+        .or_else(|| url.strip_prefix("privatetalk-media://localhost"))
+        .expect("valid media_url prefix");
     // Lazy media loading: cache miss until requested, then load_verified_media_bytes populates cache.
     assert_eq!(handle_media_protocol(&bob_state, uri_path).status().as_u16(), 404);
     let cid_uuid = uuid::Uuid::parse_str(&conv1.id).unwrap();
@@ -558,6 +566,7 @@ async fn leaving_group_immediately_evicts_media_bytes_and_descriptors_and_fails_
         Some("Secret img".into()),
         Some(media_file.to_string_lossy().into()),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -586,4 +595,167 @@ async fn leaving_group_immediately_evicts_media_bytes_and_descriptors_and_fails_
         load_verified_media_bytes(&member_state, cid, mid).await.is_err(),
         "post-leave media fetch must fail closed"
     );
+}
+
+#[tokio::test]
+async fn pasted_image_attachment_encrypts_valid_images_and_fails_closed_on_invalid_inputs() {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use private_talk_lib::commands::messages::PastedAttachmentInput;
+
+    let dir = tempdir().expect("tempdir");
+    let shared_backend = SupabaseClient::new_local();
+    let alice_state = AppState::new_for_test(dir.path().join("alice_paste.dpapi"), shared_backend.clone());
+    let bob_state = AppState::new_for_test(dir.path().join("bob_paste.dpapi"), shared_backend);
+
+    auth_register_core(
+        &alice_state,
+        RegisterArgs {
+            username: "alice_paste".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let bob = auth_register_core(
+        &bob_state,
+        RegisterArgs {
+            username: "bob_paste".into(),
+            password: "bob-password-123".into(),
+            display_name: "Bob".into(),
+        },
+    )
+    .await
+    .unwrap();
+    contact_add_by_username_core(&alice_state, "bob_paste")
+        .await
+        .unwrap();
+    let conv = conversation_start_direct_core(&alice_state, &bob.id)
+        .await
+        .unwrap();
+
+    // 1. Invalid base64 -> INVALID_ATTACHMENT
+    let bad_b64 = message_send_core(
+        &alice_state,
+        &conv.id,
+        None,
+        None,
+        None,
+        Some(PastedAttachmentInput {
+            file_name: "clip.png".into(),
+            mime_type: "image/png".into(),
+            bytes_base64: "not!valid!base64".into(),
+        }),
+    )
+    .await
+    .expect_err("invalid base64 must fail");
+    assert_eq!(bad_b64.code, "INVALID_ATTACHMENT");
+
+    // 2. Spoofed MIME: HTML/EXE bytes claiming image/png -> UNSUPPORTED_MEDIA
+    let spoofed_html = message_send_core(
+        &alice_state,
+        &conv.id,
+        None,
+        None,
+        None,
+        Some(PastedAttachmentInput {
+            file_name: "evil.png".into(),
+            mime_type: "image/png".into(),
+            bytes_base64: B64.encode(b"<html><script>alert(1)</script></html>"),
+        }),
+    )
+    .await
+    .expect_err("spoofed HTML claiming PNG must fail");
+    assert_eq!(spoofed_html.code, "UNSUPPORTED_MEDIA");
+
+    // 3. Mismatched MIME: JPEG bytes claiming image/png -> UNSUPPORTED_MEDIA
+    let mismatched_mime = message_send_core(
+        &alice_state,
+        &conv.id,
+        None,
+        None,
+        None,
+        Some(PastedAttachmentInput {
+            file_name: "photo.png".into(),
+            mime_type: "image/png".into(),
+            bytes_base64: B64.encode(b"\xFF\xD8\xFF\xE0jpeg-payload"),
+        }),
+    )
+    .await
+    .expect_err("mismatched MIME must fail");
+    assert_eq!(mismatched_mime.code, "UNSUPPORTED_MEDIA");
+
+    // 4. Oversized payload (> 50 MB) -> FILE_TOO_LARGE
+    let oversized_b64 = "A".repeat((50 * 1024 * 1024usize).div_ceil(3) * 4 + 4);
+    let oversized_err = message_send_core(
+        &alice_state,
+        &conv.id,
+        None,
+        None,
+        None,
+        Some(PastedAttachmentInput {
+            file_name: "huge.png".into(),
+            mime_type: "image/png".into(),
+            bytes_base64: oversized_b64,
+        }),
+    )
+    .await
+    .expect_err("oversized pasted image must fail");
+    assert_eq!(oversized_err.code, "FILE_TOO_LARGE");
+
+    // 5. Simultaneous attachment_path and pasted_attachment -> INVALID_ATTACHMENT
+    let disk_file = dir.path().join("disk.png");
+    fs::write(&disk_file, b"\x89PNG\r\n\x1a\ndisk").unwrap();
+    let both_err = message_send_core(
+        &alice_state,
+        &conv.id,
+        None,
+        Some(disk_file.to_string_lossy().into()),
+        None,
+        Some(PastedAttachmentInput {
+            file_name: "clip.png".into(),
+            mime_type: "image/png".into(),
+            bytes_base64: B64.encode(b"\x89PNG\r\n\x1a\nclip"),
+        }),
+    )
+    .await
+    .expect_err("both attachment_path and pasted_attachment must fail");
+    assert_eq!(both_err.code, "INVALID_ATTACHMENT");
+
+    // 6. Positive: valid PNG, JPEG, WEBP, GIF encrypt, upload, cache, and decrypt cleanly
+    let cases: [(&str, &str, &[u8]); 4] = [
+        ("../../clip.png", "image/png", b"\x89PNG\r\n\x1a\npng-bytes"),
+        ("photo.jpg", "image/jpeg", b"\xFF\xD8\xFF\xE0jpg-bytes"),
+        ("sticker.webp", "image/webp", b"RIFF\x00\x00\x00\x00WEBPwebp"),
+        ("anim.gif", "image/gif", b"GIF89a-gif-bytes"),
+    ];
+    let cid_uuid = uuid::Uuid::parse_str(&conv.id).unwrap();
+    for (fname, mime, payload) in cases {
+        let sent = message_send_core(
+            &alice_state,
+            &conv.id,
+            None,
+            None,
+            None,
+            Some(PastedAttachmentInput {
+                file_name: fname.into(),
+                mime_type: mime.into(),
+                bytes_base64: B64.encode(payload),
+            }),
+        )
+        .await
+        .expect("valid pasted image must send");
+        let att = sent.attachment.expect("attachment present");
+        assert_eq!(att.mime_type, mime);
+        assert!(!att.file_name.contains(".."));
+
+        let mid_uuid = uuid::Uuid::parse_str(&sent.id).unwrap();
+        let (loaded, _) = load_verified_media_bytes(&bob_state, cid_uuid, mid_uuid)
+            .await
+            .expect("bob decrypts pasted media");
+        assert_eq!(loaded.bytes.as_slice(), payload);
+        let resp = handle_media_protocol(&bob_state, &format!("/{cid_uuid}/{mid_uuid}"));
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(resp.body().as_slice(), payload);
+    }
 }

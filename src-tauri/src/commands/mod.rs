@@ -396,10 +396,26 @@ pub fn validate_avatar_object_path(path: &str) -> Option<(Uuid, &str)> {
     Some((uid, filename))
 }
 
+pub fn media_protocol_url(path: &str) -> String {
+    let normalized = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    #[cfg(windows)]
+    {
+        format!("http://privatetalk-media.localhost{normalized}")
+    }
+    #[cfg(not(windows))]
+    {
+        format!("privatetalk-media://localhost{normalized}")
+    }
+}
+
 pub fn resolve_avatar_url(avatar_path: &Option<String>) -> Option<String> {
     let path = avatar_path.as_deref()?;
     let (uid, filename) = validate_avatar_object_path(path)?;
-    Some(format!("privatetalk-media://localhost/avatar/{uid}/{filename}"))
+    Some(media_protocol_url(&format!("/avatar/{uid}/{filename}")))
 }
 
 pub fn detect_avatar_mime_bytes(filename: &str, bytes: &[u8]) -> Option<&'static str> {

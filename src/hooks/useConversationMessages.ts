@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tauriClient } from "../lib/tauri-client";
-import type { ConversationDto, MessageDto, PinnedMessageDto, UserProfileDto } from "../lib/types";
+import type {
+  ConversationDto,
+  MessageDto,
+  PastedAttachmentInput,
+  PinnedMessageDto,
+  UserProfileDto,
+} from "../lib/types";
 import {
   createOptimisticMessage,
   findLastEditableOwnMessageId,
@@ -175,12 +181,16 @@ export function useConversationMessages({
   }, [selectedConversationId, messages, loadingEarlierMessages]);
 
   const handleSendMessage = useCallback(
-    async (text?: string, attachmentPath?: string) => {
+    async (
+      text?: string,
+      attachmentPath?: string,
+      pastedAttachment?: PastedAttachmentInput
+    ) => {
       if (!user || !selectedConversationId) return;
       const convId = selectedConversationId;
       const replyTarget = replyingToRef.current;
 
-      if (!attachmentPath && text) {
+      if (!attachmentPath && !pastedAttachment && text) {
         const conv = conversationsRef.current.find((c) => c.id === convId);
         const optimistic = createOptimisticMessage({
           conversationId: convId,
@@ -209,7 +219,13 @@ export function useConversationMessages({
         return;
       }
 
-      const sent = await tauriClient.messageSend(convId, text, attachmentPath, replyTarget?.id);
+      const sent = await tauriClient.messageSend(
+        convId,
+        text,
+        attachmentPath,
+        replyTarget?.id,
+        pastedAttachment
+      );
       setReplyingTo(null);
       if (selectedConvRef.current === convId) {
         setMessages((prev) => upsertMessageWithReplySync(prev, sent));

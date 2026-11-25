@@ -48,6 +48,12 @@ export interface MediaAttachmentDto {
   media_url: string;
 }
 
+export interface PastedAttachmentInput {
+  file_name: string;
+  mime_type: string;
+  bytes_base64: string;
+}
+
 export interface SeenReceiptDto {
   user_id: string;
   username: string;

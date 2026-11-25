@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: privatetalk-media:; media-src 'self' blob: privatetalk-media:; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* https://*.supabase.co wss://*.supabase.co"
+      "csp": "default-src 'self'; img-src 'self' data: blob: privatetalk-media: http://privatetalk-media.localhost; media-src 'self' blob: privatetalk-media: http://privatetalk-media.localhost; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* https://*.supabase.co wss://*.supabase.co"
     }
   },
   "bundle": {

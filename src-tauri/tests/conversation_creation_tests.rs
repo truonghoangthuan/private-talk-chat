@@ -160,10 +160,10 @@ async fn concurrent_direct_chat_race_does_not_poison_losing_initiator_key_cache(
     assert_eq!(c_a.id, c_b.id);
 
     // Both users send and decrypt across DPAPI restart.
-    message_send_core(&alice_state, &c_a.id, Some("Hello from Alice".into()), None, None)
+    message_send_core(&alice_state, &c_a.id, Some("Hello from Alice".into()), None, None, None)
         .await
         .expect("alice send");
-    message_send_core(&bob_state, &c_b.id, Some("Hello from Bob".into()), None, None)
+    message_send_core(&bob_state, &c_b.id, Some("Hello from Bob".into()), None, None, None)
         .await
         .expect("bob send");
 

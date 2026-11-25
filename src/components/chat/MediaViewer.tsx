@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, Copy, Download, Loader2, Minus, Plus, X } from "lucide-react";
 import { tauriClient } from "../../lib/tauri-client";
 import type { MediaAttachmentDto } from "../../lib/types";
@@ -83,6 +84,105 @@ export function MediaViewer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [lightboxOpen]);
 
+  const lightbox = lightboxOpen ? (
+    <div
+      className="animate-fade-in fixed inset-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+      onClick={() => setLightboxOpen(false)}
+      onWheel={(e) => {
+        e.preventDefault();
+        setZoom((z) => zoomFromWheelDelta(z, e.deltaY));
+      }}
+    >
+      <button
+        type="button"
+        onClick={(e) => void handleCopyImage(e)}
+        disabled={copyingImage}
+        className="absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
+        title={imageCopied ? "Copied!" : "Copy image"}
+        aria-label="Copy image"
+      >
+        {copyingImage ? (
+          <Loader2 className="w-5 h-5 animate-spin" />
+        ) : imageCopied ? (
+          <Check className="w-5 h-5 text-[#10B981]" />
+        ) : (
+          <Copy className="w-5 h-5" />
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={(e) => void handleDownload(e)}
+        disabled={downloading}
+        className="absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
+        title="Download attachment"
+        aria-label="Download attachment"
+      >
+        {downloading ? (
+          <Loader2 className="w-5 h-5 animate-spin" />
+        ) : (
+          <Download className="w-5 h-5" />
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => setLightboxOpen(false)}
+        className="absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-colors"
+        title="Close (Esc)"
+        aria-label="Close image viewer"
+      >
+        <X className="w-5 h-5" />
+      </button>
+      <img
+        src={attachment.media_url}
+        alt={attachment.file_name}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setZoom((z) => toggleDoubleClickZoom(z));
+        }}
+        style={{ transform: `scale(${zoom})` }}
+        title="Double-click to zoom"
+        className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
+          zoom > MIN_LIGHTBOX_ZOOM ? "cursor-zoom-out" : "cursor-zoom-in"
+        }`}
+      />
+      <div
+        className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => setZoom((z) => stepLightboxZoom(z, -1))}
+          disabled={zoom <= MIN_LIGHTBOX_ZOOM}
+          className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+          title="Zoom out (-)"
+          aria-label="Zoom out"
+        >
+          <Minus className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoom(MIN_LIGHTBOX_ZOOM)}
+          className="px-2 py-1 text-xs font-medium rounded-md hover:bg-white/15 transition-colors tabular-nums"
+          title="Reset zoom (0)"
+          aria-label={`Reset zoom (${Math.round(zoom * 100)}%)`}
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoom((z) => stepLightboxZoom(z, 1))}
+          disabled={zoom >= MAX_LIGHTBOX_ZOOM}
+          className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+          title="Zoom in (+)"
+          aria-label="Zoom in"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div
       className={`mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)] max-w-sm ${
@@ -155,104 +255,7 @@ export function MediaViewer({
         </span>
       </div>
 
-      {lightboxOpen && (
-        <div
-          className="animate-fade-in fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
-          onClick={() => setLightboxOpen(false)}
-          onWheel={(e) => {
-            e.preventDefault();
-            setZoom((z) => zoomFromWheelDelta(z, e.deltaY));
-          }}
-        >
-          <button
-            type="button"
-            onClick={(e) => void handleCopyImage(e)}
-            disabled={copyingImage}
-            className="absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
-            title={imageCopied ? "Copied!" : "Copy image"}
-            aria-label="Copy image"
-          >
-            {copyingImage ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : imageCopied ? (
-              <Check className="w-5 h-5 text-[#10B981]" />
-            ) : (
-              <Copy className="w-5 h-5" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={(e) => void handleDownload(e)}
-            disabled={downloading}
-            className="absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
-            title="Download attachment"
-            aria-label="Download attachment"
-          >
-            {downloading ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <Download className="w-5 h-5" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setLightboxOpen(false)}
-            className="absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-colors"
-            title="Close (Esc)"
-            aria-label="Close image viewer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={attachment.media_url}
-            alt={attachment.file_name}
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => {
-              e.stopPropagation();
-              setZoom((z) => toggleDoubleClickZoom(z));
-            }}
-            style={{ transform: `scale(${zoom})` }}
-            title="Double-click to zoom"
-            className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
-              zoom > MIN_LIGHTBOX_ZOOM ? "cursor-zoom-out" : "cursor-zoom-in"
-            }`}
-          />
-          <div
-            className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setZoom((z) => stepLightboxZoom(z, -1))}
-              disabled={zoom <= MIN_LIGHTBOX_ZOOM}
-              className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
-              title="Zoom out (-)"
-              aria-label="Zoom out"
-            >
-              <Minus className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(MIN_LIGHTBOX_ZOOM)}
-              className="px-2 py-1 text-xs font-medium rounded-md hover:bg-white/15 transition-colors tabular-nums"
-              title="Reset zoom (0)"
-              aria-label={`Reset zoom (${Math.round(zoom * 100)}%)`}
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => stepLightboxZoom(z, 1))}
-              disabled={zoom >= MAX_LIGHTBOX_ZOOM}
-              className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
-              title="Zoom in (+)"
-              aria-label="Zoom in"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+      {lightbox && (typeof document !== "undefined" ? createPortal(lightbox, document.body) : lightbox)}
     </div>
   );
 }

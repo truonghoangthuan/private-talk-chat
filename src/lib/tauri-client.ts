@@ -7,6 +7,7 @@ import type {
   ConversationDto,
   InitialConversationLoadDto,
   MessageDto,
+  PastedAttachmentInput,
   PinnedMessageDto,
   SeenReceiptDto,
   TypingUserDto,
@@ -97,13 +98,15 @@ export const tauriClient = {
     conversationId: string,
     text?: string,
     attachmentPath?: string,
-    replyToMessageId?: string
+    replyToMessageId?: string,
+    pastedAttachment?: PastedAttachmentInput
   ) =>
     invoke<MessageDto>("message_send", {
       conversationId,
       text,
       attachmentPath,
       replyToMessageId,
+      pastedAttachment,
     }),
 
   messageEdit: (messageId: string, newText: string) =>

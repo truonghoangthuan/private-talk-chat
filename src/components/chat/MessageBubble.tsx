@@ -82,8 +82,12 @@ export const MessageBubble = memo(function MessageBubble({
   const resizeEditTextarea = () => {
     const el = editTextareaRef.current;
     if (!el) return;
+    el.style.overflowY = "hidden";
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    const borderY = el.offsetHeight - el.clientHeight;
+    const nextHeight = el.scrollHeight + borderY;
+    el.style.height = `${Math.min(nextHeight, 160)}px`;
+    el.style.overflowY = nextHeight > 160 ? "auto" : "hidden";
   };
 
   // Autosize once the textarea mounts (editing starts) so an existing
@@ -347,7 +351,7 @@ export const MessageBubble = memo(function MessageBubble({
                 onKeyDown={handleEditKeyDown}
                 autoFocus
                 rows={1}
-                className="flex-1 px-2 py-1 rounded-lg bg-black/25 text-white text-xs leading-[1.4] resize-none overflow-y-auto max-h-40 focus:outline-none"
+                className="flex-1 px-2 py-1 rounded-lg bg-black/25 text-white text-xs leading-[1.4] resize-none overflow-y-hidden max-h-40 focus:outline-none"
               />
               <button
                 type="submit"
