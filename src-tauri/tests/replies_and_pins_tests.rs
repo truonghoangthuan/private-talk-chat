@@ -73,13 +73,14 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
     .expect("create other conv");
 
     // 1. Send parent message in conv and foreign message in other_conv
-    let parent = message_send_core(&alice_state, &conv.id, Some("Parent message".into()), None, None)
+    let parent = message_send_core(&alice_state, &conv.id, Some("Parent message".into()), None, None, None)
         .await
         .expect("send parent");
     let foreign = message_send_core(
         &alice_state,
         &other_conv.id,
         Some("Foreign message".into()),
+        None,
         None,
         None,
     )
@@ -93,6 +94,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         Some("Bob reply".into()),
         None,
         Some(parent.id.clone()),
+        None,
     )
     .await
     .expect("send valid reply");
@@ -119,6 +121,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         Some("Cross conv".into()),
         None,
         Some(foreign.id.clone()),
+        None,
     )
     .await
     .expect_err("cross-conversation reply must fail");
@@ -240,6 +243,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         Some("Reply to removed".into()),
         None,
         Some(parent.id.clone()),
+        None,
     )
     .await
     .expect_err("replying to removed message must fail");
@@ -297,13 +301,13 @@ async fn pins_shared_authorization_ordering_and_auto_unpin_on_remove() {
         .await
         .unwrap();
 
-    let m1 = message_send_core(&host_state, &group.id, Some("First pin".into()), None, None)
+    let m1 = message_send_core(&host_state, &group.id, Some("First pin".into()), None, None, None)
         .await
         .unwrap();
-    let m2 = message_send_core(&member_state, &group.id, Some("Second pin".into()), None, None)
+    let m2 = message_send_core(&member_state, &group.id, Some("Second pin".into()), None, None, None)
         .await
         .unwrap();
-    let foreign_msg = message_send_core(&host_state, &other_conv.id, Some("Other chat".into()), None, None)
+    let foreign_msg = message_send_core(&host_state, &other_conv.id, Some("Other chat".into()), None, None, None)
         .await
         .unwrap();
 
@@ -411,7 +415,7 @@ async fn edit_tampered_message_and_missing_media_path_fail_closed() {
     let conv = conversation_start_direct_core(&alice_state, &bob.id)
         .await
         .unwrap();
-    let sent = message_send_core(&alice_state, &conv.id, Some("Legit".into()), None, None)
+    let sent = message_send_core(&alice_state, &conv.id, Some("Legit".into()), None, None, None)
         .await
         .unwrap();
 

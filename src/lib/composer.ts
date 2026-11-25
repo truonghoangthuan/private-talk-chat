@@ -30,6 +30,101 @@ export const ALLOWED_ATTACHMENT_EXTENSIONS = [
 
 export const ALLOWED_AVATAR_EXTENSIONS = ["png", "jpg", "jpeg", "webp"] as const;
 
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const ALLOWED_PASTE_IMAGE_MIME_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+] as const;
+
+export type PastedImageMimeType = (typeof ALLOWED_PASTE_IMAGE_MIME_TYPES)[number];
+
+export interface ClipboardItemLike {
+  kind: string;
+  type: string;
+  getAsFile: () => File | null;
+}
+
+export interface ClipboardDataLike {
+  items?: ArrayLike<ClipboardItemLike>;
+  files?: ArrayLike<File>;
+  getData?: (format: string) => string;
+}
+
+export type PastedImageExtractionResult =
+  | { ok: true; file: File; fileName: string; mimeType: PastedImageMimeType }
+  | { ok: false; error: string }
+  | null;
+
+export function normalizePasteImageMimeType(mime: string): string {
+  const normalized = mime.trim().toLowerCase();
+  return normalized === "image/jpg" ? "image/jpeg" : normalized;
+}
+
+export function extractPastedImageFile(
+  clipboardData: ClipboardDataLike | null | undefined
+): PastedImageExtractionResult {
+  if (!clipboardData) return null;
+  const plainText =
+    typeof clipboardData.getData === "function" ? clipboardData.getData("text/plain") : "";
+  if (plainText.length > 0) return null;
+
+  let candidate: File | null = null;
+  if (clipboardData.items) {
+    for (let i = 0; i < clipboardData.items.length; i++) {
+      const item = clipboardData.items[i];
+      if (item.kind === "file" && item.type.toLowerCase().startsWith("image/")) {
+        candidate = item.getAsFile();
+        if (candidate) break;
+      }
+    }
+  }
+  if (!candidate && clipboardData.files) {
+    for (let i = 0; i < clipboardData.files.length; i++) {
+      const file = clipboardData.files[i];
+      if (file.type.toLowerCase().startsWith("image/")) {
+        candidate = file;
+        break;
+      }
+    }
+  }
+  if (!candidate) return null;
+
+  const mimeType = normalizePasteImageMimeType(candidate.type);
+  if (!(ALLOWED_PASTE_IMAGE_MIME_TYPES as readonly string[]).includes(mimeType)) {
+    return {
+      ok: false,
+      error: "Allowed pasted image formats: PNG, JPG, WEBP, GIF.",
+    };
+  }
+  if (candidate.size === 0) {
+    return { ok: false, error: "Pasted image is empty." };
+  }
+  if (candidate.size > MAX_ATTACHMENT_BYTES) {
+    return { ok: false, error: "Attachment exceeds the 50 MB limit." };
+  }
+
+  const ext = mimeType === "image/jpeg" ? "jpg" : mimeType.slice("image/".length);
+  const rawName = candidate.name?.trim();
+  const fileName = rawName ? rawName : `pasted-image.${ext}`;
+  return {
+    ok: true,
+    file: candidate,
+    fileName,
+    mimeType: mimeType as PastedImageMimeType,
+  };
+}
+
+export function encodeBytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 export type AttachmentValidationResult =
   | { ok: true }
   | { ok: false; error: string };

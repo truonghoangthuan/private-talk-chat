@@ -651,7 +651,7 @@ export function App() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed inset-0 z-50 backdrop-blur-2xl bg-[var(--bg-canvas)]/85 flex flex-col items-center justify-center gap-3 select-none"
+      className="fixed inset-0 z-[100] backdrop-blur-2xl bg-[var(--bg-canvas)]/85 flex flex-col items-center justify-center gap-3 select-none"
     >
       <img
         src={appIcon}

@@ -10,18 +10,25 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
-import type { ConversationMemberDto, MessageDto } from "../../lib/types";
+import type {
+  ConversationMemberDto,
+  MessageDto,
+  PastedAttachmentInput,
+} from "../../lib/types";
 import {
   type AttachmentPreviewKind,
   applyMentionSelection,
   buildEmojiPickerOrder,
   computeComposerCharacterState,
   detectMentionQuery,
+  encodeBytesToBase64,
+  extractPastedImageFile,
   filterMentionCandidates,
   INLINE_FORMAT_MARKERS,
   insertTextAtCursor,
   loadComposerSendShortcutPreference,
   loadRecentEmojis,
+  MAX_ATTACHMENT_BYTES,
   QUICK_EMOJIS,
   recordRecentEmoji,
   resolveComposerEscapeAction,
@@ -37,7 +44,11 @@ import {
 interface MessageComposerProps {
   replyingTo: MessageDto | null;
   onCancelReply: () => void;
-  onSend: (text?: string, attachmentPath?: string) => Promise<void>;
+  onSend: (
+    text?: string,
+    attachmentPath?: string,
+    pastedAttachment?: PastedAttachmentInput
+  ) => Promise<void>;
   onTypingChange: (isTyping: boolean) => void;
   /** Called when ArrowUp is pressed in an empty composer (issue #98), to jump into editing the sender's own last message. */
   onEditLastMessage?: () => void;
@@ -64,9 +75,12 @@ export function MessageComposer({
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
   const [attachmentPath, setAttachmentPath] = useState<string | null>(null);
+  const [pastedAttachment, setPastedAttachment] =
+    useState<PastedAttachmentInput | null>(null);
   const [attachmentName, setAttachmentName] = useState<string | null>(null);
   const [attachmentPreviewKind, setAttachmentPreviewKind] =
     useState<AttachmentPreviewKind>("file");
+  const hasAttachment = Boolean(attachmentPath || pastedAttachment);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -157,6 +171,7 @@ export function MessageComposer({
 
   const clearAttachment = () => {
     setAttachmentPath(null);
+    setPastedAttachment(null);
     setAttachmentName(null);
     setAttachmentPreviewKind("file");
   };
@@ -168,6 +183,7 @@ export function MessageComposer({
       setError(validation.error);
       return;
     }
+    setPastedAttachment(null);
     setAttachmentPath(nativePath);
     setAttachmentName(validation.fileName);
     setAttachmentPreviewKind(validation.previewKind);
@@ -193,11 +209,51 @@ export function MessageComposer({
     };
   }, [stageFilePath]);
 
-  const resizeTextarea = () => {
+  const resizeTextarea = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
+    el.style.overflowY = "hidden";
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    const borderY = el.offsetHeight - el.clientHeight;
+    const nextHeight = el.scrollHeight + borderY;
+    el.style.height = `${Math.min(nextHeight, 120)}px`;
+    el.style.overflowY = nextHeight > 120 ? "auto" : "hidden";
+  }, []);
+
+  useEffect(() => {
+    resizeTextarea();
+  }, [resizeTextarea]);
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const result = extractPastedImageFile(e.clipboardData);
+    if (!result) return;
+    e.preventDefault();
+    setError(null);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    try {
+      const buffer = await result.file.arrayBuffer();
+      if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
+        setError("Attachment exceeds the 50 MB limit.");
+        return;
+      }
+      const bytes_base64 = encodeBytesToBase64(new Uint8Array(buffer));
+      if (!mountedRef.current) return;
+      setAttachmentPath(null);
+      setPastedAttachment({
+        file_name: result.fileName,
+        mime_type: result.mimeType,
+        bytes_base64,
+      });
+      setAttachmentName(result.fileName);
+      setAttachmentPreviewKind("image");
+    } catch {
+      if (mountedRef.current) {
+        setError("Unable to read pasted image.");
+      }
+    }
   };
 
   const handleTextChange = (val: string, cursor: number = val.length) => {
@@ -242,14 +298,15 @@ export function MessageComposer({
   const submitMessage = async () => {
     setError(null);
     const trimmed = text.trim();
-    if (!trimmed && !attachmentPath) return;
+    if (!trimmed && !hasAttachment) return;
 
-    if (!attachmentPath) {
+    if (!hasAttachment) {
       // Optimistic text-only send: clear and unlock composer immediately.
       latestTextRef.current = "";
       setText("");
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
+        textareaRef.current.style.overflowY = "hidden";
       }
       onTypingChange(false);
       flushDraftNow("");
@@ -270,11 +327,16 @@ export function MessageComposer({
 
     setSending(true);
     try {
-      await onSend(trimmed || undefined, attachmentPath);
+      await onSend(
+        trimmed || undefined,
+        attachmentPath ?? undefined,
+        pastedAttachment ?? undefined
+      );
       latestTextRef.current = "";
       setText("");
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
+        textareaRef.current.style.overflowY = "hidden";
       }
       clearAttachment();
       onTypingChange(false);
@@ -343,7 +405,7 @@ export function MessageComposer({
       );
       if (shouldSubmit) {
         e.preventDefault();
-        if (!sending && (text.trim().length > 0 || attachmentPath)) {
+        if (!sending && (text.trim().length > 0 || hasAttachment)) {
           void submitMessage();
         }
         return;
@@ -363,7 +425,7 @@ export function MessageComposer({
     if (e.key === "Escape") {
       const action = resolveComposerEscapeAction(
         Boolean(replyingTo),
-        Boolean(attachmentPath),
+        hasAttachment,
         showEmojiPicker
       );
       if (action === "close_emoji_picker") {
@@ -540,7 +602,7 @@ export function MessageComposer({
           {showEmojiPicker && (
             <div
               ref={emojiPickerRef}
-              className="absolute bottom-full left-0 mb-2 z-20 grid grid-cols-8 gap-0.5 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-lg"
+              className="absolute bottom-full left-0 mb-2 z-20 w-max grid grid-cols-[repeat(8,2rem)] gap-0.5 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-lg"
             >
               {emojiPickerOrder.map((emoji) => (
                 <button
@@ -593,16 +655,17 @@ export function MessageComposer({
           onChange={(e) =>
             handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)
           }
+          onPaste={(e) => void handlePaste(e)}
           onBlur={() => flushDraftNow(latestTextRef.current)}
           onKeyDown={handleKeyDown}
           aria-label="Write an encrypted message"
           placeholder="Write an encrypted message..."
-          className="flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-auto rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+          className="flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
         />
 
         <button
           type="submit"
-          disabled={sending || (!text.trim() && !attachmentPath)}
+          disabled={sending || (!text.trim() && !hasAttachment)}
           className="p-2.5 rounded-xl bg-[#6366F1] text-white hover:bg-[#6366F1]/90 active:scale-95 disabled:opacity-40 transition-all duration-150"
           aria-label="Send encrypted message"
           title="Send encrypted message"

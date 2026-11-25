@@ -35,6 +35,8 @@ it("names the viewer controls and includes the current zoom in the reset action"
   // Static rendering cannot click the thumbnail; seed the open viewer at 150%.
   initialState.mockReturnValueOnce(true).mockReturnValueOnce(1.5);
   const markup = renderImageAttachment();
+  expect(markup).toContain("fixed inset-0 z-40");
+  expect(markup).not.toContain("fixed inset-0 z-50");
   for (const name of ["Close image viewer", "Zoom out", "Reset zoom (150%)", "Zoom in"]) {
     expect(markup).toContain(`aria-label="${name}"`);
   }

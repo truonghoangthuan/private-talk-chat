@@ -348,7 +348,7 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
     });
 
     // 1. Plain text send: <= 2 HTTP calls (get_conversation_by_id + insert_message)
-    let sent = message_send_core(&state, &cid.to_string(), Some("Hello lean".into()), None, None)
+    let sent = message_send_core(&state, &cid.to_string(), Some("Hello lean".into()), None, None, None)
         .await
         .expect("lean text send");
     assert_eq!(sent.text.as_deref(), Some("Hello lean"));
@@ -374,6 +374,7 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         Some("Reply lean".into()),
         None,
         Some(parent_id.to_string()),
+        None,
     )
     .await
     .expect("lean reply send");

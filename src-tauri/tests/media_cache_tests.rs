@@ -1,4 +1,4 @@
-use private_talk_lib::commands::AppState;
+use private_talk_lib::commands::{media_protocol_url, AppState};
 use private_talk_lib::crypto::aead::AttachmentMetadata;
 use private_talk_lib::platform::dpapi::DpapiProtectedSession;
 use private_talk_lib::state::media_cache::{
@@ -6,7 +6,7 @@ use private_talk_lib::state::media_cache::{
 };
 use private_talk_lib::state::AvatarCache;
 use private_talk_lib::supabase::SupabaseClient;
-use private_talk_lib::{handle_media_protocol, parse_avatar_uri_path};
+use private_talk_lib::{handle_media_protocol, parse_avatar_uri_path, parse_media_uri_path};
 use std::collections::HashMap;
 use tempfile::tempdir;
 use uuid::Uuid;
@@ -265,4 +265,30 @@ fn profile_cache_evicts_oldest_beyond_512_and_expires_after_300s_ttl() {
     assert!(!hits.contains_key(&expired_id));
     assert!(hits.contains_key(&ids[519]));
     assert_eq!(misses, vec![expired_id]);
+}
+
+#[test]
+fn media_protocol_url_matches_platform_origin_and_round_trips() {
+    let cid = Uuid::new_v4();
+    let mid = Uuid::new_v4();
+    let uid = Uuid::new_v4();
+
+    let media_url = media_protocol_url(&format!("/{cid}/{mid}"));
+    let avatar_url = media_protocol_url(&format!("/avatar/{uid}/pic.png"));
+
+    #[cfg(windows)]
+    let prefix = "http://privatetalk-media.localhost";
+    #[cfg(not(windows))]
+    let prefix = "privatetalk-media://localhost";
+
+    assert!(media_url.starts_with(prefix));
+    assert!(avatar_url.starts_with(prefix));
+
+    let media_path = media_url.strip_prefix(prefix).expect("media prefix");
+    let avatar_path = avatar_url.strip_prefix(prefix).expect("avatar prefix");
+    assert_eq!(parse_media_uri_path(media_path).unwrap(), (cid, mid));
+    assert_eq!(
+        parse_avatar_uri_path(avatar_path).unwrap(),
+        format!("{uid}/pic.png")
+    );
 }

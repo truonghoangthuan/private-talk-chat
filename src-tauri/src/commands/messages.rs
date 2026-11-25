@@ -28,6 +28,30 @@ use super::{
 };
 
 const MAX_CHAT_MEDIA_BYTES: usize = 50 * 1024 * 1024; // 50 MB (52,428,800 bytes)
+const MAX_PASTE_B64_LEN: usize = MAX_CHAT_MEDIA_BYTES.div_ceil(3) * 4;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PastedAttachmentInput {
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes_base64: String,
+}
+
+fn detect_pasted_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
 
 fn detect_chat_media_mime(path: &Path) -> Result<&'static str, AppError> {
     let ext = path
@@ -452,7 +476,7 @@ async fn decrypt_message_row_with_context(
             mime_type: att_meta.mime_type.clone(),
             file_name: att_meta.file_name.clone(),
             size_bytes: att_meta.size_bytes,
-            media_url: format!("privatetalk-media://localhost/{}/{}", row.conversation_id, row.id),
+            media_url: super::media_protocol_url(&format!("/{}/{}", row.conversation_id, row.id)),
         });
     }
 
@@ -941,7 +965,7 @@ async fn hydrate_messages_batched(
                 mime_type: att_meta.mime_type.clone(),
                 file_name: att_meta.file_name.clone(),
                 size_bytes: att_meta.size_bytes,
-                media_url: format!("privatetalk-media://localhost/{}/{}", row.conversation_id, row.id),
+                media_url: super::media_protocol_url(&format!("/{}/{}", row.conversation_id, row.id)),
             });
         }
 
@@ -1195,6 +1219,7 @@ pub async fn message_send_core(
     text: Option<String>,
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
 ) -> Result<MessageDto, AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
@@ -1208,11 +1233,18 @@ pub async fn message_send_core(
         _ => None,
     };
 
+    if attachment_path.is_some() && pasted_attachment.is_some() {
+        return Err(AppError::new(
+            "INVALID_ATTACHMENT",
+            "Cannot provide both attachment_path and pasted_attachment.",
+        ));
+    }
+
     let trimmed_text = text
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    if trimmed_text.is_none() && attachment_path.is_none() {
+    if trimmed_text.is_none() && attachment_path.is_none() && pasted_attachment.is_none() {
         return Err(AppError::new(
             "EMPTY_MESSAGE",
             "Message cannot be empty without an attachment.",
@@ -1302,11 +1334,10 @@ pub async fn message_send_core(
     let mut attachment_meta: Option<AttachmentMetadata> = None;
     let mut media_object_path: Option<String> = None;
 
-    if let Some(ref path_str) = attachment_path {
-        let path_owned = path_str.clone();
-        let (mime_type, file_name, size_bytes, raw_bytes, enc_media) =
+    let prepared_media = if let Some(path_str) = attachment_path {
+        Some(
             tokio::task::spawn_blocking(move || {
-                let path = Path::new(&path_owned);
+                let path = Path::new(&path_str);
                 let meta = fs::metadata(path)
                     .map_err(|_| AppError::new("IO_ERROR", "Unable to read attachment file."))?;
                 if meta.len() as usize > MAX_CHAT_MEDIA_BYTES {
@@ -1337,8 +1368,72 @@ pub async fn message_send_core(
                 Ok::<_, AppError>((mime_type, file_name, meta.len(), raw_bytes, enc_media))
             })
             .await
-            .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??;
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??,
+        )
+    } else if let Some(pasted) = pasted_attachment {
+        Some(
+            tokio::task::spawn_blocking(move || {
+                let b64_trimmed = pasted.bytes_base64.trim();
+                if b64_trimmed.is_empty() {
+                    return Err(AppError::new(
+                        "INVALID_ATTACHMENT",
+                        "Pasted image payload is empty.",
+                    ));
+                }
+                if b64_trimmed.len() > MAX_PASTE_B64_LEN {
+                    return Err(AppError::new(
+                        "FILE_TOO_LARGE",
+                        "Attachment exceeds the 50 MB limit.",
+                    ));
+                }
+                let raw_bytes = Zeroizing::new(
+                    B64.decode(b64_trimmed).map_err(|_| {
+                        AppError::new("INVALID_ATTACHMENT", "Invalid base64 image payload.")
+                    })?,
+                );
+                if raw_bytes.is_empty() {
+                    return Err(AppError::new(
+                        "INVALID_ATTACHMENT",
+                        "Pasted image payload is empty.",
+                    ));
+                }
+                if raw_bytes.len() > MAX_CHAT_MEDIA_BYTES {
+                    return Err(AppError::new(
+                        "FILE_TOO_LARGE",
+                        "Attachment exceeds the 50 MB limit.",
+                    ));
+                }
+                let detected_mime = detect_pasted_image_mime(&raw_bytes).ok_or_else(|| {
+                    AppError::new(
+                        "UNSUPPORTED_MEDIA",
+                        "Allowed pasted image formats: PNG, JPG, WEBP, GIF.",
+                    )
+                })?;
+                let claimed = match pasted.mime_type.trim().to_ascii_lowercase().as_str() {
+                    "image/jpg" => "image/jpeg".to_string(),
+                    other => other.to_string(),
+                };
+                if claimed != detected_mime {
+                    return Err(AppError::new(
+                        "UNSUPPORTED_MEDIA",
+                        "Pasted image bytes do not match declared MIME type.",
+                    ));
+                }
+                let enc_media =
+                    encrypt_media_attachment(cid, msg_id, active_epoch, &epoch_key, &raw_bytes)
+                        .map_err(|_| AppError::new("CRYPTO_ERROR", "Media encryption failed"))?;
+                let size_bytes = raw_bytes.len() as u64;
+                let file_name = sanitize_download_filename(&pasted.file_name);
+                Ok::<_, AppError>((detected_mime, file_name, size_bytes, raw_bytes, enc_media))
+            })
+            .await
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??,
+        )
+    } else {
+        None
+    };
 
+    if let Some((mime_type, file_name, size_bytes, raw_bytes, enc_media)) = prepared_media {
         let obj_path = format!("{cid}/{msg_id}.enc");
         state
             .supabase
@@ -1423,7 +1518,7 @@ pub async fn message_send_core(
             mime_type: att_meta.mime_type,
             file_name: att_meta.file_name,
             size_bytes: att_meta.size_bytes,
-            media_url: format!("privatetalk-media://localhost/{cid}/{msg_id}"),
+            media_url: super::media_protocol_url(&format!("/{cid}/{msg_id}")),
         })
     } else {
         None
@@ -1685,6 +1780,7 @@ pub async fn message_send<R: Runtime>(
     text: Option<String>,
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
 ) -> Result<MessageDto, AppError> {
     let dto = message_send_core(
         &state,
@@ -1692,6 +1788,7 @@ pub async fn message_send<R: Runtime>(
         text,
         attachment_path,
         reply_to_message_id,
+        pasted_attachment,
     )
     .await?;
     let _ = app.emit("realtime:message_upsert", &dto);
