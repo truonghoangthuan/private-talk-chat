@@ -1,5 +1,14 @@
+use private_talk_lib::commands::AppState;
 use private_talk_lib::crypto::aead::AttachmentMetadata;
-use private_talk_lib::state::media_cache::{DecryptedMediaCache, MediaDescriptor, MediaDescriptorCache};
+use private_talk_lib::platform::dpapi::DpapiProtectedSession;
+use private_talk_lib::state::media_cache::{
+    DecryptedMediaCache, MediaDescriptor, MediaDescriptorCache,
+};
+use private_talk_lib::state::AvatarCache;
+use private_talk_lib::supabase::SupabaseClient;
+use private_talk_lib::{handle_media_protocol, parse_avatar_uri_path};
+use std::collections::HashMap;
+use tempfile::tempdir;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -70,4 +79,190 @@ fn media_descriptor_cache_stores_evicts_and_clears_descriptors() {
     desc_cache.insert(cid, mid, got);
     desc_cache.clear();
     assert!(desc_cache.get(cid, mid).is_none());
+}
+
+#[test]
+fn remove_conversation_evicts_only_target_conversation_and_updates_bytes() {
+    let media_cache = DecryptedMediaCache::new();
+    let desc_cache = MediaDescriptorCache::new();
+    let target_cid = Uuid::new_v4();
+    let other_cid = Uuid::new_v4();
+    let m1 = Uuid::new_v4();
+    let m2 = Uuid::new_v4();
+    let m3 = Uuid::new_v4();
+
+    let desc = |cid: Uuid, mid: Uuid| MediaDescriptor {
+        epoch: 1,
+        media_object_path: format!("{cid}/{mid}.enc"),
+        attachment: AttachmentMetadata {
+            mime_type: "image/png".to_string(),
+            file_name: "pic.png".to_string(),
+            size_bytes: 100,
+            media_nonce: "n".to_string(),
+            media_sha256: "s".to_string(),
+        },
+    };
+
+    media_cache.insert(target_cid, m1, "image/png".into(), Zeroizing::new(vec![1u8; 1000]));
+    media_cache.insert(target_cid, m2, "image/png".into(), Zeroizing::new(vec![2u8; 2000]));
+    media_cache.insert(other_cid, m3, "image/png".into(), Zeroizing::new(vec![3u8; 500]));
+    desc_cache.insert(target_cid, m1, desc(target_cid, m1));
+    desc_cache.insert(target_cid, m2, desc(target_cid, m2));
+    desc_cache.insert(other_cid, m3, desc(other_cid, m3));
+
+    media_cache.remove_conversation(target_cid);
+    desc_cache.remove_conversation(target_cid);
+
+    assert!(media_cache.get(target_cid, m1).is_none());
+    assert!(media_cache.get(target_cid, m2).is_none());
+    assert!(desc_cache.get(target_cid, m1).is_none());
+    assert!(desc_cache.get(target_cid, m2).is_none());
+
+    assert_eq!(media_cache.total_bytes(), 500);
+    assert!(media_cache.get(other_cid, m3).is_some());
+    assert!(desc_cache.get(other_cid, m3).is_some());
+}
+
+#[test]
+fn avatar_cache_enforces_64_entry_and_32_mib_ceilings_and_clears() {
+    let cache = AvatarCache::new();
+
+    // 1. Entry cap: 70 x 1 KiB -> only newest 64 retained
+    for i in 0..70usize {
+        cache.insert(format!("u/avatar-{i}.png"), "image/png".into(), vec![i as u8; 1024]);
+    }
+    assert_eq!(cache.total_bytes(), 64 * 1024);
+    assert!(cache.get("u/avatar-0.png").is_none());
+    assert!(cache.get("u/avatar-69.png").is_some());
+
+    // 2. Byte cap: 32 MiB ceiling across 5 MiB entries (7 x 5 MiB = 35 MiB -> max 6 retained = 30 MiB)
+    cache.clear();
+    assert_eq!(cache.total_bytes(), 0);
+    for i in 0..7usize {
+        cache.insert(
+            format!("u/big-{i}.webp"),
+            "image/webp".into(),
+            vec![0u8; 5 * 1024 * 1024],
+        );
+    }
+    assert_eq!(cache.total_bytes(), 6 * 5 * 1024 * 1024);
+    assert!(cache.get("u/big-0.webp").is_none());
+    assert!(cache.get("u/big-6.webp").is_some());
+
+    cache.invalidate("u/big-6.webp");
+    assert_eq!(cache.total_bytes(), 5 * 5 * 1024 * 1024);
+    cache.clear();
+    assert_eq!(cache.total_bytes(), 0);
+}
+
+#[tokio::test]
+async fn avatar_protocol_fails_closed_when_signed_out_or_malformed() {
+    use private_talk_lib::commands::auth::auth_logout_core;
+    let uid = Uuid::new_v4();
+    assert!(parse_avatar_uri_path(&format!("/avatar/{uid}/avatar-123.png")).is_ok());
+    assert!(parse_avatar_uri_path(&format!("/avatar/{uid}/avatar.webp")).is_ok());
+
+    // Traversal, bad UUID, extra segment, disallowed extension -> 400 Bad Request
+    assert_eq!(parse_avatar_uri_path(&format!("/avatar/{uid}/../secret.png")).unwrap_err().as_u16(), 400);
+    assert_eq!(parse_avatar_uri_path(&format!("/avatar/{uid}/sub/avatar.png")).unwrap_err().as_u16(), 400);
+    assert_eq!(parse_avatar_uri_path("/avatar/not-a-uuid/avatar.png").unwrap_err().as_u16(), 400);
+    assert_eq!(parse_avatar_uri_path(&format!("/avatar/{uid}/avatar.svg")).unwrap_err().as_u16(), 400);
+    assert_eq!(parse_avatar_uri_path(&format!("/avatar/{uid}/..")).unwrap_err().as_u16(), 400);
+
+    let dir = tempdir().expect("tempdir");
+    let state = AppState::new_for_test(dir.path().join("sess.dpapi"), SupabaseClient::new_local());
+    // Signed out -> 403 Forbidden
+    assert_eq!(
+        handle_media_protocol(&state, &format!("/avatar/{uid}/avatar.png")).status().as_u16(),
+        403
+    );
+
+    // Signed in + malformed -> 400 Bad Request; valid + cache hit -> 200 OK
+    *state.session.lock().unwrap() = Some(DpapiProtectedSession {
+        user_id: uid,
+        username: "alice".into(),
+        display_name: "Alice".into(),
+        avatar_path: None,
+        supabase_access_token: "tok".into(),
+        supabase_refresh_token: "ref".into(),
+        x25519_private_key: [1u8; 32],
+        ed25519_private_key: [2u8; 32],
+        cached_epoch_keys: HashMap::new(),
+    });
+    assert_eq!(
+        handle_media_protocol(&state, &format!("/avatar/{uid}/evil.svg")).status().as_u16(),
+        400
+    );
+    state.avatar_cache.insert(
+        format!("{uid}/avatar-1.png"),
+        "image/png".into(),
+        b"\x89PNG\r\n\x1a\nok".to_vec(),
+    );
+    let ok = handle_media_protocol(&state, &format!("/avatar/{uid}/avatar-1.png"));
+    assert_eq!(ok.status().as_u16(), 200);
+    assert_eq!(
+        ok.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Sign-out clears avatar_cache and reverts protocol access to 403
+    auth_logout_core(&state).await.expect("auth_logout_core");
+    assert_eq!(state.avatar_cache.total_bytes(), 0);
+    assert!(state.avatar_cache.get(&format!("{uid}/avatar-1.png")).is_none());
+    assert_eq!(
+        handle_media_protocol(&state, &format!("/avatar/{uid}/avatar-1.png")).status().as_u16(),
+        403
+    );
+}
+
+#[test]
+fn profile_cache_evicts_oldest_beyond_512_and_expires_after_300s_ttl() {
+    use chrono::Utc;
+    use private_talk_lib::state::ProfileCache;
+    use private_talk_lib::supabase::ProfileRow;
+    use std::time::{Duration, Instant};
+
+    let cache = ProfileCache::new();
+    let make_prof = |id: Uuid, idx: usize| ProfileRow {
+        id,
+        username: format!("u_{idx}"),
+        display_name: format!("User {idx}"),
+        avatar_path: None,
+        public_enc_key: vec![1u8; 32],
+        public_sign_key: vec![2u8; 32],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+
+    let mut ids = Vec::with_capacity(520);
+    for i in 0..520usize {
+        let id = Uuid::new_v4();
+        ids.push(id);
+        cache.insert(make_prof(id, i));
+    }
+
+    assert_eq!(cache.len(), 512);
+    for old_id in &ids[..8] {
+        assert!(cache.get(*old_id).is_none(), "oldest 8 entries must be evicted");
+    }
+    for kept_id in &ids[8..] {
+        assert!(cache.get(*kept_id).is_some(), "latest 512 entries must stay cached");
+    }
+
+    // Expired entry (> 300s TTL) is lazily evicted on get and get_many
+    let expired_id = Uuid::new_v4();
+    cache.insert_at(
+        make_prof(expired_id, 999),
+        Instant::now() - Duration::from_secs(301),
+    );
+    assert!(cache.get(expired_id).is_none());
+
+    cache.insert_at(
+        make_prof(expired_id, 1000),
+        Instant::now() - Duration::from_secs(301),
+    );
+    let (hits, misses) = cache.get_many(&[expired_id, ids[519]]);
+    assert!(!hits.contains_key(&expired_id));
+    assert!(hits.contains_key(&ids[519]));
+    assert_eq!(misses, vec![expired_id]);
 }

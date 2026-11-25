@@ -88,7 +88,12 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 }
 
 #[cfg(windows)]
+static LAST_BADGE_COUNT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(u32::MAX);
+
+#[cfg(windows)]
 pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32) {
+    use std::sync::atomic::Ordering;
     use tauri::Manager;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HWND;
@@ -100,12 +105,19 @@ pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count:
     use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, HICON, ICONINFO};
 
+    if LAST_BADGE_COUNT.load(Ordering::Relaxed) == unread_count {
+        return;
+    }
+
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     let Ok(hwnd) = window.hwnd() else {
         return;
     };
+    if LAST_BADGE_COUNT.swap(unread_count, Ordering::Relaxed) == unread_count {
+        return;
+    }
     let hwnd_raw = hwnd.0 as isize;
 
     let badge = render_unread_badge_bgra(unread_count);

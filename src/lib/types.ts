@@ -88,6 +88,8 @@ export interface MessageDto {
   removed_at: string | null;
   created_at: string;
   seen_by: SeenReceiptDto[];
+  /** Client-only optimistic placeholder flag; never serialized over IPC. */
+  pending?: boolean;
 }
 
 export interface PinnedMessageDto {
@@ -97,6 +99,11 @@ export interface PinnedMessageDto {
   pinned_by_display_name: string;
   pinned_at: string;
   message: MessageDto;
+}
+
+export interface InitialConversationLoadDto {
+  messages: MessageDto[];
+  pinned_messages: PinnedMessageDto[];
 }
 
 export interface TypingUserDto {

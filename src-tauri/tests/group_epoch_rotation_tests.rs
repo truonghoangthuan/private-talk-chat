@@ -513,3 +513,77 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
     assert_eq!(restored_user.username, "alice_d");
     assert_eq!(restored_user.display_name, "Alice Renamed");
 }
+
+#[tokio::test]
+async fn leaving_group_immediately_evicts_media_bytes_and_descriptors_and_fails_closed() {
+    let dir = tempdir().expect("tempdir");
+    let shared_backend = SupabaseClient::new_local();
+    let host_state = AppState::new_for_test(dir.path().join("host_evict.dpapi"), shared_backend.clone());
+    let member_state = AppState::new_for_test(dir.path().join("member_evict.dpapi"), shared_backend);
+
+    let _host = auth_register_core(
+        &host_state,
+        RegisterArgs {
+            username: "host_ev".into(),
+            password: "host-password-123".into(),
+            display_name: "Host".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let member = auth_register_core(
+        &member_state,
+        RegisterArgs {
+            username: "member_ev".into(),
+            password: "member-password-123".into(),
+            display_name: "Member".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    contact_add_by_username_core(&host_state, "member_ev")
+        .await
+        .unwrap();
+    let group = conversation_create_group_core(&host_state, "Evict Group", vec![member.id.clone()])
+        .await
+        .unwrap();
+
+    let media_file = dir.path().join("group_secret.png");
+    let plain_media = b"\x89PNG\r\n\x1a\ngroup-secret-bytes";
+    fs::write(&media_file, plain_media).unwrap();
+    let sent = message_send_core(
+        &host_state,
+        &group.id,
+        Some("Secret img".into()),
+        Some(media_file.to_string_lossy().into()),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let cid = uuid::Uuid::parse_str(&group.id).unwrap();
+    let mid = uuid::Uuid::parse_str(&sent.id).unwrap();
+    let uri_path = format!("/{cid}/{mid}");
+
+    // Member lists and loads the group image into both descriptor & media caches.
+    let _ = message_list_core(&member_state, &group.id, 50, None).await.unwrap();
+    let (loaded, _) = load_verified_media_bytes(&member_state, cid, mid)
+        .await
+        .expect("member loads group media before leave");
+    assert_eq!(loaded.bytes.as_slice(), plain_media);
+    assert_eq!(handle_media_protocol(&member_state, &uri_path).status().as_u16(), 200);
+
+    // Member leaves group -> caches and keys must be purged immediately.
+    conversation_leave_group_core(&member_state, &group.id)
+        .await
+        .expect("member leaves group");
+
+    assert!(member_state.media_cache.get(cid, mid).is_none());
+    assert!(member_state.media_descriptor_cache.get(cid, mid).is_none());
+    assert_eq!(handle_media_protocol(&member_state, &uri_path).status().as_u16(), 404);
+    assert!(
+        load_verified_media_bytes(&member_state, cid, mid).await.is_err(),
+        "post-leave media fetch must fail closed"
+    );
+}

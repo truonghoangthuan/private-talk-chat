@@ -316,6 +316,11 @@ const handlers: Handlers = {
   conversation_remove_group_member: () => conversation,
   conversation_leave_group: () => null,
 
+  message_load_initial: ({ conversationId, limit }) => ({
+    messages: handlers.message_list({ conversationId, limit }),
+    pinned_messages: handlers.message_list_pinned({ conversationId }),
+  }),
+
   message_list: ({ conversationId, limit, before }) => {
     const all = [...(messagesByConversation[String(conversationId)] ?? [])].sort((a, b) =>
       a.created_at.localeCompare(b.created_at)
@@ -443,5 +448,6 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       ? Number(localStorage.getItem("e2e:startDirectDelayMs") || 0)
       : 0;
   await new Promise((r) => setTimeout(r, delayMs));
-  return handler(args) as T;
+  const result = handler(args);
+  return (result === undefined ? undefined : JSON.parse(JSON.stringify(result))) as T;
 }

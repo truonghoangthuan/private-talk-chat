@@ -5,6 +5,7 @@ pub mod storage;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -179,18 +180,56 @@ pub struct LocalLoopbackStore {
     pub chat_media: HashMap<String, Vec<u8>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SupabaseTimeouts {
+    pub connect_timeout: Duration,
+    pub control_timeout: Duration,
+    pub media_inactivity_timeout: Duration,
+    pub media_total_timeout: Duration,
+}
+
+impl Default for SupabaseTimeouts {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(10),
+            control_timeout: Duration::from_secs(30),
+            media_inactivity_timeout: Duration::from_secs(60),
+            media_total_timeout: Duration::from_secs(600),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SupabaseClient {
     pub config: Option<SupabaseConfig>,
     pub http: reqwest::Client,
+    pub media_http: reqwest::Client,
+    pub timeouts: SupabaseTimeouts,
     pub local_store: Arc<Mutex<LocalLoopbackStore>>,
 }
 
 impl SupabaseClient {
     pub fn new(config: Option<SupabaseConfig>) -> Self {
+        Self::with_timeouts(config, SupabaseTimeouts::default())
+    }
+
+    pub fn with_timeouts(config: Option<SupabaseConfig>, timeouts: SupabaseTimeouts) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(timeouts.connect_timeout)
+            .timeout(timeouts.control_timeout)
+            .build()
+            .expect("reqwest control client");
+        let media_http = reqwest::Client::builder()
+            .connect_timeout(timeouts.connect_timeout)
+            .read_timeout(timeouts.media_inactivity_timeout)
+            .timeout(timeouts.media_total_timeout)
+            .build()
+            .expect("reqwest media client");
         Self {
             config,
-            http: reqwest::Client::new(),
+            http,
+            media_http,
+            timeouts,
             local_store: Arc::new(Mutex::new(LocalLoopbackStore::default())),
         }
     }

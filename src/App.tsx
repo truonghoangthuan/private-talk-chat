@@ -17,12 +17,10 @@ import { GroupManageDrawer } from "./components/modals/GroupManageDrawer";
 import { KeyboardShortcutsModal } from "./components/modals/KeyboardShortcutsModal";
 import { QuickSwitcherModal } from "./components/modals/QuickSwitcherModal";
 import { tauriClient } from "./lib/tauri-client";
+import { useDrafts } from "./hooks/useDrafts";
+import { useConversationMessages } from "./hooks/useConversationMessages";
+import { useRealtimeEvents } from "./hooks/useRealtimeEvents";
 import {
-  syncPinnedMessage,
-  upsertMessageWithReplySync,
-  getDraft,
-  updateDraft,
-  findUnreadDividerMessageId,
   computeDocumentTitle,
   formatOfflineDuration,
   getAdjacentConversationId,
@@ -54,13 +52,7 @@ import {
   buildConversationExportText,
   buildConversationExportFilename,
   downloadTextFile,
-  shouldShowMessageNotificationToast,
-  buildMessageNotificationPreview,
-  appendMessageToast,
   dismissMessageToast,
-  findLastEditableOwnMessageId,
-  hasMoreOlderMessages,
-  mergeOlderMessages,
   loadAppZoomPreference,
   saveAppZoomPreference,
   stepAppZoomLevel,
@@ -72,7 +64,6 @@ import type {
   ContactDto,
   ConversationDto,
   MessageDto,
-  PinnedMessageDto,
   TypingUserDto,
   UpdateStatusDto,
   UserProfileDto,
@@ -118,26 +109,11 @@ export function App() {
   const [selectedConversationId, setSelectedConversationId] = useState<
     string | null
   >(null);
-  const [messages, setMessages] = useState<MessageDto[]>([]);
-  // "Load earlier messages" pagination (issue #115): whether the server
-  // might still have older history behind what's loaded, and whether a
-  // page request for it is currently in flight.
-  const [hasMoreHistory, setHasMoreHistory] = useState(false);
-  const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
-  const [replyingTo, setReplyingTo] = useState<MessageDto | null>(null);
   const [activeTab, setActiveTab] = useState<"messages" | "pinned">("messages");
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("conversations");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [pinnedMessages, setPinnedMessages] = useState<PinnedMessageDto[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(
-    null
-  );
-  const [autoEditMessageId, setAutoEditMessageId] = useState<string | null>(null);
-  const [unreadDividerMessageId, setUnreadDividerMessageId] = useState<string | null>(
-    null
-  );
+  const { drafts, getDraft, flushDraft, clearDrafts } = useDrafts();
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
   const [typingByConv, setTypingByConv] = useState<
     Record<string, TypingUserDto[]>
@@ -173,6 +149,12 @@ export function App() {
   // for a value this handler only ever reads, never reacts to directly.
   const conversationsRef = useRef<ConversationDto[]>(conversations);
   const mutedConversationIdsRef = useRef<string[]>(mutedConversationIds);
+  const userRef = useRef<UserProfileDto | null>(user);
+  const selectedConversationIdRef = useRef<string | null>(selectedConversationId);
+  const manuallyUnreadConversationIdsRef = useRef<string[]>(manuallyUnreadConversationIds);
+  userRef.current = user;
+  selectedConversationIdRef.current = selectedConversationId;
+  manuallyUnreadConversationIdsRef.current = manuallyUnreadConversationIds;
 
   const handleCheckUpdate = useCallback(() => {
     setUpdateBannerDismissed(false);
@@ -389,7 +371,7 @@ export function App() {
         setShortcutsHelpOpen(true);
         return;
       }
-      if (shouldOpenConversationSearch(e.key, e.ctrlKey || e.metaKey) && selectedConversationId) {
+      if (shouldOpenConversationSearch(e.key, e.ctrlKey || e.metaKey) && selectedConversationIdRef.current) {
         e.preventDefault();
         setActiveTab("messages");
         setSearchOpen(true);
@@ -414,24 +396,27 @@ export function App() {
         });
         return;
       }
+      const curConvs = conversationsRef.current;
+      const curUser = userRef.current;
+      const curSelected = selectedConversationIdRef.current;
       const unreadJumpDirection = getUnreadConversationJumpDirection(
         e.key,
         e.altKey,
         e.shiftKey
       );
-      if (unreadJumpDirection !== null && conversations.length > 0) {
+      if (unreadJumpDirection !== null && curConvs.length > 0) {
         e.preventDefault();
         const orderedIds = sortConversationsForSidebar(
-          conversations,
-          user ? loadPinnedConversationIds(user.id) : []
+          curConvs,
+          curUser ? loadPinnedConversationIds(curUser.id) : []
         ).map((c) => c.id);
         const unreadIds = getUnreadForDisplayConversationIds(
-          conversations,
-          manuallyUnreadConversationIds
+          curConvs,
+          manuallyUnreadConversationIdsRef.current
         );
         const nextUnreadId = getNextUnreadConversationId(
           orderedIds,
-          selectedConversationId,
+          curSelected,
           unreadJumpDirection,
           unreadIds
         );
@@ -439,19 +424,19 @@ export function App() {
         return;
       }
       const direction = getConversationSwitchDirection(e.key, e.altKey);
-      if (direction !== null && conversations.length > 0) {
+      if (direction !== null && curConvs.length > 0) {
         e.preventDefault();
         const orderedIds = sortConversationsForSidebar(
-          conversations,
-          user ? loadPinnedConversationIds(user.id) : []
+          curConvs,
+          curUser ? loadPinnedConversationIds(curUser.id) : []
         ).map((c) => c.id);
-        const nextId = getAdjacentConversationId(orderedIds, selectedConversationId, direction);
+        const nextId = getAdjacentConversationId(orderedIds, curSelected, direction);
         if (nextId) setSelectedConversationId(nextId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedConversationId, conversations, user, manuallyUnreadConversationIds]);
+  }, []);
 
   const refreshContactsAndConversations = useCallback(async () => {
     const [cList, convList] = await Promise.all([
@@ -540,223 +525,119 @@ export function App() {
   }, [user, refreshContactsAndConversations]);
 
   useEffect(() => {
-    setReplyingTo(null);
+    if (!user) clearDrafts();
+  }, [user?.id, clearDrafts]);
+
+  const handleActivateMessagesTab = useCallback(() => setActiveTab("messages"), []);
+  const handleResetConversationUi = useCallback(() => {
     setActiveTab("messages");
     setSearchOpen(false);
     setSearchQuery("");
-    setHighlightedMessageId(null);
-    setUnreadDividerMessageId(null);
-    setHasMoreHistory(false);
-    setLoadingEarlierMessages(false);
-    if (!user || !selectedConversationId) {
-      tauriClient.realtimeSetActiveConversation(null).catch(() => {});
-      setMessages([]);
-      setPinnedMessages([]);
-      return;
-    }
-    tauriClient.realtimeSetActiveConversation(selectedConversationId).catch(() => {});
-    // Snapshot the unread count now, before marking anything seen resets it to 0 —
-    // the divider anchors to where the viewer left off, not a count that's about
-    // to disappear.
-    const unreadSnapshot =
-      conversations.find((c) => c.id === selectedConversationId)?.unread_count ?? 0;
-    let cancelled = false;
-    tauriClient
-      .messageList(selectedConversationId, 50)
-      .then((list) => {
-        if (cancelled) return;
-        setMessages(list);
-        setHasMoreHistory(hasMoreOlderMessages(list.length, 50));
-        setUnreadDividerMessageId(
-          findUnreadDividerMessageId(list, unreadSnapshot, user.id)
-        );
-        const lastIncoming = [...list]
-          .reverse()
-          .find((m) => m.sender_id !== user.id && !m.is_removed);
-        if (lastIncoming) {
-          tauriClient
-            .messageMarkSeen(selectedConversationId, lastIncoming.id)
-            .then(() => {
-              if (!cancelled) refreshContactsAndConversations();
-            })
-            .catch(() => {});
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setMessages([]);
-          setHasMoreHistory(false);
-        }
-      });
-    tauriClient
-      .messageListPinned(selectedConversationId)
-      .then((pins) => {
-        if (!cancelled) setPinnedMessages(pins);
-      })
-      .catch(() => {
-        if (!cancelled) setPinnedMessages([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Deliberately excludes `conversations`: it's only read for the snapshot above,
-    // and adding it as a dep would re-run this effect (and reset the divider) every
-    // time unread_count itself changes right after.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, selectedConversationId, refreshContactsAndConversations]);
+  }, []);
+  const handleMessageCommitted = useCallback(
+    (sent: MessageDto) => {
+      if (!user) return;
+      setConversations((prev) =>
+        applyMessageUpsertToConversations(prev, sent, user.id, sent.conversation_id).next
+      );
+    },
+    [user]
+  );
 
-  const scrollToMessage = useCallback((messageId: string) => {
-    setActiveTab("messages");
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        const el = document.getElementById(`msg-${messageId}`);
-        if (el) {
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
-          setHighlightedMessageId(messageId);
-          setTimeout(() => {
-            setHighlightedMessageId((cur) => (cur === messageId ? null : cur));
-          }, 1800);
-        }
-      }, 30);
+  const handleClearConversationUnread = useCallback((conversationId: string) => {
+    setConversations((prev) => {
+      const target = prev.find((c) => c.id === conversationId);
+      if (!target || target.unread_count === 0) return prev;
+      return prev.map((c) => (c.id === conversationId ? { ...c, unread_count: 0 } : c));
     });
   }, []);
 
-  // Composer's "ArrowUp in an empty composer to edit your last message"
-  // shortcut (issue #98) — finds the most recent editable message the
-  // signed-in user sent in the active conversation, scrolls/highlights it
-  // into view (same as jumping to a reply/pinned message), and flags it
-  // for `MessageBubble` to open directly in edit mode.
-  const handleEditLastMessage = useCallback(() => {
-    if (!user) return;
-    const targetId = findLastEditableOwnMessageId(messages, user.id);
-    if (!targetId) return;
-    scrollToMessage(targetId);
-    setAutoEditMessageId(targetId);
-  }, [messages, user, scrollToMessage]);
+  const {
+    messages,
+    setMessages,
+    pinnedMessages,
+    setPinnedMessages,
+    hasMoreHistory,
+    loadingEarlierMessages,
+    replyingTo,
+    setReplyingTo,
+    highlightedMessageId,
+    autoEditMessageId,
+    unreadDividerMessageId,
+    scrollToMessage,
+    handleEditLastMessage,
+    handleLoadEarlierMessages,
+    handleSendMessage,
+    handleEditMessage,
+    handleRemoveMessage,
+    handleTogglePinMessage,
+    handleUnpinMessage,
+    handleCancelReply,
+    handleAutoEditConsumed,
+    resetOnLogout,
+  } = useConversationMessages({
+    user,
+    selectedConversationId,
+    conversationsRef,
+    onActivateMessagesTab: handleActivateMessagesTab,
+    onResetConversationUi: handleResetConversationUi,
+    onMessageCommitted: handleMessageCommitted,
+    onClearConversationUnread: handleClearConversationUnread,
+    onRestoreDraft: flushDraft,
+  });
 
-  // "Load earlier messages" (issue #115) — fetches the next-older page via
-  // the existing `message_list` IPC command's `before` cursor (the oldest
-  // currently-loaded message's ID) and prepends it, so history beyond the
-  // initial 50 messages is actually reachable instead of a hard ceiling.
-  const handleLoadEarlierMessages = useCallback(async () => {
-    if (!selectedConversationId || loadingEarlierMessages) return;
-    const oldest = messages[0];
-    if (!oldest) return;
-    setLoadingEarlierMessages(true);
-    try {
-      const older = await tauriClient.messageList(
-        selectedConversationId,
-        50,
-        oldest.created_at
-      );
-      setMessages((prev) => mergeOlderMessages(prev, older));
-      setHasMoreHistory(hasMoreOlderMessages(older.length, 50));
-    } catch {
-      // Best effort — leave hasMoreHistory as-is so the button stays
-      // available to retry rather than silently vanishing on a transient
-      // network error.
-    } finally {
-      setLoadingEarlierMessages(false);
-    }
-  }, [selectedConversationId, messages, loadingEarlierMessages]);
+  const handleAddContactByUsername = useCallback(
+    async (uname: string) => {
+      await tauriClient.contactAddByUsername(uname);
+      await refreshContactsAndConversations();
+    },
+    [refreshContactsAndConversations]
+  );
 
-  useEffect(() => {
-    if (!user) return;
+  const handleStartDirectChat = useCallback(
+    async (contactId: string) => {
+      const conv = await tauriClient.conversationStartDirect(contactId);
+      await refreshContactsAndConversations();
+      setSelectedConversationId(conv.id);
+      setSidebarTab("conversations");
+    },
+    [refreshContactsAndConversations]
+  );
 
-    const unlisteners = Promise.all([
-      tauriClient.onPresenceChanged(({ online_user_ids }) => {
-        setOnlineUserIds(new Set(online_user_ids));
-      }),
-      tauriClient.onTypingChanged(({ conversation_id, typing_users }) => {
-        setTypingByConv((prev) => ({
-          ...prev,
-          [conversation_id]: typing_users,
-        }));
-      }),
-      tauriClient.onMessageUpsert((msg) => {
-        if (msg.conversation_id === selectedConversationId) {
-          setMessages((prev) => upsertMessageWithReplySync(prev, msg));
-          setPinnedMessages((prev) => syncPinnedMessage(prev, msg));
-          if (msg.sender_id !== user.id && !msg.is_removed) {
-            tauriClient.messageMarkSeen(msg.conversation_id, msg.id);
-          }
-        } else if (
-          shouldShowMessageNotificationToast(
-            msg,
-            user.id,
-            selectedConversationId,
-            mutedConversationIdsRef.current
-          )
-        ) {
-          // Surface a toast for a message that landed in a conversation
-          // other than the one currently open (issue #82) — the sidebar's
-          // unread badge alone doesn't call out which chat or what briefly
-          // arrived. `conversationsRef` may not yet include a brand-new
-          // conversation's first message (refreshed just below); skip
-          // quietly rather than showing a titleless toast in that case.
-          const conv = conversationsRef.current.find(
-            (c) => c.id === msg.conversation_id
-          );
-          if (conv) {
-            setMessageToasts((prev) =>
-              appendMessageToast(prev, {
-                id: msg.id,
-                conversationId: msg.conversation_id,
-                conversationTitle: getConversationTitle(conv, user.id),
-                senderDisplayName: msg.sender_display_name,
-                preview: buildMessageNotificationPreview(msg),
-              })
-            );
-          }
-        }
-        let shouldReloadList = false;
-        setConversations((prev) => {
-          const res = applyMessageUpsertToConversations(
-            prev,
-            msg,
-            user.id,
-            selectedConversationId
-          );
-          shouldReloadList = !res.found;
-          return res.next;
-        });
-        if (shouldReloadList) {
-          refreshContactsAndConversations();
-        }
-      }),
-      tauriClient.onMessageSeen(({ conversation_id, message_id, seen_by }) => {
-        if (conversation_id === selectedConversationId) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === message_id ? { ...m, seen_by } : m))
-          );
-        }
-      }),
-      tauriClient.onConversationUpdated((conv) => {
-        setConversations((prev) => {
-          const exists = prev.some((c) => c.id === conv.id);
-          const next = exists
-            ? prev.map((c) => (c.id === conv.id ? conv : c))
-            : [conv, ...prev];
-          return [...next].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-        });
-      }),
-      tauriClient.onContactAdded(() => {
-        refreshContactsAndConversations();
-      }),
-      tauriClient.onPinsChanged(({ conversation_id }) => {
-        if (conversation_id === selectedConversationId) {
-          tauriClient
-            .messageListPinned(conversation_id)
-            .then(setPinnedMessages)
-            .catch(() => {});
-        }
-      }),
-    ]);
+  const handleOpenCreateGroup = useCallback(() => setGroupDrawerMode("create"), []);
 
-    return () => {
-      unlisteners.then((fns) => fns.forEach((fn) => fn()));
-    };
-  }, [user, selectedConversationId, refreshContactsAndConversations]);
+  const handleDraftChangeForActive = useCallback(
+    (text: string) => {
+      if (selectedConversationId) {
+        flushDraft(selectedConversationId, text);
+      }
+    },
+    [selectedConversationId, flushDraft]
+  );
+
+  const handleTypingChangeForActive = useCallback(
+    (isTyping: boolean) => {
+      if (selectedConversationId) {
+        tauriClient.typingSetStatus(selectedConversationId, isTyping).catch(() => {});
+      }
+    },
+    [selectedConversationId]
+  );
+
+  useRealtimeEvents({
+    userId: user?.id ?? null,
+    userRef,
+    selectedConversationIdRef,
+    conversationsRef,
+    mutedConversationIdsRef,
+    setOnlineUserIds,
+    setTypingByConv,
+    setMessages,
+    setPinnedMessages,
+    setMessageToasts,
+    setConversations,
+    onRefreshContactsAndConversations: refreshContactsAndConversations,
+  });
 
   if (booting) {
     return (
@@ -770,7 +651,7 @@ export function App() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed inset-0 z-50 backdrop-blur-2xl bg-[var(--bg-canvas)]/80 flex flex-col items-center justify-center gap-3 select-none"
+      className="fixed inset-0 z-50 backdrop-blur-2xl bg-[var(--bg-canvas)]/85 flex flex-col items-center justify-center gap-3 select-none"
     >
       <img
         src={appIcon}
@@ -789,7 +670,7 @@ export function App() {
         <div
           className={
             !isWindowFocused
-              ? "h-full w-full blur-xl select-none pointer-events-none"
+              ? "h-full w-full select-none pointer-events-none"
               : "h-full w-full"
           }
           aria-hidden={!isWindowFocused}
@@ -860,7 +741,7 @@ export function App() {
       <div
         className={
           !isWindowFocused
-            ? "h-full w-full blur-xl select-none pointer-events-none"
+            ? "h-full w-full select-none pointer-events-none"
             : "h-full w-full"
         }
         aria-hidden={!isWindowFocused}
@@ -884,24 +765,17 @@ export function App() {
               setSelectedConversationId(null);
               setContacts([]);
               setConversations([]);
-              setMessages([]);
-              setPinnedMessages([]);
-              setDrafts({});
+              clearDrafts();
               setMessageToasts([]);
               setOnlineUserIds(new Set());
               setTypingByConv({});
-              setReplyingTo(null);
               setSearchOpen(false);
               setSearchQuery("");
               setProfileOpen(false);
               setGroupDrawerMode(null);
               setQuickSwitcherOpen(false);
               setShortcutsHelpOpen(false);
-              setHasMoreHistory(false);
-              setLoadingEarlierMessages(false);
-              setUnreadDividerMessageId(null);
-              setHighlightedMessageId(null);
-              setAutoEditMessageId(null);
+              resetOnLogout();
             }}
           />
         }
@@ -921,18 +795,10 @@ export function App() {
             onToggleMuted={handleToggleMutedConversation}
             onToggleManuallyUnread={handleToggleManuallyUnreadConversation}
             onMarkAllRead={handleMarkAllConversationsRead}
-            onAddContactByUsername={async (uname) => {
-              await tauriClient.contactAddByUsername(uname);
-              await refreshContactsAndConversations();
-            }}
-            onStartDirectChat={async (contactId) => {
-              const conv = await tauriClient.conversationStartDirect(contactId);
-              await refreshContactsAndConversations();
-              setSelectedConversationId(conv.id);
-              setSidebarTab("conversations");
-            }}
+            onAddContactByUsername={handleAddContactByUsername}
+            onStartDirectChat={handleStartDirectChat}
             onSelectConversation={handleSelectConversation}
-            onOpenCreateGroup={() => setGroupDrawerMode("create")}
+            onOpenCreateGroup={handleOpenCreateGroup}
           />
         }
         stage={
@@ -1022,25 +888,7 @@ export function App() {
                     pinnedMessages={pinnedMessages}
                     currentUserId={user.id}
                     onJumpToMessage={scrollToMessage}
-                    onUnpinMessage={async (mid) => {
-                      await tauriClient.messageUnpin(activeConversation.id, mid);
-                      const updatedPins = await tauriClient.messageListPinned(
-                        activeConversation.id
-                      );
-                      setPinnedMessages(updatedPins);
-                      setMessages((prev) =>
-                        prev.map((m) =>
-                          m.id === mid
-                            ? {
-                                ...m,
-                                is_pinned: false,
-                                pinned_at: null,
-                                pinned_by_display_name: null,
-                              }
-                            : m
-                        )
-                      );
-                    }}
+                    onUnpinMessage={handleUnpinMessage}
                   />
                 ) : (
                   <>
@@ -1056,102 +904,26 @@ export function App() {
                       hasMoreHistory={hasMoreHistory}
                       loadingEarlier={loadingEarlierMessages}
                       onLoadEarlier={handleLoadEarlierMessages}
-                      onEditMessage={async (mid, text) => {
-                        const updated = await tauriClient.messageEdit(mid, text);
-                        setMessages((prev) =>
-                          upsertMessageWithReplySync(prev, updated)
-                        );
-                        setPinnedMessages((prev) =>
-                          syncPinnedMessage(prev, updated)
-                        );
-                      }}
-                      onRemoveMessage={async (mid) => {
-                        const wiped = await tauriClient.messageRemove(mid);
-                        setMessages((prev) =>
-                          upsertMessageWithReplySync(prev, wiped)
-                        );
-                        setPinnedMessages((prev) =>
-                          syncPinnedMessage(prev, wiped)
-                        );
-                      }}
-                      onReplyMessage={(msg) => setReplyingTo(msg)}
-                      onTogglePinMessage={async (msg) => {
-                        if (msg.is_pinned) {
-                          await tauriClient.messageUnpin(
-                            activeConversation.id,
-                            msg.id
-                          );
-                          setMessages((prev) =>
-                            prev.map((m) =>
-                              m.id === msg.id
-                                ? {
-                                    ...m,
-                                    is_pinned: false,
-                                    pinned_at: null,
-                                    pinned_by_display_name: null,
-                                  }
-                                : m
-                            )
-                          );
-                        } else {
-                          const pinned = await tauriClient.messagePin(
-                            activeConversation.id,
-                            msg.id
-                          );
-                          setMessages((prev) =>
-                            prev.map((m) =>
-                              m.id === msg.id ? pinned.message : m
-                            )
-                          );
-                        }
-                        const updatedPins = await tauriClient.messageListPinned(
-                          activeConversation.id
-                        );
-                        setPinnedMessages(updatedPins);
-                      }}
+                      onEditMessage={handleEditMessage}
+                      onRemoveMessage={handleRemoveMessage}
+                      onReplyMessage={setReplyingTo}
+                      onTogglePinMessage={handleTogglePinMessage}
                       onJumpToMessage={scrollToMessage}
                       autoEditMessageId={autoEditMessageId}
-                      onAutoEditConsumed={() => setAutoEditMessageId(null)}
+                      onAutoEditConsumed={handleAutoEditConsumed}
                     />
                     <TypingIndicator typingUsers={activeTypingUsers} />
                     <MessageComposer
                       key={activeConversation.id}
-                      initialText={getDraft(drafts, activeConversation.id)}
+                      initialText={getDraft(activeConversation.id)}
                       members={activeConversation.members}
                       isGroup={activeConversation.is_group}
                       onEditLastMessage={handleEditLastMessage}
-                      onDraftChange={(text) =>
-                        setDrafts((prev) =>
-                          updateDraft(prev, activeConversation.id, text)
-                        )
-                      }
+                      onDraftChange={handleDraftChangeForActive}
                       replyingTo={replyingTo}
-                      onCancelReply={() => setReplyingTo(null)}
-                      onSend={async (text, attachmentPath) => {
-                        const sent = await tauriClient.messageSend(
-                          activeConversation.id,
-                          text,
-                          attachmentPath,
-                          replyingTo?.id
-                        );
-                        setReplyingTo(null);
-                        setMessages((prev) =>
-                          upsertMessageWithReplySync(prev, sent)
-                        );
-                        setConversations((prev) =>
-                          applyMessageUpsertToConversations(
-                            prev,
-                            sent,
-                            user.id,
-                            activeConversation.id
-                          ).next
-                        );
-                      }}
-                      onTypingChange={(isTyping) => {
-                        tauriClient
-                          .typingSetStatus(activeConversation.id, isTyping)
-                          .catch(() => {});
-                      }}
+                      onCancelReply={handleCancelReply}
+                      onSend={handleSendMessage}
+                      onTypingChange={handleTypingChangeForActive}
                     />
                   </>
                 )}
@@ -1226,7 +998,7 @@ export function App() {
           onLeaveGroup={async (cid) => {
             await tauriClient.conversationLeaveGroup(cid);
             setSelectedConversationId(null);
-            setDrafts((prev) => updateDraft(prev, cid, ""));
+            flushDraft(cid, "");
             await refreshContactsAndConversations();
           }}
         />

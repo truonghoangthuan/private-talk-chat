@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Download,
   Keyboard,
@@ -36,6 +37,11 @@ export function NavRail({
   onLogout,
 }: NavRailProps) {
   const initials = user.display_name.slice(0, 2).toUpperCase();
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user.avatar_url]);
 
   return (
     <div className="flex flex-col items-center justify-between h-full w-full">
@@ -52,10 +58,11 @@ export function NavRail({
           className="relative group focus:outline-none"
           title={`${user.display_name} (@${user.username})`}
         >
-          {user.avatar_url ? (
+          {user.avatar_url && !avatarFailed ? (
             <img
               src={user.avatar_url}
               alt={user.display_name}
+              onError={() => setAvatarFailed(true)}
               className="w-10 h-10 rounded-full object-cover ring-2 ring-[#10B981]/60 transition-transform group-hover:scale-105"
             />
           ) : (

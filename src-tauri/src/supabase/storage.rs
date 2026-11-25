@@ -1,4 +1,7 @@
+use futures_util::stream;
 use super::{SupabaseClient, SupabaseError};
+
+const UPLOAD_CHUNK_SIZE: usize = 64 * 1024;
 
 impl SupabaseClient {
     pub async fn upload_storage_object(
@@ -11,6 +14,65 @@ impl SupabaseClient {
     ) -> Result<(), SupabaseError> {
         if let Some(cfg) = &self.config {
             let url = format!("{}/storage/v1/object/{}/{}", cfg.url, bucket, object_path);
+            if bucket == "chat-media" {
+                let inactivity = self.timeouts.media_inactivity_timeout;
+                let total_cap = self.timeouts.media_total_timeout;
+                let content_len = bytes.len() as u64;
+                let (tx, mut rx) =
+                    tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(2);
+
+                let producer = tokio::spawn(async move {
+                    for chunk in bytes.chunks(UPLOAD_CHUNK_SIZE) {
+                        match tokio::time::timeout(inactivity, tx.send(Ok(chunk.to_vec()))).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(_)) => return Ok::<_, SupabaseError>(()),
+                            Err(_) => return Err(SupabaseError::NetworkError),
+                        }
+                    }
+                    Ok(())
+                });
+
+                let body_stream = stream::poll_fn(move |cx| rx.poll_recv(cx));
+                let req_fut = self
+                    .media_http
+                    .post(&url)
+                    .header("apikey", &cfg.anon_key)
+                    .header("x-upsert", "true")
+                    .header("Content-Type", content_type)
+                    .header("Content-Length", content_len)
+                    .bearer_auth(access_token)
+                    .body(reqwest::Body::wrap_stream(body_stream))
+                    .send();
+
+                let resp = tokio::time::timeout(total_cap, async move {
+                    tokio::pin!(producer);
+                    tokio::pin!(req_fut);
+                    let mut producer_done = false;
+                    loop {
+                        tokio::select! {
+                            res = &mut producer, if !producer_done => {
+                                producer_done = true;
+                                match res {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(e)) => return Err(e),
+                                    Err(_) => return Err(SupabaseError::NetworkError),
+                                }
+                            }
+                            resp_res = &mut req_fut => {
+                                return resp_res.map_err(|_| SupabaseError::NetworkError);
+                            }
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| SupabaseError::NetworkError)??;
+
+                if !resp.status().is_success() {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                return Ok(());
+            }
+
             let resp = self
                 .http
                 .post(&url)
@@ -49,6 +111,38 @@ impl SupabaseClient {
     ) -> Result<Vec<u8>, SupabaseError> {
         if let Some(cfg) = &self.config {
             let url = format!("{}/storage/v1/object/{}/{}", cfg.url, bucket, object_path);
+            if bucket == "chat-media" {
+                let inactivity = self.timeouts.media_inactivity_timeout;
+                let total_cap = self.timeouts.media_total_timeout;
+                return tokio::time::timeout(total_cap, async {
+                    let mut resp = tokio::time::timeout(
+                        inactivity,
+                        self.media_http
+                            .get(&url)
+                            .header("apikey", &cfg.anon_key)
+                            .bearer_auth(access_token)
+                            .send(),
+                    )
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                    if !resp.status().is_success() {
+                        return Err(SupabaseError::NotFound("storage object"));
+                    }
+                    let mut out = Vec::new();
+                    loop {
+                        match tokio::time::timeout(inactivity, resp.chunk()).await {
+                            Ok(Ok(Some(chunk))) => out.extend_from_slice(&chunk),
+                            Ok(Ok(None)) => break,
+                            Ok(Err(_)) | Err(_) => return Err(SupabaseError::NetworkError),
+                        }
+                    }
+                    Ok(out)
+                })
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            }
+
             let resp = self
                 .http
                 .get(&url)

@@ -24,18 +24,41 @@ export function MessageSearchBar({
   onQueryChange,
 }: MessageSearchBarProps) {
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
 
   const updateQuery = (value: string) => {
     setQuery(value);
     setActiveIndex(0);
-    onQueryChange?.(value);
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (value === "") {
+      setDebouncedQuery("");
+      onQueryChange?.("");
+      return;
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      setDebouncedQuery(value);
+      onQueryChange?.(value);
+    }, 150);
   };
 
   const matches = useMemo(
-    () => findMessageSearchMatches(messages, query),
-    [messages, query]
+    () => findMessageSearchMatches(messages, debouncedQuery),
+    [messages, debouncedQuery]
   );
 
   // Clamp the active index whenever the match set shrinks/changes, and jump
@@ -112,7 +135,7 @@ export function MessageSearchBar({
         </button>
       )}
       <span className="text-xs text-[var(--text-muted)] shrink-0 tabular-nums" role="status">
-        {query.trim()
+        {debouncedQuery.trim()
           ? matches.length > 0
             ? `${activeIndex + 1} of ${matches.length}`
             : "No matches"

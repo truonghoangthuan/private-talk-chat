@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   ContactDto,
   ConversationDto,
+  InitialConversationLoadDto,
   MessageDto,
   PinnedMessageDto,
   SeenReceiptDto,
@@ -79,6 +80,12 @@ export const tauriClient = {
     invoke<void>("conversation_leave_group", { conversationId }),
 
   // Messaging, Typing, Seen Receipts
+  messageLoadInitial: (conversationId: string, limit = 50) =>
+    invoke<InitialConversationLoadDto>("message_load_initial", {
+      conversationId,
+      limit,
+    }),
+
   messageList: (conversationId: string, limit = 50, before?: string) =>
     invoke<MessageDto[]>("message_list", {
       conversationId,
