@@ -50,10 +50,13 @@ export function PinnedMessagesView({
             aria-label="Filter pinned messages"
             className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
           />
+          <span role="status" className="sr-only">
+            {`${filteredMessages.length} pinned ${filteredMessages.length === 1 ? "message" : "messages"}`}
+          </span>
         </div>
       )}
       {filteredMessages.length === 0 && (
-        <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
+        <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
           No pinned messages match "{query.trim()}".
         </div>
       )}
@@ -71,9 +74,9 @@ export function PinnedMessagesView({
             key={entry.message_id}
             className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 p-3.5 space-y-2"
           >
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-semibold text-[var(--text-primary)] truncate">
+            <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">
                   {message.sender_display_name}
                 </span>
                 <span className="text-[var(--text-muted)]">{sentAt}</span>
@@ -81,12 +84,12 @@ export function PinnedMessagesView({
                   <span className="italic text-[var(--text-muted)]">Edited</span>
                 )}
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#6366F1]/10 text-[#6366F1] font-medium">
-                  <Pin className="w-3 h-3" />
-                  Pinned by {entry.pinned_by_display_name}
+                  <Pin className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="[overflow-wrap:anywhere]">Pinned by {entry.pinned_by_display_name}</span>
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => onJumpToMessage(entry.message_id)}

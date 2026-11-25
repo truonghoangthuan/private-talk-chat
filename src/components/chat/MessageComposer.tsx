@@ -452,6 +452,7 @@ export function MessageComposer({
             type="button"
             onClick={onCancelReply}
             className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            aria-label="Cancel reply"
             title="Cancel reply"
           >
             <X className="w-3.5 h-3.5" />
@@ -530,6 +531,8 @@ export function MessageComposer({
                 ? "text-[#6366F1] bg-[#6366F1]/10"
                 : "text-[var(--text-muted)] hover:text-[#6366F1]"
             }`}
+            aria-label="Insert emoji"
+            aria-expanded={showEmojiPicker}
             title="Insert emoji"
           >
             <Smile className="w-4 h-4" />
@@ -558,6 +561,7 @@ export function MessageComposer({
           type="button"
           onClick={() => void handlePickAttachment()}
           className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[#6366F1] active:scale-95 transition-all duration-150"
+          aria-label="Attach image, GIF, or video (up to 50 MB)"
           title="Attach image, GIF, or video (up to 50 MB)"
         >
           <Paperclip className="w-4 h-4" />
@@ -571,6 +575,8 @@ export function MessageComposer({
               ? "text-[#6366F1] bg-[#6366F1]/10"
               : "text-[var(--text-muted)] hover:text-[#6366F1]"
           }`}
+          aria-label="Require Ctrl or Command plus Enter to send"
+          aria-pressed={sendShortcut === "ctrl_enter"}
           title={
             sendShortcut === "ctrl_enter"
               ? "Send with: Ctrl+Enter (Enter inserts a newline). Click to switch to Enter-to-send."
@@ -589,6 +595,7 @@ export function MessageComposer({
           }
           onBlur={() => flushDraftNow(latestTextRef.current)}
           onKeyDown={handleKeyDown}
+          aria-label="Write an encrypted message"
           placeholder="Write an encrypted message..."
           className="flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-auto rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
         />
@@ -597,6 +604,7 @@ export function MessageComposer({
           type="submit"
           disabled={sending || (!text.trim() && !attachmentPath)}
           className="p-2.5 rounded-xl bg-[#6366F1] text-white hover:bg-[#6366F1]/90 active:scale-95 disabled:opacity-40 transition-all duration-150"
+          aria-label="Send encrypted message"
           title="Send encrypted message"
         >
           <Send className="w-4 h-4" />

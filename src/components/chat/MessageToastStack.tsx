@@ -27,7 +27,7 @@ export function MessageToastStack({
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed top-4 right-4 z-40 flex flex-col gap-2 w-80 pointer-events-none">
+    <div className="fixed top-4 right-4 z-40 flex flex-col gap-2 w-80 max-w-[calc(100%-2rem)] pointer-events-none">
       {toasts.map((toast) => (
         <MessageToastCard
           key={toast.id}
@@ -56,46 +56,37 @@ function MessageToastCard({
   }, [toast.id]);
 
   return (
-    <button
-      type="button"
-      onClick={() => {
-        onOpenConversation(toast.conversationId);
-        onDismiss(toast.id);
-      }}
-      className="animate-slide-up-fade pointer-events-auto flex items-start gap-2.5 text-left p-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-xl hover:border-[#6366F1]/50 transition-colors"
-    >
-      <span className="w-8 h-8 shrink-0 rounded-lg bg-[#6366F1]/15 text-[#6366F1] flex items-center justify-center">
-        <MessageSquare className="w-4 h-4" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+    <div className="animate-slide-up-fade pointer-events-auto flex items-start gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-xl hover:border-[#6366F1]/50 transition-colors">
+      <button
+        type="button"
+        onClick={() => {
+          onOpenConversation(toast.conversationId);
+          onDismiss(toast.id);
+        }}
+        className="flex min-w-0 flex-1 items-start gap-2.5 rounded-l-xl p-3 pr-0 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-500"
+      >
+        <span className="w-8 h-8 shrink-0 rounded-lg bg-[#6366F1]/15 text-[#6366F1] flex items-center justify-center">
+          <MessageSquare className="w-4 h-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-semibold text-[var(--text-primary)]">
             {toast.senderDisplayName}
             <span className="font-normal text-[var(--text-muted)]"> in {toast.conversationTitle}</span>
           </span>
+          <span className="block text-xs text-[var(--text-muted)] truncate mt-0.5">
+            {toast.preview}
+          </span>
         </span>
-        <span className="block text-xs text-[var(--text-muted)] truncate mt-0.5">
-          {toast.preview}
-        </span>
-      </span>
-      <span
-        role="button"
-        tabIndex={0}
-        onClick={(e) => {
-          e.stopPropagation();
-          onDismiss(toast.id);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.stopPropagation();
-            onDismiss(toast.id);
-          }
-        }}
+      </button>
+      <button
+        type="button"
+        onClick={() => onDismiss(toast.id)}
+        aria-label="Dismiss notification"
         title="Dismiss"
-        className="shrink-0 p-0.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        className="m-2 shrink-0 rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-indigo-500"
       >
         <X className="w-3.5 h-3.5" />
-      </span>
-    </button>
+      </button>
+    </div>
   );
 }

@@ -319,6 +319,10 @@ export function isScrolledNearBottom(
   return distanceFromBottom <= thresholdPx;
 }
 
+export function respectReducedMotion(behavior: ScrollBehavior): ScrollBehavior {
+  return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : behavior;
+}
+
 export function getTimelineScrollBehavior(
   prevMessageCount: number,
   nextMessageCount: number

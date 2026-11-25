@@ -6,6 +6,7 @@ import {
   computeScrollFollowState,
   getTimelineScrollBehavior,
   isScrolledNearBottom,
+  respectReducedMotion,
   type MessageDensityPreference,
   shouldShowScrollToBottomButton,
 } from "../../lib/ui-polish";
@@ -38,6 +39,21 @@ interface MessageTimelineProps {
   /** Forwarded to bubbles (issue #98) so the composer's "ArrowUp to edit last message" shortcut can open the right one in edit mode. */
   autoEditMessageId?: string | null;
   onAutoEditConsumed?: () => void;
+}
+
+export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
+  const label = count === 1 ? "1 new message" : `${count} new messages`;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${label}, jump to latest`}
+      className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#6366F1] text-white text-xs font-medium shadow-lg hover:bg-[#6366F1]/90 active:scale-95 transition-all duration-150"
+    >
+      <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+      {label}
+    </button>
+  );
 }
 
 export const MessageTimeline = memo(function MessageTimeline({
@@ -103,7 +119,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     setUnseenCount(nextUnseenCount);
     if (shouldAutoScroll) {
       bottomRef.current?.scrollIntoView({
-        behavior: getTimelineScrollBehavior(prevCount, messages.length),
+        behavior: respectReducedMotion(getTimelineScrollBehavior(prevCount, messages.length)),
       });
     }
     // Only re-run when the message list itself changes; unseenCount is read, not a trigger.
@@ -148,7 +164,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   };
 
   const jumpToLatest = () => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    bottomRef.current?.scrollIntoView({ behavior: respectReducedMotion("smooth") });
     wasNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnseenCount(0);
@@ -158,10 +174,16 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   return (
     <div className="relative flex-1 min-h-0">
+      <div className="sr-only" role="status">
+        {loadingEarlier ? "Loading earlier messages…" : ""}
+      </div>
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto px-5 py-4"
+        role="region"
+        aria-label="Message history"
+        tabIndex={0}
+        className="h-full overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
       >
         {timelineItems.length === 0 ? (
           <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
@@ -175,7 +197,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   type="button"
                   onClick={handleLoadEarlierClick}
                   disabled={loadingEarlier}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[#6366F1]/40 disabled:opacity-60 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[#6366F1]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)] disabled:opacity-60 transition-colors"
                 >
                   {loadingEarlier ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -236,14 +258,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       </div>
 
       {unseenCount > 0 && (
-        <button
-          type="button"
-          onClick={jumpToLatest}
-          className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#6366F1] text-white text-xs font-medium shadow-lg hover:bg-[#6366F1]/90 active:scale-95 transition-all duration-150"
-        >
-          <ArrowDown className="w-3.5 h-3.5" />
-          {unseenCount === 1 ? "1 new message" : `${unseenCount} new messages`}
-        </button>
+        <NewMessageJumpButton count={unseenCount} onClick={jumpToLatest} />
       )}
 
       {showScrollToBottomButton && (

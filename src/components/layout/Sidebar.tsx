@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -80,6 +80,7 @@ export const Sidebar = memo(function Sidebar({
   const [failedAvatars, setFailedAvatars] = useState<Set<string>>(new Set());
   const [conversationQuery, setConversationQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const unreadCountId = useId();
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [pinnedIds, setPinnedIds] = useState<string[]>(() =>
     loadPinnedConversationIds(currentUserId)
@@ -399,6 +400,8 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={() => setUnreadOnly((v) => !v)}
+            aria-label="Unread conversations only"
+            aria-describedby={unreadCountId}
             aria-pressed={unreadOnly}
             title={unreadOnly ? "Show all conversations" : "Show unread conversations only"}
             className={`shrink-0 inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
@@ -418,6 +421,9 @@ export const Sidebar = memo(function Sidebar({
               </span>
             )}
           </button>
+          <span id={unreadCountId} hidden>
+            {unreadConversationCount} unread {unreadConversationCount === 1 ? "conversation" : "conversations"}
+          </span>
           <button
             type="button"
             onClick={() => void handleMarkAllRead()}
@@ -476,6 +482,7 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   type="button"
                   onClick={() => onSelectConversation(conv.id)}
+                  aria-current={active || undefined}
                   className="flex-1 flex items-center gap-3 min-w-0 px-1.5 py-1.5 text-left"
                 >
                 <div className="relative shrink-0">

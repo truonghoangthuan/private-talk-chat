@@ -71,12 +71,12 @@ export function ChatHeader({
           {!conversation.is_group && peer?.avatar_url && !avatarFailed ? (
             <img
               src={peer.avatar_url}
-              alt={title}
+              alt=""
               onError={() => setAvatarFailed(true)}
               className="w-9 h-9 rounded-full object-cover"
             />
           ) : (
-            <div className="w-9 h-9 rounded-full bg-[#6366F1]/15 text-[#6366F1] text-xs font-semibold flex items-center justify-center">
+            <div aria-hidden="true" className="w-9 h-9 rounded-full bg-[#6366F1]/15 text-[#6366F1] text-xs font-semibold flex items-center justify-center">
               {conversation.is_group ? (
                 <Users className="w-4 h-4" />
               ) : (
@@ -85,6 +85,7 @@ export function ChatHeader({
             </div>
           )}
           <span
+            aria-hidden="true"
             className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
               isOnline ? "bg-[#10B981]" : "bg-slate-500"
             }`}
@@ -119,6 +120,7 @@ export function ChatHeader({
           <button
             type="button"
             onClick={onToggleDensity}
+            aria-label="Compact message spacing"
             aria-pressed={density === "compact"}
             title={
               density === "compact"
@@ -139,6 +141,7 @@ export function ChatHeader({
           <button
             type="button"
             onClick={onExportConversation}
+            aria-label="Export conversation"
             title="Export conversation to a .txt file"
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
@@ -149,6 +152,7 @@ export function ChatHeader({
         <button
           type="button"
           onClick={onToggleSearch}
+          aria-label="Search in conversation"
           aria-pressed={searchOpen}
           title="Search in conversation"
           className={`p-1.5 rounded-lg transition-colors ${
@@ -205,11 +209,12 @@ export function ChatHeader({
 
         {conversation.is_group && (
           <button
+            type="button"
             onClick={onOpenGroupDrawer}
             className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[#6366F1]/50 hover:bg-[var(--bg-hover)] text-xs font-medium flex items-center gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
           >
-            <Settings2 className="w-3.5 h-3.5" />
-            Group
+            <Settings2 aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+            Group Settings
           </button>
         )}
       </div>

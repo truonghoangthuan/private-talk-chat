@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, Users } from "lucide-react";
+import { Search, Users, X } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
 
@@ -59,6 +59,7 @@ export function QuickSwitcherModal({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (results.length > 0) setActiveIndex((i) => (i + 1) % results.length);
@@ -82,10 +83,10 @@ export function QuickSwitcherModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
+        className="flex max-h-full w-full max-w-md flex-col rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key === "Escape") {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
             onClose();
@@ -94,7 +95,7 @@ export function QuickSwitcherModal({
         role="dialog"
         aria-label="Jump to conversation"
       >
-        <div className="relative border-b border-[var(--border-hairline)]">
+        <div className="relative shrink-0 border-b border-[var(--border-hairline)]">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             ref={inputRef}
@@ -107,14 +108,29 @@ export function QuickSwitcherModal({
             onKeyDown={handleKeyDown}
             placeholder="Jump to a conversation..."
             aria-label="Jump to a conversation"
-            className="w-full pl-10 pr-4 py-3 text-sm bg-transparent focus:outline-none"
+            className="w-full pl-10 pr-14 py-3 text-sm bg-transparent focus:outline-none"
           />
+          <button
+            type="button"
+            aria-label="Close Quick Switcher"
+            onClick={onClose}
+            className="absolute right-2 top-1/2 -translate-y-1/2 grid size-8 place-items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
         </div>
 
-        <div ref={listRef} className="max-h-72 overflow-y-auto py-1.5">
+        <span role="status" className="sr-only">
+          {!query.trim()
+            ? ""
+            : results.length === 0
+              ? "No conversations found."
+              : `${results.length} conversation${results.length === 1 ? "" : "s"} found.`}
+        </span>
+        <div ref={listRef} className="min-h-0 max-h-72 overflow-y-auto py-1.5">
           {results.length === 0 ? (
-            <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)]">
-              No conversations match "{query.trim()}".
+            <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
+              {query.trim() ? `No conversations match "${query.trim()}".` : "No conversations yet."}
             </div>
           ) : (
             results.map((conv, index) => {

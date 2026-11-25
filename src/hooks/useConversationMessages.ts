@@ -9,6 +9,7 @@ import {
   mergeOlderMessages,
   reconcileOptimisticMessage,
   removeOptimisticMessage,
+  respectReducedMotion,
   syncPinnedMessage,
   upsertMessageWithReplySync,
 } from "../lib/ui-polish";
@@ -136,7 +137,7 @@ export function useConversationMessages({
           scrollDelayTimerRef.current = null;
           const el = document.getElementById(`msg-${messageId}`);
           if (el) {
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            el.scrollIntoView({ behavior: respectReducedMotion("smooth"), block: "center" });
             setHighlightedMessageId(messageId);
             highlightClearTimerRef.current = window.setTimeout(() => {
               highlightClearTimerRef.current = null;

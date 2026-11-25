@@ -10,6 +10,95 @@ applicable.
 
 ## [Unreleased]
 
+- fix: show a clear keyboard focus ring on the Load earlier messages button (issue #232)
+
+- fix: announce when earlier chat messages are loading to screen readers (issue #230)
+
+- fix: give the composer attachment picker an explicit screen-reader label (issue #228)
+
+- fix: give the composer’s Send button an explicit screen-reader label (issue #226)
+
+- fix: give the composer’s Cancel reply button an explicit screen-reader label (issue #224)
+
+- fix: announce whether the composer requires Ctrl or Command plus Enter to send (issue #222)
+
+- fix: announce whether the composer emoji picker is open to screen readers (issue #220)
+
+- fix: give the message composer textbox an explicit screen-reader label (issue #218)
+
+- fix: make message history reachable for keyboard scrolling and screen-reader navigation (issue #216)
+
+- fix: describe the new-message jump action to screen readers (issue #214)
+
+- fix: name the full-screen image viewer's zoom and close controls for screen readers (issue #212)
+
+- fix: give attachment copy and download buttons stable accessible names (issue #210)
+
+- fix: describe the full-size image preview action to screen readers (issue #208)
+
+- fix: show keyboard focus on the profile avatar (issue #206)
+
+- fix: keep message notifications within narrow windows (issue #204)
+
+- fix: identify the open conversation in the sidebar for screen readers (issue #202)
+
+- fix: clarify that the group chat header button opens Group Settings (issue #200)
+
+- fix: explicitly name the conversation header search and export buttons for screen readers (issue #198)
+
+- fix: prevent redundant avatar announcements in the conversation header (issue #196)
+
+- fix: explicitly label conversation search navigation and close buttons for screen readers (issue #194)
+
+- fix: expose the dark theme toggle's on/off state to screen readers (issue #192)
+
+- fix: give the sidebar unread filter a stable accessible name and expose its exact count (issue #190)
+
+- fix: name the profile avatar action and describe its unread message count for screen readers (issue #188)
+
+- fix: give the compact message spacing toggle a stable accessible name (issue #186)
+
+- fix: keep Keyboard Shortcuts help readable in narrow windows (issue #184)
+
+- fix: expose conversation message search as a named screen-reader landmark (issue #182)
+
+- fix: announce Quick Switcher filter result counts to screen readers (issue #180)
+
+- fix: announce pinned-message filter result counts to screen readers (issue #178)
+
+- fix: show keyboard focus on conversation search buttons (issue #176)
+
+- fix: disable conversation search arrows when there is no other match (issue #174)
+
+- feat: add a keyboard-accessible close button to the Quick Switcher (issue #172)
+
+- fix: distinguish an empty Quick Switcher from no search matches (issue #170)
+
+- fix: show keyboard focus on the conversation search field (issue #168)
+
+- fix: wrap long no-match queries in the Quick Switcher (issue #166)
+
+- fix: wrap long no-match queries in the Pinned tab (issue #164)
+
+- fix: keep Quick Switcher results scrollable in short windows (issue #162)
+
+- fix: keep pinned-message actions readable alongside long display names (issue #160)
+
+- fix: wrap long display names in the chat typing indicator (issue #158)
+
+- fix: explain that conversation search only covers loaded messages (issue #156)
+
+- fix: let keyboard users resize the conversation sidebar from its divider (issue #154)
+
+- fix: keep Quick Switcher shortcuts from interrupting IME candidate selection (issue #152)
+
+- fix: keep conversation search shortcuts from interrupting IME candidate selection (issue #150)
+
+- fix: make Keyboard Shortcuts help scroll in short windows without hiding Close (issue #148)
+
+- fix: make message notification dismissal a separate keyboard-accessible button (issue #146)
+
+- fix: respect the system reduced-motion preference when scrolling the chat timeline (issue #144)
 - fix: let Escape close conversation search while a search button has keyboard focus (issue #142)
 
 - fix: reveal mute, mark unread, and pin actions when keyboard focus enters a sidebar conversation row (issue #140)

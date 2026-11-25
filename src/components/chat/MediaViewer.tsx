@@ -102,6 +102,7 @@ export function MediaViewer({
           onClick={() => isExpandable && setLightboxOpen(true)}
           className={`block w-full ${isExpandable ? "cursor-zoom-in" : ""}`}
           title={isExpandable ? "Click to view full size" : undefined}
+          aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
         >
           <img
             src={attachment.media_url}
@@ -126,6 +127,7 @@ export function MediaViewer({
               disabled={copyingImage}
               className="p-0.5 rounded hover:bg-white/15 disabled:opacity-60 transition-colors"
               title={imageCopied ? "Copied!" : "Copy image"}
+              aria-label="Copy image"
             >
               {copyingImage ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -142,6 +144,7 @@ export function MediaViewer({
             disabled={downloading}
             className="p-0.5 rounded hover:bg-white/15 disabled:opacity-60 transition-colors"
             title="Download attachment"
+            aria-label="Download attachment"
           >
             {downloading ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -167,6 +170,7 @@ export function MediaViewer({
             disabled={copyingImage}
             className="absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
             title={imageCopied ? "Copied!" : "Copy image"}
+            aria-label="Copy image"
           >
             {copyingImage ? (
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -182,6 +186,7 @@ export function MediaViewer({
             disabled={downloading}
             className="absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
             title="Download attachment"
+            aria-label="Download attachment"
           >
             {downloading ? (
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -194,6 +199,7 @@ export function MediaViewer({
             onClick={() => setLightboxOpen(false)}
             className="absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-colors"
             title="Close (Esc)"
+            aria-label="Close image viewer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -221,6 +227,7 @@ export function MediaViewer({
               disabled={zoom <= MIN_LIGHTBOX_ZOOM}
               className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
               title="Zoom out (-)"
+              aria-label="Zoom out"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -229,6 +236,7 @@ export function MediaViewer({
               onClick={() => setZoom(MIN_LIGHTBOX_ZOOM)}
               className="px-2 py-1 text-xs font-medium rounded-md hover:bg-white/15 transition-colors tabular-nums"
               title="Reset zoom (0)"
+              aria-label={`Reset zoom (${Math.round(zoom * 100)}%)`}
             >
               {Math.round(zoom * 100)}%
             </button>
@@ -238,6 +246,7 @@ export function MediaViewer({
               disabled={zoom >= MAX_LIGHTBOX_ZOOM}
               className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
               title="Zoom in (+)"
+              aria-label="Zoom in"
             >
               <Plus className="w-4 h-4" />
             </button>

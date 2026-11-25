@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, CircleX, Search, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import { findMessageSearchMatches } from "../../lib/ui-polish";
@@ -10,6 +10,9 @@ interface MessageSearchBarProps {
   /** Reports the live query text (issue #65) so the timeline can `<mark>`-highlight matches inline. */
   onQueryChange?: (query: string) => void;
 }
+
+const buttonClassName =
+  "p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current";
 
 /**
  * Inline search bar for the currently-open conversation's loaded message
@@ -28,6 +31,7 @@ export function MessageSearchBar({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<number | null>(null);
+  const scopeId = useId();
 
   useEffect(() => {
     return () => {
@@ -60,6 +64,7 @@ export function MessageSearchBar({
     () => findMessageSearchMatches(messages, debouncedQuery),
     [messages, debouncedQuery]
   );
+  const canStepMatches = matches.length > 1;
 
   // Clamp the active index whenever the match set shrinks/changes, and jump
   // to whichever match is now active so navigating is a single keystroke.
@@ -77,11 +82,12 @@ export function MessageSearchBar({
   }, [matches, activeIndex]);
 
   const stepMatch = (delta: 1 | -1) => {
-    if (matches.length === 0) return;
+    if (!canStepMatches) return;
     setActiveIndex((cur) => (cur + delta + matches.length) % matches.length);
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
       stepMatch(e.shiftKey ? -1 : 1);
@@ -100,9 +106,11 @@ export function MessageSearchBar({
 
   return (
     <div
-      className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center gap-2"
+      role="search"
+      aria-label="Conversation messages"
+      className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex flex-wrap items-center gap-x-2 gap-y-1"
       onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
+        if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -118,7 +126,8 @@ export function MessageSearchBar({
         onKeyDown={handleInputKeyDown}
         placeholder="Search in conversation..."
         aria-label="Search in conversation"
-        className="flex-1 min-w-0 bg-transparent text-sm focus:outline-none placeholder:text-[var(--text-muted)]"
+        aria-describedby={scopeId}
+        className="flex-1 min-w-0 rounded-sm bg-transparent px-1 text-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current placeholder:text-[var(--text-muted)]"
       />
       {query !== "" && (
         <button
@@ -129,7 +138,7 @@ export function MessageSearchBar({
           }}
           aria-label="Clear search query"
           title="Clear search query"
-          className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          className={buttonClassName}
         >
           <CircleX className="w-3.5 h-3.5" />
         </button>
@@ -144,29 +153,35 @@ export function MessageSearchBar({
       <button
         type="button"
         onClick={() => stepMatch(-1)}
-        disabled={matches.length === 0}
+        disabled={!canStepMatches}
+        aria-label="Previous match"
         title="Previous match"
-        className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent"
+        className={`${buttonClassName} disabled:opacity-30 disabled:hover:bg-transparent`}
       >
         <ChevronUp className="w-3.5 h-3.5" />
       </button>
       <button
         type="button"
         onClick={() => stepMatch(1)}
-        disabled={matches.length === 0}
+        disabled={!canStepMatches}
+        aria-label="Next match"
         title="Next match"
-        className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30 disabled:hover:bg-transparent"
+        className={`${buttonClassName} disabled:opacity-30 disabled:hover:bg-transparent`}
       >
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
       <button
         type="button"
         onClick={onClose}
+        aria-label="Close search"
         title="Close search"
-        className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        className={buttonClassName}
       >
         <X className="w-3.5 h-3.5" />
       </button>
+      <p id={scopeId} className="basis-full text-xs text-[var(--text-muted)]">
+        Search only covers loaded messages.
+      </p>
     </div>
   );
 }

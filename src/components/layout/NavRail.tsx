@@ -8,6 +8,7 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
+import { useId } from "react";
 import appIcon from "../../assets/app-icon.png";
 import type { UpdateStatusDto, UserProfileDto } from "../../lib/types";
 
@@ -38,6 +39,7 @@ export function NavRail({
 }: NavRailProps) {
   const initials = user.display_name.slice(0, 2).toUpperCase();
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const unreadDescriptionId = useId();
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -55,7 +57,9 @@ export function NavRail({
 
         <button
           onClick={onOpenProfile}
-          className="relative group focus:outline-none"
+          className="relative group rounded-full focus:not-focus-visible:outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--text-primary)]"
+          aria-label="Open profile settings"
+          aria-describedby={totalUnread > 0 ? unreadDescriptionId : undefined}
           title={`${user.display_name} (@${user.username})`}
         >
           {user.avatar_url && !avatarFailed ? (
@@ -80,11 +84,18 @@ export function NavRail({
             </span>
           )}
         </button>
+        {totalUnread > 0 && (
+          <span hidden id={unreadDescriptionId}>
+            {`${totalUnread} unread ${totalUnread === 1 ? "message" : "messages"}`}
+          </span>
+        )}
       </div>
 
       <div className="flex flex-col items-center gap-3">
         <button
           onClick={onToggleTheme}
+          aria-label="Dark theme"
+          aria-pressed={darkMode}
           className="w-10 h-10 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
           title={darkMode ? "Switch to light theme" : "Switch to dark theme"}
         >
