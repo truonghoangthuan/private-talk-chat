@@ -97,7 +97,9 @@ import {
   toggleDoubleClickZoom,
   MIN_LIGHTBOX_ZOOM,
   MAX_LIGHTBOX_ZOOM,
-  sanitizeAttachmentDownloadFilename,
+  getTimelineScrollBehavior,
+  validateAttachmentPath,
+  validateAvatarPath,
   clampAppZoomLevel,
   stepAppZoomLevel,
   loadAppZoomPreference,
@@ -112,6 +114,9 @@ import {
   sortContactsForSidebar,
   createUserIdListStorage,
   applyMessageUpsertToConversations,
+  createOptimisticMessage,
+  reconcileOptimisticMessage,
+  removeOptimisticMessage,
 } from "./ui-polish";
 import type { ContactDto, ConversationDto, MessageDto, PinnedMessageDto } from "./types";
 import type { MessageNotificationToast } from "./ui-polish";
@@ -354,38 +359,6 @@ describe("buildConversationExportFilename", () => {
     expect(buildConversationExportFilename("", exportedAt)).toBe(
       "bloop-export-conversation-2026-11-20.txt"
     );
-  });
-});
-
-describe("sanitizeAttachmentDownloadFilename", () => {
-  it("returns a well-formed file name unchanged", () => {
-    expect(sanitizeAttachmentDownloadFilename("vacation-photo.jpg")).toBe(
-      "vacation-photo.jpg"
-    );
-  });
-
-  it("strips a directory component so a path-like name can't escape the save location", () => {
-    expect(sanitizeAttachmentDownloadFilename("../../etc/passwd")).toBe("passwd");
-    expect(sanitizeAttachmentDownloadFilename("C:\\Windows\\System32\\evil.exe")).toBe(
-      "evil.exe"
-    );
-  });
-
-  it("replaces characters the filesystem rejects in a plain file name", () => {
-    expect(sanitizeAttachmentDownloadFilename('weird:name?"<>|.png')).toBe(
-      "weird_name_____.png"
-    );
-  });
-
-  it("trims leading dots so the saved file isn't hidden", () => {
-    expect(sanitizeAttachmentDownloadFilename("...hidden.png")).toBe("hidden.png");
-  });
-
-  it("falls back to a generic name for null, empty, or entirely-stripped input", () => {
-    expect(sanitizeAttachmentDownloadFilename(null)).toBe("attachment");
-    expect(sanitizeAttachmentDownloadFilename(undefined)).toBe("attachment");
-    expect(sanitizeAttachmentDownloadFilename("")).toBe("attachment");
-    expect(sanitizeAttachmentDownloadFilename("...")).toBe("attachment");
   });
 });
 
@@ -3165,5 +3138,250 @@ describe("applyMessageUpsertToConversations", () => {
       null
     );
     expect(unknown.found).toBe(false);
+  });
+});
+
+describe("optimistic text send helpers & cached formatters", () => {
+  it("appends, reconciles, dedupes on realtime race, and rolls back optimistic messages", () => {
+    const alice = {
+      id: "u1",
+      username: "alice",
+      display_name: "Alice",
+      avatar_url: null,
+      identity_fingerprint: "fp",
+    };
+    const parent = makeMsg({ id: "m-parent", text: "Original" });
+    const optimistic = createOptimisticMessage({
+      conversationId: "c1",
+      user: alice,
+      text: "Hello optimistic",
+      epoch: 2,
+      replyingTo: parent,
+      clientId: "optimistic-1",
+    });
+
+    expect(optimistic.id).toBe("optimistic-1");
+    expect(optimistic.pending).toBe(true);
+    expect(optimistic.status).toBe("verified");
+    expect(optimistic.reply_to?.message_id).toBe("m-parent");
+    expect(optimistic.reply_to?.text).toBe("Original");
+
+    const listWithPending = [parent, optimistic];
+    const confirmed = makeMsg({
+      id: "m-real",
+      text: "Hello optimistic",
+      epoch: 2,
+      reply_to: optimistic.reply_to,
+    });
+
+    // Normal reconcile swaps optimistic ID for confirmed message
+    const reconciled = reconcileOptimisticMessage(listWithPending, "optimistic-1", confirmed);
+    expect(reconciled.map((m) => m.id)).toEqual(["m-parent", "m-real"]);
+    expect(reconciled[1].pending).toBeUndefined();
+
+    // Realtime arrival before IPC resolve: both m-real and optimistic-1 present -> dedupes cleanly
+    const raced = reconcileOptimisticMessage(
+      [parent, optimistic, confirmed],
+      "optimistic-1",
+      confirmed
+    );
+    expect(raced.map((m) => m.id)).toEqual(["m-parent", "m-real"]);
+
+    // Failure rollback removes only optimistic bubble
+    const rolledBack = removeOptimisticMessage(listWithPending, "optimistic-1");
+    expect(rolledBack.map((m) => m.id)).toEqual(["m-parent"]);
+  });
+
+  it("formats timestamps and mentions accurately across repeated calls", () => {
+    const now = new Date("2026-11-20T15:00:00Z");
+    const sameDay = formatMessageTimestamp("2026-11-20T09:05:00Z", now, true);
+    expect(sameDay.dateLabel).toBeNull();
+    expect(sameDay.timeLabel).toMatch(/\d{2}:\d{2}/);
+
+    const sameYear = formatMessageTimestamp("2026-10-05T09:05:00Z", now, false);
+    expect(sameYear.dateLabel).toBeTruthy();
+
+    const priorYear = formatMessageTimestamp("2025-10-05T09:05:00Z", now, false);
+    expect(priorYear.dateLabel).toContain("2025");
+
+    expect(formatFullMessageTimestamp("2026-11-20T09:05:00Z", true)).toContain("at");
+    expect(messageMentionsUser("hey @Alice check this", "alice")).toBe(true);
+    expect(messageMentionsUser("hey @alice_2 check this", "alice")).toBe(false);
+  });
+});
+
+describe("applyMessageUpsertToConversations unread accuracy", () => {
+  it("does not increment unread on edits, pin updates, or duplicate IDs, and updates latest_preview on latest edit", () => {
+    const conv = makeConv({
+      id: "c1",
+      latest_preview: "Initial text",
+      latest_timestamp: "2026-11-20T10:00:00Z",
+      updated_at: "2026-11-20T10:00:00Z",
+      unread_count: 1,
+    });
+    const counted = new Set<string>(["m1"]);
+
+    // Edit of latest message: preview updates, unread stays 1
+    const edited = makeMsg({
+      id: "m1",
+      conversation_id: "c1",
+      sender_id: "u2",
+      text: "Edited latest",
+      is_edited: true,
+      created_at: "2026-11-20T10:00:00Z",
+    });
+    const afterEdit = applyMessageUpsertToConversations([conv], edited, "u1", "c2", counted);
+    expect(afterEdit.found).toBe(true);
+    expect(afterEdit.incrementedUnread).toBe(false);
+    expect(afterEdit.next[0].unread_count).toBe(1);
+    expect(afterEdit.next[0].latest_preview).toBe("Edited latest");
+
+    // Pin update on existing message (same timestamp): unread stays 1
+    const pinned = makeMsg({
+      id: "m1",
+      conversation_id: "c1",
+      sender_id: "u2",
+      text: "Edited latest",
+      is_pinned: true,
+      created_at: "2026-11-20T10:00:00Z",
+    });
+    const afterPin = applyMessageUpsertToConversations(afterEdit.next, pinned, "u1", "c2", counted);
+    expect(afterPin.incrementedUnread).toBe(false);
+    expect(afterPin.next[0].unread_count).toBe(1);
+
+    // Strictly newer message increments once, and repeat with counted Set stays at 2
+    const newer = makeMsg({
+      id: "m2",
+      conversation_id: "c1",
+      sender_id: "u2",
+      text: "Brand new",
+      created_at: "2026-11-20T10:05:00Z",
+    });
+    const afterNew = applyMessageUpsertToConversations(afterPin.next, newer, "u1", "c2", counted);
+    expect(afterNew.incrementedUnread).toBe(true);
+    expect(afterNew.next[0].unread_count).toBe(2);
+    counted.add("m2");
+
+    const afterDup = applyMessageUpsertToConversations(afterNew.next, newer, "u1", "c2", counted);
+    expect(afterDup.incrementedUnread).toBe(false);
+    expect(afterDup.next[0].unread_count).toBe(2);
+
+    // Unknown conversation returns found: false
+    const unknown = applyMessageUpsertToConversations(
+      afterDup.next,
+      makeMsg({ id: "m3", conversation_id: "c-missing" }),
+      "u1",
+      "c2",
+      counted
+    );
+    expect(unknown.found).toBe(false);
+    expect(unknown.incrementedUnread).toBe(false);
+  });
+});
+
+describe("buildTimelineItems", () => {
+  it("groups consecutive verified same-sender messages within 120s in the same epoch", () => {
+    const m1 = makeMsg({ id: "m1", created_at: "2026-11-20T00:00:00.000Z" });
+    const m2 = makeMsg({ id: "m2", created_at: "2026-11-20T00:01:59.000Z" });
+    const m3 = makeMsg({ id: "m3", created_at: "2026-11-20T00:04:01.000Z" });
+
+    const items = buildTimelineItems([m1, m2, m3]);
+
+    expect(items).toHaveLength(3);
+    expect(items[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+    expect(items[1]).toMatchObject({ kind: "message", isGroupedWithPrev: true });
+    expect(items[2]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+  });
+
+  it("inserts Epoch N • Key rotated divider and prevents grouping across epoch boundaries", () => {
+    const m1 = makeMsg({ id: "m1", epoch: 1, created_at: "2026-11-20T00:00:00.000Z" });
+    const m2 = makeMsg({ id: "m2", epoch: 2, created_at: "2026-11-20T00:00:10.000Z" });
+
+    const items = buildTimelineItems([m1, m2]);
+
+    expect(items).toHaveLength(3);
+    expect(items[1]).toMatchObject({
+      kind: "epoch_divider",
+      epoch: 2,
+      label: "Epoch 2 • Key rotated",
+    });
+    expect(items[2]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+  });
+
+  it("never groups verification_failed or removed messages", () => {
+    const m1 = makeMessageCompat({ id: "m1", created_at: "2026-11-20T00:00:00.000Z" });
+    const mFailed = makeMessageCompat({
+      id: "m2",
+      status: "verification_failed",
+      text: null,
+      created_at: "2026-11-20T00:00:10.000Z",
+    });
+    const mAfterFailed = makeMessageCompat({ id: "m3", created_at: "2026-11-20T00:00:20.000Z" });
+    const mRemoved = makeMessageCompat({
+      id: "m4",
+      is_removed: true,
+      status: "removed",
+      text: null,
+      created_at: "2026-11-20T00:00:30.000Z",
+    });
+
+    const items = buildTimelineItems([m1, mFailed, mAfterFailed, mRemoved]);
+
+    expect(items.every((item) => item.kind === "message" && !item.isGroupedWithPrev)).toBe(true);
+  });
+});
+
+function makeMessageCompat(overrides: Partial<MessageDto> = {}): MessageDto {
+  return makeMsg({ conversation_id: "conv-1", sender_id: "user-a", ...overrides });
+}
+
+describe("upsertMessageWithReplySync deduplication", () => {
+  it("deduplicates when realtime:message_upsert and messageSend return the same id", () => {
+    const sent = makeMsg({ id: "msg-dup", text: "Test 3" });
+    const afterRealtime = upsertMessageWithReplySync([], sent);
+    const afterSendResolve = upsertMessageWithReplySync(afterRealtime, sent);
+
+    expect(afterSendResolve).toHaveLength(1);
+    expect(afterSendResolve[0].id).toBe("msg-dup");
+  });
+});
+
+describe("validateAttachmentPath", () => {
+  it("accepts allowed image and video extensions case-insensitively", () => {
+    expect(validateAttachmentPath("C:\\Users\\alice\\Pictures\\photo.PNG")).toEqual({
+      ok: true,
+      fileName: "photo.PNG",
+      previewKind: "image",
+    });
+    expect(validateAttachmentPath("/tmp/clip.WebM")).toEqual({
+      ok: true,
+      fileName: "clip.WebM",
+      previewKind: "video",
+    });
+  });
+
+  it("rejects disallowed extensions", () => {
+    expect(validateAttachmentPath("C:\\Users\\alice\\payload.exe")).toEqual({
+      ok: false,
+      error: "Allowed formats: PNG, JPG, WEBP, GIF, MP4, WEBM.",
+    });
+  });
+});
+
+describe("validateAvatarPath", () => {
+  it("accepts png/jpg/jpeg/webp and rejects other extensions", () => {
+    expect(validateAvatarPath("C:\\avatars\\me.JPEG")).toEqual({ ok: true });
+    expect(validateAvatarPath("C:\\avatars\\anim.gif")).toEqual({
+      ok: false,
+      error: "Avatar must be PNG, JPEG, or WEBP.",
+    });
+  });
+});
+
+describe("getTimelineScrollBehavior", () => {
+  it("uses auto on initial conversation load and smooth on incremental messages", () => {
+    expect(getTimelineScrollBehavior(0, 50)).toBe("auto");
+    expect(getTimelineScrollBehavior(50, 51)).toBe("smooth");
+    expect(getTimelineScrollBehavior(0, 0)).toBe("smooth");
   });
 });

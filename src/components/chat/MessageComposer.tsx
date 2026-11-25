@@ -82,6 +82,43 @@ export function MessageComposer({
   const emojiPickerRef = useRef<HTMLDivElement | null>(null);
   const emojiButtonRef = useRef<HTMLButtonElement | null>(null);
   const mentionListRef = useRef<HTMLDivElement | null>(null);
+  const draftTimerRef = useRef<number | null>(null);
+  const latestTextRef = useRef(initialText);
+  const lastFlushedTextRef = useRef(initialText);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+  const mountedRef = useRef(true);
+
+  const flushDraftNow = useCallback((val: string) => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (lastFlushedTextRef.current === val) return;
+    lastFlushedTextRef.current = val;
+    onDraftChangeRef.current?.(val);
+  }, []);
+
+  const scheduleDraftSync = useCallback(
+    (val: string) => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+      }
+      draftTimerRef.current = window.setTimeout(() => {
+        draftTimerRef.current = null;
+        flushDraftNow(val);
+      }, 250);
+    },
+    [flushDraftNow]
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      flushDraftNow(latestTextRef.current);
+    };
+  }, [flushDraftNow]);
 
   // Close the emoji picker on an outside click, matching other popovers in
   // the app (e.g. the attachment/reply affordances dismiss without needing
@@ -164,8 +201,9 @@ export function MessageComposer({
   };
 
   const handleTextChange = (val: string, cursor: number = val.length) => {
+    latestTextRef.current = val;
     setText(val);
-    onDraftChange?.(val);
+    scheduleDraftSync(val);
     resizeTextarea();
     const now = Date.now();
     if (val.trim().length > 0 && now - lastTypingPingRef.current > 2000) {
@@ -206,23 +244,44 @@ export function MessageComposer({
     const trimmed = text.trim();
     if (!trimmed && !attachmentPath) return;
 
+    if (!attachmentPath) {
+      // Optimistic text-only send: clear and unlock composer immediately.
+      latestTextRef.current = "";
+      setText("");
+      if (textareaRef.current) {
+        textareaRef.current.style.height = "auto";
+      }
+      onTypingChange(false);
+      flushDraftNow("");
+      setMentionState(null);
+      try {
+        await onSend(trimmed, undefined);
+      } catch (err) {
+        if (mountedRef.current) {
+          if (latestTextRef.current.trim() === "") {
+            latestTextRef.current = trimmed;
+            setText(trimmed);
+          }
+          setError(extractErrorMessage(err));
+        }
+      }
+      return;
+    }
+
     setSending(true);
     try {
-      await onSend(trimmed || undefined, attachmentPath || undefined);
+      await onSend(trimmed || undefined, attachmentPath);
+      latestTextRef.current = "";
       setText("");
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
       }
       clearAttachment();
       onTypingChange(false);
-      onDraftChange?.("");
+      flushDraftNow("");
       setMentionState(null);
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setError(msg);
+      setError(extractErrorMessage(err));
     } finally {
       setSending(false);
     }
@@ -534,6 +593,7 @@ export function MessageComposer({
           onChange={(e) =>
             handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)
           }
+          onBlur={() => flushDraftNow(latestTextRef.current)}
           onKeyDown={handleKeyDown}
           aria-label="Write an encrypted message"
           placeholder="Write an encrypted message..."

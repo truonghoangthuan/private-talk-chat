@@ -370,6 +370,7 @@ async fn post_logout_mutation_does_not_resurrect_session_and_preserves_refresh_t
             cur.cached_epoch_keys
                 .insert("conv:1".to_string(), [42u8; 32]);
         })
+        .await
         .expect("mutate");
 
     let persisted = load_session_from_path(&session_path)
@@ -387,8 +388,95 @@ async fn post_logout_mutation_does_not_resurrect_session_and_preserves_refresh_t
             cur.cached_epoch_keys
                 .insert("conv:2".to_string(), [99u8; 32]);
         })
+        .await
         .expect("no-op ok");
     assert!(res.is_none());
     assert!(!session_path.exists());
     assert!(state.active_session().is_err());
+}
+
+#[tokio::test]
+async fn hung_refresh_times_out_releases_refresh_lock_preserves_dpapi_and_recovers() {
+    use private_talk_lib::supabase::SupabaseTimeouts;
+    use std::time::Duration;
+
+    let dir = tempdir().expect("tempdir");
+    let session_path = dir.path().join("session.dpapi");
+    let user_id = Uuid::new_v4();
+    let expired_jwt = make_test_jwt(1_000);
+    let fresh_jwt = make_test_jwt(Utc::now().timestamp() + 3600);
+    let fresh_jwt_srv = fresh_jwt.clone();
+    let attempt = Arc::new(AtomicUsize::new(0));
+    let attempt_srv = Arc::clone(&attempt);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let attempt_srv = Arc::clone(&attempt_srv);
+            let fresh_jwt_srv = fresh_jwt_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let n = attempt_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // Hang longer than control_timeout (200 ms)
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    return;
+                }
+                let body = serde_json::json!({
+                    "access_token": fresh_jwt_srv,
+                    "refresh_token": "refresh-recovered",
+                    "user": { "id": user_id }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let timeouts = SupabaseTimeouts {
+        connect_timeout: Duration::from_millis(500),
+        control_timeout: Duration::from_millis(200),
+        media_inactivity_timeout: Duration::from_millis(200),
+        media_total_timeout: Duration::from_secs(2),
+    };
+    let client = SupabaseClient::with_timeouts(
+        Some(SupabaseConfig {
+            url: format!("http://{addr}"),
+            anon_key: "anon".to_string(),
+        }),
+        timeouts,
+    );
+
+    let state = AppState::new_for_test(session_path.clone(), client);
+    let initial = sample_session(user_id, expired_jwt, "refresh-old".to_string());
+    save_session_to_path(&session_path, &initial).expect("save");
+    *state.session.lock().expect("session") = Some(initial);
+
+    let Err(err) = state.ensure_active_session().await else {
+        panic!("hung refresh must time out");
+    };
+    assert_eq!(err.code, "NETWORK_ERROR");
+    assert!(
+        state.refresh_lock.try_lock().is_ok(),
+        "refresh_lock must be released after timeout"
+    );
+    assert!(session_path.exists(), "timeout must preserve DPAPI session");
+    assert!(state.active_session().is_ok());
+
+    let recovered = state
+        .ensure_active_session()
+        .await
+        .expect("subsequent refresh must recover cleanly");
+    assert_eq!(recovered.supabase_access_token, fresh_jwt);
+    assert_eq!(recovered.supabase_refresh_token, "refresh-recovered");
 }

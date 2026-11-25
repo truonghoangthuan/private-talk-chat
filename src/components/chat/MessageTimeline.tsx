@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, History, Loader2 } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import {
@@ -56,7 +56,7 @@ export function NewMessageJumpButton({ count, onClick }: { count: number; onClic
   );
 }
 
-export function MessageTimeline({
+export const MessageTimeline = memo(function MessageTimeline({
   messages,
   currentUserId,
   highlightedMessageId,
@@ -86,6 +86,7 @@ export function MessageTimeline({
   // running the normal auto-scroll/"N new messages" logic.
   const pendingHistoryLoadRef = useRef(false);
   const prevScrollHeightRef = useRef(0);
+  const scrollCheckRafRef = useRef<number | null>(null);
   const [unseenCount, setUnseenCount] = useState(0);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const timelineItems = useMemo(
@@ -133,17 +134,33 @@ export function MessageTimeline({
     onLoadEarlier();
   };
 
+  useEffect(() => {
+    return () => {
+      if (scrollCheckRafRef.current !== null) {
+        cancelAnimationFrame(scrollCheckRafRef.current);
+      }
+    };
+  }, []);
+
   const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const nearBottom = isScrolledNearBottom(
-      el.scrollTop,
-      el.scrollHeight,
-      el.clientHeight
-    );
-    wasNearBottomRef.current = nearBottom;
-    setIsNearBottom(nearBottom);
-    if (nearBottom) setUnseenCount(0);
+    if (scrollCheckRafRef.current !== null) return;
+    scrollCheckRafRef.current = requestAnimationFrame(() => {
+      scrollCheckRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      const nearBottom = isScrolledNearBottom(
+        el.scrollTop,
+        el.scrollHeight,
+        el.clientHeight
+      );
+      if (nearBottom !== wasNearBottomRef.current) {
+        wasNearBottomRef.current = nearBottom;
+        setIsNearBottom(nearBottom);
+      }
+      if (nearBottom) {
+        setUnseenCount((cur) => (cur === 0 ? cur : 0));
+      }
+    });
   };
 
   const jumpToLatest = () => {
@@ -230,7 +247,7 @@ export function MessageTimeline({
                 onReply={onReplyMessage}
                 onTogglePin={onTogglePinMessage}
                 onJumpToMessage={onJumpToMessage}
-                autoEditMessageId={autoEditMessageId}
+                isAutoEdit={autoEditMessageId === item.message.id}
                 onAutoEditConsumed={onAutoEditConsumed}
               />
             )
@@ -257,4 +274,4 @@ export function MessageTimeline({
       )}
     </div>
   );
-}
+});

@@ -21,7 +21,7 @@ test.describe("messaging", () => {
     await composer.fill("See you at 6pm!");
     await page.getByRole("button", { name: "Send encrypted message" }).click();
 
-    await expect(page.getByText("See you at 6pm!")).toBeVisible();
+    await expect(page.locator('[id^="msg-"]').getByText("See you at 6pm!")).toBeVisible();
     // Composer clears after a successful send.
     await expect(composer).toHaveValue("");
   });

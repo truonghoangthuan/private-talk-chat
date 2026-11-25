@@ -484,3 +484,258 @@ async fn edit_tampered_message_and_missing_media_path_fail_closed() {
     assert!(bad_dto.text.is_none());
     assert!(bad_dto.attachment.is_none());
 }
+
+#[tokio::test]
+async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use chrono::Utc;
+    use private_talk_lib::commands::messages::message_load_initial_core;
+    use private_talk_lib::crypto::keys::{generate_epoch_key, IdentityKeyPair};
+    use private_talk_lib::platform::dpapi::{epoch_cache_key, DpapiProtectedSession};
+    use private_talk_lib::supabase::{ProfileRow, SupabaseConfig};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let cid = Uuid::new_v4();
+    let other_cid = Uuid::new_v4();
+    let uid = Uuid::new_v4();
+    let id_keys = IdentityKeyPair::generate();
+    let epoch_key = generate_epoch_key();
+
+    // Create 1 off-page pin, 1 off-page reply parent, 1 in-page parent + reply, 1 cross-conv reply, 1 self-reply
+    let off_pin_id = Uuid::new_v4();
+    let off_parent_id = Uuid::new_v4();
+    let in_parent_id = Uuid::new_v4();
+    let in_reply_id = Uuid::new_v4();
+    let off_reply_id = Uuid::new_v4();
+    let cross_parent_id = Uuid::new_v4();
+    let cross_reply_id = Uuid::new_v4();
+    let self_reply_id = Uuid::new_v4();
+
+    let make_row = |id: Uuid, conv_id: Uuid, text: &str, reply_to: Option<Uuid>, ts_sec: i64| {
+        let env = EncryptedMessageEnvelope {
+            text: Some(text.to_string()),
+            attachment: None,
+            reply_to_message_id: reply_to,
+        };
+        let enc = encrypt_and_sign_message(
+            conv_id,
+            id,
+            1,
+            &epoch_key,
+            &id_keys.ed25519_private,
+            &env,
+        )
+        .unwrap();
+        serde_json::json!({
+            "id": id,
+            "conversation_id": conv_id,
+            "sender_id": uid,
+            "epoch": 1,
+            "nonce": format!("\\x{}", hex::encode(enc.nonce)),
+            "ciphertext": format!("\\x{}", hex::encode(enc.ciphertext)),
+            "signature": format!("\\x{}", hex::encode(enc.signature)),
+            "media_object_path": null,
+            "is_edited": false,
+            "edited_at": null,
+            "is_removed": false,
+            "removed_at": null,
+            "created_at": chrono::DateTime::from_timestamp(1_700_000_000 + ts_sec, 0).unwrap().to_rfc3339()
+        })
+    };
+
+    let row_off_pin = make_row(off_pin_id, cid, "Off-page pinned", None, 1);
+    let row_off_parent = make_row(off_parent_id, cid, "Off-page parent", None, 2);
+    let row_cross_parent = make_row(cross_parent_id, other_cid, "Foreign parent", None, 3);
+    let row_in_parent = make_row(in_parent_id, cid, "In-page parent", None, 10);
+    let row_in_reply = make_row(in_reply_id, cid, "Reply to in-page", Some(in_parent_id), 11);
+    let row_off_reply = make_row(off_reply_id, cid, "Reply to off-page", Some(off_parent_id), 12);
+    let row_cross_reply = make_row(cross_reply_id, cid, "Cross conv tampered", Some(cross_parent_id), 13);
+    let row_self_reply = make_row(self_reply_id, cid, "Self ref tampered", Some(self_reply_id), 14);
+
+    let page_rows = serde_json::json!([
+        row_in_parent.clone(),
+        row_in_reply,
+        row_off_reply,
+        row_cross_reply,
+        row_self_reply
+    ]);
+    let all_extra = vec![
+        (off_pin_id, row_off_pin),
+        (off_parent_id, row_off_parent),
+        (in_parent_id, row_in_parent),
+        (cross_parent_id, row_cross_parent),
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded_srv = Arc::clone(&recorded);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let reqs = Arc::clone(&recorded_srv);
+            let page_rows = page_rows.clone();
+            let all_extra = all_extra.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let first_line = raw.lines().next().unwrap_or("").to_string();
+                reqs.lock().unwrap().push(first_line.clone());
+
+                let body = if first_line.starts_with("GET /rest/v1/messages?conversation_id=eq.") {
+                    page_rows.to_string()
+                } else if first_line.starts_with("GET /rest/v1/pinned_messages?") {
+                    serde_json::json!([
+                        {
+                            "conversation_id": cid,
+                            "message_id": off_pin_id,
+                            "pinned_by": uid,
+                            "pinned_at": "2026-01-01T00:00:05Z"
+                        },
+                        {
+                            "conversation_id": cid,
+                            "message_id": in_parent_id,
+                            "pinned_by": uid,
+                            "pinned_at": "2026-01-01T00:00:06Z"
+                        }
+                    ])
+                    .to_string()
+                } else if first_line.starts_with("GET /rest/v1/messages?id=in.") {
+                    let matched: Vec<_> = all_extra
+                        .iter()
+                        .filter(|(id, _)| first_line.contains(&id.to_string()))
+                        .map(|(_, val)| val.clone())
+                        .collect();
+                    serde_json::Value::Array(matched).to_string()
+                } else if first_line.starts_with("GET /rest/v1/message_reads?") {
+                    "[]".to_string()
+                } else if first_line.starts_with("GET /rest/v1/conversation_members?") {
+                    serde_json::json!([
+                        { "conversation_id": cid, "user_id": uid, "joined_at": "2026-01-01T00:00:00Z", "added_by": uid }
+                    ])
+                    .to_string()
+                } else {
+                    "[]".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = tempdir().expect("tempdir");
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".to_string(),
+    }));
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), client);
+    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(format!(
+        r#"{{"sub":"{uid}","exp":{}}}"#,
+        Utc::now().timestamp() + 3600
+    ));
+    let mut cached_epoch_keys = HashMap::new();
+    cached_epoch_keys.insert(epoch_cache_key(cid, 1), *epoch_key);
+    *state.session.lock().unwrap() = Some(DpapiProtectedSession {
+        user_id: uid,
+        username: "alice".to_string(),
+        display_name: "Alice".to_string(),
+        avatar_path: None,
+        supabase_access_token: format!("{header}.{payload}.sig"),
+        supabase_refresh_token: "ref".to_string(),
+        x25519_private_key: id_keys.x25519_private,
+        ed25519_private_key: id_keys.ed25519_private,
+        cached_epoch_keys,
+    });
+    state.profile_cache.insert(ProfileRow {
+        id: uid,
+        username: "alice".to_string(),
+        display_name: "Alice".to_string(),
+        avatar_path: None,
+        public_enc_key: id_keys.x25519_public.to_vec(),
+        public_sign_key: id_keys.ed25519_public.to_vec(),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    });
+
+    let loaded = message_load_initial_core(&state, &cid.to_string(), 50)
+        .await
+        .expect("message_load_initial_core");
+
+    assert_eq!(loaded.messages.len(), 5);
+    assert_eq!(loaded.pinned_messages.len(), 2);
+
+    let in_reply_dto = loaded.messages.iter().find(|m| m.id == in_reply_id.to_string()).unwrap();
+    assert_eq!(in_reply_dto.reply_to.as_ref().and_then(|r| r.text.as_deref()), Some("In-page parent"));
+
+    let off_reply_dto = loaded.messages.iter().find(|m| m.id == off_reply_id.to_string()).unwrap();
+    assert_eq!(off_reply_dto.reply_to.as_ref().and_then(|r| r.text.as_deref()), Some("Off-page parent"));
+
+    // Cross-conversation and self-referential replies MUST fail closed
+    let cross_dto = loaded.messages.iter().find(|m| m.id == cross_reply_id.to_string()).unwrap();
+    assert_eq!(cross_dto.status, DecryptionStatus::VerificationFailed);
+    assert!(cross_dto.text.is_none());
+
+    let self_dto = loaded.messages.iter().find(|m| m.id == self_reply_id.to_string()).unwrap();
+    assert_eq!(self_dto.status, DecryptionStatus::VerificationFailed);
+    assert!(self_dto.text.is_none());
+
+    // Zero duplicate pinned_messages queries; zero single-message GET /messages?id=eq. queries;
+    // in-page reply/pin parent is resolved from memory without appearing in GET /messages?id=in. (<= 1 batch)
+    {
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(
+            reqs.iter().filter(|r| r.starts_with("GET /rest/v1/pinned_messages?")).count(),
+            1
+        );
+        assert_eq!(
+            reqs.iter().filter(|r| r.starts_with("GET /rest/v1/messages?id=eq.")).count(),
+            0
+        );
+        let batch_reqs: Vec<&String> = reqs
+            .iter()
+            .filter(|r| r.starts_with("GET /rest/v1/messages?id=in."))
+            .collect();
+        assert!(
+            batch_reqs.len() <= 2,
+            "expected <= 2 batched messages?id=in. queries (off-page pins wave 2 + off-page replies wave 3), got {}",
+            batch_reqs.len()
+        );
+        for req in &batch_reqs {
+            assert!(
+                !req.contains(&in_parent_id.to_string()),
+                "in-page parent must resolve from memory, not id=in.: {req}"
+            );
+        }
+    }
+
+    // Also verify message_list_pinned_core batches pinned rows without per-pin GET /messages?id=eq.
+    recorded.lock().unwrap().clear();
+    let pins = message_list_pinned_core(&state, &cid.to_string())
+        .await
+        .expect("message_list_pinned_core");
+    assert_eq!(pins.len(), 2);
+    let pin_reqs = recorded.lock().unwrap();
+    assert_eq!(
+        pin_reqs.iter().filter(|r| r.starts_with("GET /rest/v1/messages?id=eq.")).count(),
+        0
+    );
+    assert!(
+        pin_reqs.iter().filter(|r| r.starts_with("GET /rest/v1/messages?id=in.")).count() <= 1,
+        "expected <= 1 batched messages?id=in. query in message_list_pinned_core"
+    );
+}

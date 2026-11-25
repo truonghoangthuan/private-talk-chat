@@ -264,10 +264,11 @@ export function applyMessageUpsertToConversations(
   conversations: ConversationDto[],
   msg: MessageDto,
   currentUserId: string,
-  selectedConversationId: string | null
-): { next: ConversationDto[]; found: boolean } {
+  selectedConversationId: string | null,
+  countedMessageIds?: Set<string>
+): { next: ConversationDto[]; found: boolean; incrementedUnread: boolean } {
   const idx = conversations.findIndex((c) => c.id === msg.conversation_id);
-  if (idx === -1) return { next: conversations, found: false };
+  if (idx === -1) return { next: conversations, found: false, incrementedUnread: false };
 
   const target = conversations[idx];
   const nextPreview = msg.is_removed
@@ -276,23 +277,23 @@ export function applyMessageUpsertToConversations(
     ? "Verification failed — content blocked"
     : msg.text || (msg.attachment ? `[${msg.attachment.file_name}]` : target.latest_preview);
 
-  const isNewerTimestamp =
+  const isLatestOrNewer =
     !target.latest_timestamp || msg.created_at >= target.latest_timestamp;
+  const isStrictlyNewer =
+    !target.latest_timestamp || msg.created_at > target.latest_timestamp;
+  const alreadyCounted = countedMessageIds?.has(msg.id) ?? false;
   const shouldIncrementUnread =
     !msg.is_removed &&
+    !msg.is_edited &&
     msg.sender_id !== currentUserId &&
     msg.conversation_id !== selectedConversationId &&
-    !target.latest_timestamp
-      ? true
-      : !msg.is_removed &&
-        msg.sender_id !== currentUserId &&
-        msg.conversation_id !== selectedConversationId &&
-        isNewerTimestamp;
+    !alreadyCounted &&
+    isStrictlyNewer;
 
   const updated: ConversationDto = {
     ...target,
-    latest_preview: isNewerTimestamp ? nextPreview : target.latest_preview,
-    latest_timestamp: isNewerTimestamp ? msg.created_at : target.latest_timestamp,
+    latest_preview: isLatestOrNewer ? nextPreview : target.latest_preview,
+    latest_timestamp: isLatestOrNewer ? msg.created_at : target.latest_timestamp,
     updated_at:
       msg.created_at > target.updated_at ? msg.created_at : target.updated_at,
     unread_count: shouldIncrementUnread
@@ -305,5 +306,5 @@ export function applyMessageUpsertToConversations(
   const next = [...conversations];
   next[idx] = updated;
   next.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  return { next, found: true };
+  return { next, found: true, incrementedUnread: shouldIncrementUnread };
 }

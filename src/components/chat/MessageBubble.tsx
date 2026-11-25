@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AtSign, Check, Copy, Pencil, Pin, PinOff, Reply, ShieldAlert, Trash2, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import {
@@ -35,12 +35,12 @@ interface MessageBubbleProps {
   onTogglePin: (message: MessageDto) => Promise<void>;
   onJumpToMessage?: (messageId: string) => void;
   /** Set by the parent (issue #98) when this message should immediately enter edit mode — e.g. via the composer's "ArrowUp to edit last message" shortcut. */
-  autoEditMessageId?: string | null;
-  /** Called once `autoEditMessageId` has been consumed, so the parent can clear it and avoid re-triggering. */
+  isAutoEdit?: boolean;
+  /** Called once `isAutoEdit` has been consumed, so the parent can clear it and avoid re-triggering. */
   onAutoEditConsumed?: () => void;
 }
 
-export function MessageBubble({
+export const MessageBubble = memo(function MessageBubble({
   message,
   isOwn,
   isGroupedWithPrev = false,
@@ -54,7 +54,7 @@ export function MessageBubble({
   onReply,
   onTogglePin,
   onJumpToMessage,
-  autoEditMessageId = null,
+  isAutoEdit = false,
   onAutoEditConsumed,
 }: MessageBubbleProps) {
   const [editing, setEditing] = useState(false);
@@ -62,6 +62,7 @@ export function MessageBubble({
   const [draftText, setDraftText] = useState(message.text || "");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [failedSeenAvatars, setFailedSeenAvatars] = useState<Set<string>>(() => new Set());
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const copyText = getMessageCopyText(message);
@@ -72,11 +73,11 @@ export function MessageBubble({
   // scrolled out of view. `onAutoEditConsumed` is called right away so
   // the parent clears the flag and this effect doesn't re-fire.
   useEffect(() => {
-    if (autoEditMessageId !== message.id) return;
+    if (!isAutoEdit) return;
     setDraftText(message.text || "");
     setEditing(true);
     onAutoEditConsumed?.();
-  }, [autoEditMessageId, message.id, message.text, onAutoEditConsumed]);
+  }, [isAutoEdit, message.text, onAutoEditConsumed]);
 
   const resizeEditTextarea = () => {
     const el = editTextareaRef.current;
@@ -102,14 +103,37 @@ export function MessageBubble({
     }
   };
 
-  const { timeLabel, dateLabel } = formatMessageTimestamp(message.created_at, new Date(), use24Hour);
-  const timestampDisplay = dateLabel ? `${dateLabel}, ${timeLabel}` : timeLabel;
-  const fullTimestamp = formatFullMessageTimestamp(message.created_at, use24Hour);
+  const { timestampDisplay, fullTimestamp } = useMemo(() => {
+    const { timeLabel, dateLabel } = formatMessageTimestamp(message.created_at, new Date(), use24Hour);
+    return {
+      timestampDisplay: dateLabel ? `${dateLabel}, ${timeLabel}` : timeLabel,
+      fullTimestamp: formatFullMessageTimestamp(message.created_at, use24Hour),
+    };
+  }, [message.created_at, use24Hour]);
 
   // Slack/Discord "you were mentioned" highlight (issue #102): only ever
   // called out on a received message — the viewer's own sends are never
   // highlighted back at them.
-  const mentionsMe = !isOwn && messageMentionsUser(message.text, currentUsername);
+  const mentionsMe = useMemo(
+    () => !isOwn && messageMentionsUser(message.text, currentUsername),
+    [isOwn, message.text, currentUsername]
+  );
+
+  const parsedTextSegments = useMemo(() => {
+    if (!message.text) return null;
+    return splitMessageTextIntoLinkSegments(message.text).map((segment) => {
+      if (segment.isLink) {
+        return { kind: "link" as const, text: segment.text };
+      }
+      return {
+        kind: "text" as const,
+        formatSegments: splitMessageTextIntoFormatSegments(segment.text).map((fseg) => ({
+          ...fseg,
+          highlighted: splitTextForSearchHighlight(fseg.text, searchQuery),
+        })),
+      };
+    });
+  }, [message.text, searchQuery]);
 
   const submitEdit = async () => {
     const trimmed = draftText.trim();
@@ -206,7 +230,7 @@ export function MessageBubble({
       )}
 
       <div className="flex items-end gap-1.5 max-w-[75%]">
-        {isOwn && !editing && (
+        {isOwn && !editing && !message.pending && (
           <div
             className={`${
               confirmingRemove ? "opacity-100" : "opacity-0 group-hover:opacity-100"
@@ -305,7 +329,7 @@ export function MessageBubble({
               : mentionsMe
               ? "bg-[#F59E0B]/10 text-[var(--text-primary)] border-[#F59E0B]/50"
               : "bg-[var(--bg-bubble-peer)] text-[var(--text-primary)] border-[var(--border-hairline)]"
-          } ${
+          } ${message.pending ? "opacity-75" : ""} ${
             isHighlighted
               ? "ring-2 ring-[#6366F1] ring-offset-2 ring-offset-[var(--bg-canvas)]"
               : ""
@@ -374,10 +398,10 @@ export function MessageBubble({
                   </div>
                 </button>
               )}
-              {message.text && (
+              {parsedTextSegments && (
                 <p className="whitespace-pre-wrap break-words">
-                  {splitMessageTextIntoLinkSegments(message.text).map((segment, i) =>
-                    segment.isLink ? (
+                  {parsedTextSegments.map((segment, i) =>
+                    segment.kind === "link" ? (
                       <a
                         key={i}
                         href={segment.text}
@@ -392,19 +416,18 @@ export function MessageBubble({
                       </a>
                     ) : (
                       <span key={i}>
-                        {splitMessageTextIntoFormatSegments(segment.text).map((fseg, k) => {
-                          const highlighted = splitTextForSearchHighlight(fseg.text, searchQuery).map(
-                            (hseg, j) =>
-                              hseg.isMatch ? (
-                                <mark
-                                  key={j}
-                                  className="rounded-sm px-0.5 bg-[#F59E0B] text-[#1A1A1A]"
-                                >
-                                  {hseg.text}
-                                </mark>
-                              ) : (
-                                <span key={j}>{hseg.text}</span>
-                              )
+                        {segment.formatSegments.map((fseg, k) => {
+                          const highlighted = fseg.highlighted.map((hseg, j) =>
+                            hseg.isMatch ? (
+                              <mark
+                                key={j}
+                                className="rounded-sm px-0.5 bg-[#F59E0B] text-[#1A1A1A]"
+                              >
+                                {hseg.text}
+                              </mark>
+                            ) : (
+                              <span key={j}>{hseg.text}</span>
+                            )
                           );
                           const formatClassName = [
                             fseg.bold && "font-semibold",
@@ -485,6 +508,7 @@ export function MessageBubble({
 
       <div className="mt-1 flex items-center gap-2 text-xs text-[var(--text-muted)]">
         <span title={fullTimestamp}>{timestampDisplay}</span>
+        {message.pending && <span className="italic opacity-80">Sending...</span>}
         {message.is_edited && <span className="italic">Edited</span>}
         {message.is_pinned && (
           <span className="inline-flex items-center gap-1 text-[#6366F1] font-medium">
@@ -513,11 +537,20 @@ export function MessageBubble({
               .join("\n")}
           >
             {message.seen_by.slice(0, 5).map((s) =>
-              s.avatar_url ? (
+              s.avatar_url && !failedSeenAvatars.has(s.avatar_url) ? (
                 <img
                   key={s.user_id}
                   src={s.avatar_url}
                   alt={s.display_name}
+                  onError={() =>
+                    setFailedSeenAvatars((prev) => {
+                      const url = s.avatar_url!;
+                      if (prev.has(url)) return prev;
+                      const next = new Set(prev);
+                      next.add(url);
+                      return next;
+                    })
+                  }
                   className="w-4 h-4 rounded-full object-cover ring-1 ring-[var(--bg-canvas)]"
                 />
               ) : (
@@ -534,4 +567,4 @@ export function MessageBubble({
       </div>
     </div>
   );
-}
+});

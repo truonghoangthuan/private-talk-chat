@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -52,7 +52,7 @@ interface SidebarProps {
   onOpenCreateGroup: () => void;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   currentUserId,
   contacts,
   conversations,
@@ -612,4 +612,4 @@ export function Sidebar({
       )}
     </div>
   );
-}
+});

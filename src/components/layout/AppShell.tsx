@@ -23,21 +23,46 @@ export function AppShell({ rail, sidebar, stage }: AppShellProps) {
   const [isResizing, setIsResizing] = useState(false);
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
+  const rafRef = useRef<number | null>(null);
+  const pendingWidthRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isResizing) return;
 
     const handleMouseMove = (e: MouseEvent) => {
-      setSidebarWidth(clampSidebarWidth(e.clientX - RAIL_WIDTH_PX));
+      const nextWidth = clampSidebarWidth(e.clientX - RAIL_WIDTH_PX);
+      pendingWidthRef.current = nextWidth;
+      if (rafRef.current !== null) return;
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        const targetWidth = pendingWidthRef.current;
+        if (targetWidth !== null && targetWidth !== widthRef.current) {
+          setSidebarWidth(targetWidth);
+        }
+      });
     };
     const handleMouseUp = () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      const finalWidth = pendingWidthRef.current ?? widthRef.current;
+      pendingWidthRef.current = null;
+      if (finalWidth !== widthRef.current) {
+        setSidebarWidth(finalWidth);
+      }
       setIsResizing(false);
-      saveSidebarWidth(widthRef.current);
+      saveSidebarWidth(finalWidth);
     };
 
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
     return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      pendingWidthRef.current = null;
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
     };

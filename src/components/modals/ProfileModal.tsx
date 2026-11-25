@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Clock,
@@ -53,8 +53,13 @@ export function ProfileModal({
 }: ProfileModalProps) {
   const [displayName, setDisplayName] = useState(user.display_name);
   const [avatarFilePath, setAvatarFilePath] = useState<string>("");
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user.avatar_url]);
 
   const handlePickAvatar = async () => {
     setError(null);
@@ -115,10 +120,11 @@ export function ProfileModal({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="flex items-center gap-4">
-            {user.avatar_url ? (
+            {user.avatar_url && !avatarFailed ? (
               <img
                 src={user.avatar_url}
                 alt={displayName}
+                onError={() => setAvatarFailed(true)}
                 className="w-16 h-16 rounded-full object-cover ring-2 ring-[#6366F1]/50"
               />
             ) : (

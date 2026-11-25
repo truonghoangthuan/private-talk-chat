@@ -62,6 +62,19 @@ impl MediaDescriptorCache {
         guard.pop(&key);
     }
 
+    pub fn remove_conversation(&self, conversation_id: Uuid) {
+        let prefix = format!("{conversation_id}/");
+        let mut guard = self.inner.lock().expect("media descriptor cache mutex");
+        let keys: Vec<String> = guard
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            guard.pop(&k);
+        }
+    }
+
     pub fn clear(&self) {
         let mut guard = self.inner.lock().expect("media descriptor cache mutex");
         guard.clear();
@@ -142,6 +155,22 @@ impl DecryptedMediaCache {
         let mut guard = self.inner.lock().expect("media cache mutex");
         if let Some(removed) = guard.lru.pop(&key) {
             guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
+        }
+    }
+
+    pub fn remove_conversation(&self, conversation_id: Uuid) {
+        let prefix = format!("{conversation_id}/");
+        let mut guard = self.inner.lock().expect("media cache mutex");
+        let keys: Vec<String> = guard
+            .lru
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            if let Some(removed) = guard.lru.pop(&k) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-import type { MessageDto, PinnedMessageDto } from "./types";
+import type { MessageDto, PinnedMessageDto, UserProfileDto } from "./types";
 import { formatFullMessageTimestamp } from "./formatting";
 
 export interface TimelineMessageItem {
@@ -155,6 +155,75 @@ export function upsertMessageWithReplySync(
       },
     };
   });
+}
+
+export function createOptimisticMessage(params: {
+  conversationId: string;
+  user: UserProfileDto;
+  text: string;
+  epoch: number;
+  replyingTo: MessageDto | null;
+  clientId?: string;
+}): MessageDto {
+  const id =
+    params.clientId ??
+    (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? `optimistic-${crypto.randomUUID()}`
+      : `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  return {
+    id,
+    conversation_id: params.conversationId,
+    sender_id: params.user.id,
+    sender_username: params.user.username,
+    sender_display_name: params.user.display_name,
+    sender_avatar_url: params.user.avatar_url,
+    epoch: params.epoch,
+    status: "verified",
+    text: params.text,
+    attachment: null,
+    reply_to: params.replyingTo
+      ? {
+          message_id: params.replyingTo.id,
+          sender_id: params.replyingTo.sender_id,
+          sender_display_name: params.replyingTo.sender_display_name,
+          status: params.replyingTo.status,
+          text: params.replyingTo.text,
+          has_attachment: Boolean(params.replyingTo.attachment),
+          attachment_mime: params.replyingTo.attachment?.mime_type ?? null,
+          is_edited: params.replyingTo.is_edited,
+        }
+      : null,
+    is_pinned: false,
+    pinned_at: null,
+    pinned_by_display_name: null,
+    is_edited: false,
+    edited_at: null,
+    is_removed: false,
+    removed_at: null,
+    created_at: new Date().toISOString(),
+    seen_by: [],
+    pending: true,
+  };
+}
+
+export function reconcileOptimisticMessage(
+  messages: MessageDto[],
+  optimisticId: string,
+  confirmed: MessageDto
+): MessageDto[] {
+  const alreadyPresent = messages.some((m) => m.id === confirmed.id);
+  const replaced = alreadyPresent
+    ? messages.filter((m) => m.id !== optimisticId)
+    : messages.map((m) => (m.id === optimisticId ? confirmed : m));
+  return upsertMessageWithReplySync(replaced, confirmed);
+}
+
+export function removeOptimisticMessage(
+  messages: MessageDto[],
+  optimisticId: string
+): MessageDto[] {
+  if (!messages.some((m) => m.id === optimisticId)) return messages;
+  return messages.filter((m) => m.id !== optimisticId);
 }
 
 export function getMessageCopyText(message: MessageDto): string | null {

@@ -1,7 +1,7 @@
 use tauri::{AppHandle, Emitter, Runtime, State};
 
 use super::{
-    resolve_avatar_data_url, validate_username, AppError, AppState, ContactDto,
+    resolve_avatar_url, validate_username, AppError, AppState, ContactDto,
 };
 
 pub async fn contact_add_by_username_core(
@@ -16,8 +16,7 @@ pub async fn contact_add_by_username_core(
         .rpc_add_mutual_contact(&sess.supabase_access_token, sess.user_id, &target_username)
         .await?;
 
-    let avatar_url =
-        resolve_avatar_data_url(state, &sess.supabase_access_token, &target.avatar_path).await;
+    let avatar_url = resolve_avatar_url(&target.avatar_path);
     let is_online = state.realtime.is_user_online(target.id);
 
     Ok(ContactDto {
@@ -39,8 +38,7 @@ pub async fn contact_list_core(state: &AppState) -> Result<Vec<ContactDto>, AppE
 
     let mut contacts = Vec::with_capacity(rows.len());
     for row in rows {
-        let avatar_url =
-            resolve_avatar_data_url(state, &sess.supabase_access_token, &row.avatar_path).await;
+        let avatar_url = resolve_avatar_url(&row.avatar_path);
         let is_online = state.realtime.is_user_online(row.id);
         contacts.push(ContactDto {
             id: row.id.to_string(),

@@ -34,7 +34,25 @@ pub fn parse_media_uri_path(uri_path: &str) -> Result<(Uuid, Uuid), StatusCode> 
     }
 }
 
-/// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` synchronously from RAM cache.
+pub fn parse_avatar_uri_path(uri_path: &str) -> Result<String, StatusCode> {
+    let trimmed = uri_path.trim_start_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() != 3 || parts[0] != "avatar" {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let candidate = format!("{}/{}", parts[1], parts[2]);
+    let (uid, filename) =
+        commands::validate_avatar_object_path(&candidate).ok_or(StatusCode::BAD_REQUEST)?;
+    Ok(format!("{uid}/{filename}"))
+}
+
+fn is_avatar_uri_path(uri_path: &str) -> bool {
+    let trimmed = uri_path.trim_start_matches('/');
+    trimmed == "avatar" || trimmed.starts_with("avatar/")
+}
+
+/// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` and
+/// `/avatar/<user_id>/<filename>` synchronously from RAM caches.
 pub fn handle_media_protocol(
     state: &AppState,
     uri_path: &str,
@@ -44,6 +62,30 @@ pub fn handle_media_protocol(
             .status(StatusCode::FORBIDDEN)
             .body(Vec::new())
             .expect("valid response");
+    }
+
+    if is_avatar_uri_path(uri_path) {
+        let avatar_key = match parse_avatar_uri_path(uri_path) {
+            Ok(k) => k,
+            Err(status) => {
+                return Response::builder()
+                    .status(status)
+                    .body(Vec::new())
+                    .expect("valid response");
+            }
+        };
+        return match state.avatar_cache.get(&avatar_key) {
+            Some(entry) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, entry.mime_type)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(entry.bytes)
+                .expect("valid response"),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new())
+                .expect("valid response"),
+        };
     }
 
     let (conv_id, msg_id) = match parse_media_uri_path(uri_path) {
@@ -101,7 +143,50 @@ pub fn run() {
                 );
                 return;
             }
-            let (conv_id, msg_id) = match parse_media_uri_path(request.uri().path()) {
+            let uri_path = request.uri().path();
+            if is_avatar_uri_path(uri_path) {
+                let avatar_key = match parse_avatar_uri_path(uri_path) {
+                    Ok(k) => k,
+                    Err(status) => {
+                        responder.respond(
+                            Response::builder()
+                                .status(status)
+                                .body(Vec::new())
+                                .expect("valid response"),
+                        );
+                        return;
+                    }
+                };
+                if let Some(entry) = state.avatar_cache.get(&avatar_key) {
+                    responder.respond(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, entry.mime_type)
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .body(entry.bytes)
+                            .expect("valid response"),
+                    );
+                    return;
+                }
+                tauri::async_runtime::spawn(async move {
+                    let state = app_handle.state::<AppState>();
+                    let resp = match commands::load_verified_avatar_bytes(&state, &avatar_key).await {
+                        Ok(entry) => Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, entry.mime_type)
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .body(entry.bytes)
+                            .expect("valid response"),
+                        Err(_) => Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .body(Vec::new())
+                            .expect("valid response"),
+                    };
+                    responder.respond(resp);
+                });
+                return;
+            }
+            let (conv_id, msg_id) = match parse_media_uri_path(uri_path) {
                 Ok(ids) => ids,
                 Err(status) => {
                     responder.respond(
@@ -157,6 +242,7 @@ pub fn run() {
             commands::conversations::conversation_add_group_member,
             commands::conversations::conversation_remove_group_member,
             commands::conversations::conversation_leave_group,
+            commands::messages::message_load_initial,
             commands::messages::message_list,
             commands::messages::message_send,
             commands::messages::message_edit,

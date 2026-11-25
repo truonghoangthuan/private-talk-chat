@@ -89,19 +89,29 @@ pub async fn auth_register_core(
     validate_password(&args.password)?;
     let display_name = validate_display_name(&args.display_name)?;
 
-    let auth_pw = Zeroizing::new(
-        derive_supabase_auth_password(&username, &args.password)
-            .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))?,
-    );
+    let uname_kdf = username.clone();
+    let pw_kdf = args.password.clone();
+    let auth_pw = tokio::task::spawn_blocking(move || {
+        derive_supabase_auth_password(&uname_kdf, &pw_kdf)
+            .map(Zeroizing::new)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
 
     let tokens = state.supabase.auth_signup(&username, &auth_pw).await?;
-    let kdf_salt = generate_kdf_salt();
-    let wrapping_key = derive_key_wrapping_key(&args.password, &kdf_salt)
-        .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
-
-    let keys = IdentityKeyPair::generate();
-    let wrapped_priv_keys = wrap_private_key_bundle(&keys, &wrapping_key)
-        .map_err(|_| AppError::new("CRYPTO_ERROR", "Private key wrapping failed"))?;
+    let pw_wrap = args.password.clone();
+    let (kdf_salt, keys, wrapped_priv_keys) = tokio::task::spawn_blocking(move || {
+        let kdf_salt = generate_kdf_salt();
+        let wrapping_key = derive_key_wrapping_key(&pw_wrap, &kdf_salt)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+        let keys = IdentityKeyPair::generate();
+        let wrapped_priv_keys = wrap_private_key_bundle(&keys, &wrapping_key)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Private key wrapping failed"))?;
+        Ok::<_, AppError>((kdf_salt, keys, wrapped_priv_keys))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
 
     let now = Utc::now();
     let profile = ProfileRow {
@@ -142,13 +152,21 @@ pub async fn auth_register_core(
         cached_epoch_keys: HashMap::new(),
     };
 
-    save_session_to_path(&state.session_path, &dpapi_session)
-        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session"))?;
-
-    *state.session.lock().expect("session mutex") = Some(dpapi_session);
+    let session_path = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let session_arc = std::sync::Arc::clone(&state.session);
+    tokio::task::spawn_blocking(move || {
+        let _file_guard = file_lock.lock().expect("session file lock");
+        save_session_to_path(&session_path, &dpapi_session)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session"))?;
+        *session_arc.lock().expect("session mutex") = Some(dpapi_session);
+        Ok::<_, AppError>(())
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "DPAPI save task failed"))??;
     tracing::info!(user_id = %profile.id, "Registered new account and sealed DPAPI session");
 
-    Ok(profile_to_dto(state, &tokens.access_token, &profile).await)
+    Ok(profile_to_dto(&profile))
 }
 
 pub async fn auth_login_core(
@@ -160,10 +178,15 @@ pub async fn auth_login_core(
         return Err(AppError::new("INVALID_CREDENTIALS", "Password is required."));
     }
 
-    let auth_pw = Zeroizing::new(
-        derive_supabase_auth_password(&username, &args.password)
-            .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))?,
-    );
+    let uname_kdf = username.clone();
+    let pw_kdf = args.password.clone();
+    let auth_pw = tokio::task::spawn_blocking(move || {
+        derive_supabase_auth_password(&uname_kdf, &pw_kdf)
+            .map(Zeroizing::new)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
 
     let tokens = state.supabase.auth_signin(&username, &auth_pw).await?;
     let profile = state
@@ -175,10 +198,17 @@ pub async fn auth_login_core(
         .get_profile_key_backup(&tokens.access_token, tokens.user_id)
         .await?;
 
-    let wrapping_key = derive_key_wrapping_key(&args.password, &backup.kdf_salt)
-        .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
-    let keys = unwrap_private_key_bundle(&backup.wrapped_priv_keys, &wrapping_key)
-        .map_err(|_| AppError::new("VERIFICATION_FAILED", "Private key verification failed"))?;
+    let pw_unwrap = args.password.clone();
+    let wrapped_bytes = backup.wrapped_priv_keys;
+    let salt_bytes = backup.kdf_salt;
+    let keys = tokio::task::spawn_blocking(move || {
+        let wrapping_key = derive_key_wrapping_key(&pw_unwrap, &salt_bytes)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+        unwrap_private_key_bundle(&wrapped_bytes, &wrapping_key)
+            .map_err(|_| AppError::new("VERIFICATION_FAILED", "Private key verification failed"))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
 
     let dpapi_session = DpapiProtectedSession {
         user_id: profile.id,
@@ -192,13 +222,21 @@ pub async fn auth_login_core(
         cached_epoch_keys: HashMap::new(),
     };
 
-    save_session_to_path(&state.session_path, &dpapi_session)
-        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session"))?;
-
-    *state.session.lock().expect("session mutex") = Some(dpapi_session);
+    let session_path = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let session_arc = std::sync::Arc::clone(&state.session);
+    tokio::task::spawn_blocking(move || {
+        let _file_guard = file_lock.lock().expect("session file lock");
+        save_session_to_path(&session_path, &dpapi_session)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session"))?;
+        *session_arc.lock().expect("session mutex") = Some(dpapi_session);
+        Ok::<_, AppError>(())
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "DPAPI save task failed"))??;
     tracing::info!(user_id = %profile.id, "Authenticated and sealed DPAPI session");
 
-    Ok(profile_to_dto(state, &tokens.access_token, &profile).await)
+    Ok(profile_to_dto(&profile))
 }
 
 async fn try_refresh_restored_session(
@@ -212,7 +250,14 @@ async fn try_refresh_restored_session(
         .await?;
     restored.supabase_access_token = tokens.access_token;
     restored.supabase_refresh_token = tokens.refresh_token;
-    let _ = save_session_to_path(&state.session_path, restored);
+    let snapshot = restored.clone();
+    let session_path = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _file_guard = file_lock.lock().expect("session file lock");
+        let _ = save_session_to_path(&session_path, &snapshot);
+    })
+    .await;
     Ok(())
 }
 
@@ -236,22 +281,40 @@ fn cached_profile_dto(restored: &DpapiProtectedSession) -> UserProfileDto {
 pub async fn auth_restore_session_core(
     state: &AppState,
 ) -> Result<Option<UserProfileDto>, AppError> {
-    let mut restored = match load_session_from_path(&state.session_path) {
-        Ok(Some(s)) => s,
-        Ok(None) => return Ok(None),
-        Err(_) => {
-            // Corrupted DPAPI file fails closed and falls back cleanly to login screen.
-            let _ = delete_session_at_path(&state.session_path);
-            return Ok(None);
+    let session_path = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let loaded = tokio::task::spawn_blocking(move || {
+        let _file_guard = file_lock.lock().expect("session file lock");
+        match load_session_from_path(&session_path) {
+            Ok(Some(s)) => Some(s),
+            Ok(None) => None,
+            Err(_) => {
+                let _ = delete_session_at_path(&session_path);
+                None
+            }
         }
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "DPAPI load task failed"))?;
+
+    let mut restored = match loaded {
+        Some(s) => s,
+        None => return Ok(None),
     };
 
     if jwt_is_expiring(&restored.supabase_access_token, 60) {
         if let Err(SupabaseError::AuthRejected(_)) =
             try_refresh_restored_session(state, &mut restored).await
         {
-            let _ = delete_session_at_path(&state.session_path);
-            *state.session.lock().expect("session mutex") = None;
+            let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+            let session_arc = std::sync::Arc::clone(&state.session);
+            let session_path = state.session_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _file_guard = file_lock.lock().expect("session file lock");
+                *session_arc.lock().expect("session mutex") = None;
+                let _ = delete_session_at_path(&session_path);
+            })
+            .await;
             return Ok(None);
         }
     }
@@ -271,8 +334,15 @@ pub async fn auth_restore_session_core(
                 {
                     Ok(p) => p,
                     Err(SupabaseError::AuthRejected(_)) => {
-                        let _ = delete_session_at_path(&state.session_path);
-                        *state.session.lock().expect("session mutex") = None;
+                        let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+                        let session_arc = std::sync::Arc::clone(&state.session);
+                        let session_path = state.session_path.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _file_guard = file_lock.lock().expect("session file lock");
+                            *session_arc.lock().expect("session mutex") = None;
+                            let _ = delete_session_at_path(&session_path);
+                        })
+                        .await;
                         return Ok(None);
                     }
                     Err(_) => {
@@ -282,8 +352,15 @@ pub async fn auth_restore_session_core(
                     }
                 },
                 Err(SupabaseError::AuthRejected(_)) => {
-                    let _ = delete_session_at_path(&state.session_path);
-                    *state.session.lock().expect("session mutex") = None;
+                    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+                    let session_arc = std::sync::Arc::clone(&state.session);
+                    let session_path = state.session_path.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _file_guard = file_lock.lock().expect("session file lock");
+                        *session_arc.lock().expect("session mutex") = None;
+                        let _ = delete_session_at_path(&session_path);
+                    })
+                    .await;
                     return Ok(None);
                 }
                 Err(_) => {
@@ -300,9 +377,8 @@ pub async fn auth_restore_session_core(
         }
     };
 
-    let access_token = restored.supabase_access_token.clone();
     *state.session.lock().expect("session mutex") = Some(restored);
-    Ok(Some(profile_to_dto(state, &access_token, &profile).await))
+    Ok(Some(profile_to_dto(&profile)))
 }
 
 pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
@@ -311,9 +387,16 @@ pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
     state.media_descriptor_cache.clear();
     state.profile_cache.clear();
     state.avatar_cache.clear();
-    let _file_guard = state.session_file_lock.lock().expect("session file lock");
-    *state.session.lock().expect("session mutex") = None;
-    let _ = delete_session_at_path(&state.session_path);
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let session_arc = std::sync::Arc::clone(&state.session);
+    let session_path = state.session_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let _file_guard = file_lock.lock().expect("session file lock");
+        *session_arc.lock().expect("session mutex") = None;
+        let _ = delete_session_at_path(&session_path);
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Logout cleanup task failed"))?;
     Ok(())
 }
 
@@ -328,7 +411,7 @@ pub async fn profile_update_core(
         None => None,
     };
 
-    let mut uploaded_avatar_path: Option<String> = None;
+    let mut uploaded_avatar: Option<(String, String, Vec<u8>)> = None;
     if let Some(ref file_path_str) = args.avatar_file_path {
         let file_path = Path::new(file_path_str);
         let meta = fs::metadata(file_path)
@@ -350,7 +433,7 @@ pub async fn profile_update_core(
         }
 
         let (mime, ext) = detect_avatar_mime_and_ext(file_path, &bytes)?;
-        let object_path = format!("{}/avatar.{ext}", sess.user_id);
+        let object_path = format!("{}/avatar-{}.{}", sess.user_id, uuid::Uuid::new_v4(), ext);
 
         state
             .supabase
@@ -359,37 +442,48 @@ pub async fn profile_update_core(
                 "avatars",
                 &object_path,
                 mime,
-                bytes,
+                bytes.clone(),
             )
             .await?;
 
-        uploaded_avatar_path = Some(object_path);
+        uploaded_avatar = Some((object_path, mime.to_string(), bytes));
     }
 
+    let uploaded_avatar_path = uploaded_avatar.as_ref().map(|(p, _, _)| p.as_str());
     let updated = state
         .supabase
         .update_profile(
             &sess.supabase_access_token,
             sess.user_id,
             validated_name.as_deref(),
-            uploaded_avatar_path.as_deref(),
+            uploaded_avatar_path,
         )
         .await?;
 
     state.profile_cache.invalidate(sess.user_id);
     if let Some(ref old_ap) = sess.avatar_path {
         state.avatar_cache.invalidate(old_ap);
+        if uploaded_avatar.is_some() && updated.avatar_path.as_deref() != Some(old_ap.as_str()) {
+            let _ = state
+                .supabase
+                .delete_storage_object(&sess.supabase_access_token, "avatars", old_ap)
+                .await;
+        }
     }
-    if let Some(ref new_ap) = updated.avatar_path {
-        state.avatar_cache.invalidate(new_ap);
+    if let Some((new_ap, mime, bytes)) = uploaded_avatar {
+        state.avatar_cache.insert(new_ap, mime, bytes);
     }
 
-    state.mutate_session_for_user(sess.user_id, |cur| {
-        cur.display_name = updated.display_name.clone();
-        cur.avatar_path = updated.avatar_path.clone();
-    })?;
+    let next_display_name = updated.display_name.clone();
+    let next_avatar_path = updated.avatar_path.clone();
+    state
+        .mutate_session_for_user(sess.user_id, move |cur| {
+            cur.display_name = next_display_name;
+            cur.avatar_path = next_avatar_path;
+        })
+        .await?;
 
-    Ok(profile_to_dto(state, &sess.supabase_access_token, &updated).await)
+    Ok(profile_to_dto(&updated))
 }
 
 #[tauri::command]

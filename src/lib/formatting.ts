@@ -20,6 +20,45 @@ const INLINE_FORMAT_PATTERN =
   /\*\*([^\s*](?:[^*]*[^\s*])?)\*\*|~~([^\s~](?:[^~]*[^\s~])?)~~|`([^`]+)`|\*([^\s*](?:[^*]*[^\s*])?)\*/g;
 const MESSAGE_URL_PATTERN = /https?:\/\/[^\s]+/gi;
 
+const TIME_FORMAT_12H = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+const TIME_FORMAT_24H = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const DATE_SAME_YEAR_FORMAT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+});
+const DATE_OTHER_YEAR_FORMAT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+const FULL_DATE_FORMAT = new Intl.DateTimeFormat(undefined, {
+  weekday: "long",
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+});
+const FULL_TIME_FORMAT_12H = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: true,
+});
+const FULL_TIME_FORMAT_24H = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+const MENTION_REGEX_CACHE = new Map<string, RegExp>();
+
 function plainFormatSegment(text: string): MessageFormatSegment {
   return { text, bold: false, italic: false, strikethrough: false, code: false };
 }
@@ -109,11 +148,7 @@ export function formatMessageTimestamp(
   use24Hour: boolean = false
 ): MessageTimestampLabel {
   const sent = new Date(isoString);
-  const timeLabel = sent.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: !use24Hour,
-  });
+  const timeLabel = (use24Hour ? TIME_FORMAT_24H : TIME_FORMAT_12H).format(sent);
 
   const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const dayDiff = Math.round((startOfDay(referenceNow) - startOfDay(sent)) / 86_400_000);
@@ -122,11 +157,7 @@ export function formatMessageTimestamp(
   if (dayDiff === 1) return { timeLabel, dateLabel: "Yesterday" };
 
   const sameYear = sent.getFullYear() === referenceNow.getFullYear();
-  const dateLabel = sent.toLocaleDateString([], {
-    month: "short",
-    day: "numeric",
-    year: sameYear ? undefined : "numeric",
-  });
+  const dateLabel = (sameYear ? DATE_SAME_YEAR_FORMAT : DATE_OTHER_YEAR_FORMAT).format(sent);
   return { timeLabel, dateLabel };
 }
 
@@ -135,32 +166,9 @@ export function formatFullMessageTimestamp(
   use24Hour: boolean = false
 ): string {
   const sent = new Date(isoString);
-  const datePart = sent.toLocaleDateString([], {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-  const timePart = sent.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: !use24Hour,
-  });
+  const datePart = FULL_DATE_FORMAT.format(sent);
+  const timePart = (use24Hour ? FULL_TIME_FORMAT_24H : FULL_TIME_FORMAT_12H).format(sent);
   return `${datePart} at ${timePart}`;
-}
-
-export function sanitizeAttachmentDownloadFilename(
-  fileName: string | null | undefined
-): string {
-  const fallback = "attachment";
-  if (!fileName) return fallback;
-  const base = fileName.split(/[\\/]/).pop() ?? "";
-  const cleaned = base
-    .replace(/[<>:"|?*\u0000-\u001f]/g, "_")
-    .replace(/^\.+/, "")
-    .trim();
-  return cleaned || fallback;
 }
 
 export function computeDocumentTitle(appName: string, totalUnread: number): string {
@@ -191,8 +199,16 @@ export function messageMentionsUser(
 ): boolean {
   const trimmedUsername = username.trim();
   if (!text || !trimmedUsername) return false;
-  const escaped = trimmedUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`(^|\\s)@${escaped}(?!\\w)`, "i");
+  const cacheKey = trimmedUsername.toLowerCase();
+  let pattern = MENTION_REGEX_CACHE.get(cacheKey);
+  if (!pattern) {
+    const escaped = trimmedUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pattern = new RegExp(`(^|\\s)@${escaped}(?!\\w)`, "i");
+    if (MENTION_REGEX_CACHE.size >= 64) {
+      MENTION_REGEX_CACHE.clear();
+    }
+    MENTION_REGEX_CACHE.set(cacheKey, pattern);
+  }
   return pattern.test(text);
 }
 

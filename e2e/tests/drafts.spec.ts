@@ -19,7 +19,7 @@ test.describe("per-conversation composer drafts", () => {
     await expect(composer).toHaveValue("");
     await expect(composer).not.toHaveValue("Draft meant only for Bob");
 
-    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await conversationRow(page, "Draft: Draft meant only for Bob").click();
     await expect(composer).toHaveValue("Draft meant only for Bob");
   });
 
@@ -33,7 +33,7 @@ test.describe("per-conversation composer drafts", () => {
     await expect(composer).toHaveValue("");
 
     await conversationRow(page, "Sounds good").click();
-    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await conversationRow(page, "Final text").click();
     await expect(composer).toHaveValue("");
   });
 });

@@ -4,11 +4,15 @@ pub mod conversations;
 pub mod messages;
 pub mod updater;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
+use lru::LruCache;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime};
 use uuid::Uuid;
@@ -164,9 +168,15 @@ pub struct PinnedMessageDto {
     pub message: MessageDto,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitialConversationLoadDto {
+    pub messages: Vec<MessageDto>,
+    pub pinned_messages: Vec<PinnedMessageDto>,
+}
+
 pub struct AppState {
-    pub session: Mutex<Option<DpapiProtectedSession>>,
-    pub session_file_lock: Mutex<()>,
+    pub session: Arc<Mutex<Option<DpapiProtectedSession>>>,
+    pub session_file_lock: Arc<Mutex<()>>,
     pub refresh_lock: tokio::sync::Mutex<()>,
     pub session_path: PathBuf,
     pub supabase: SupabaseClient,
@@ -176,13 +186,17 @@ pub struct AppState {
     pub avatar_cache: AvatarCache,
     pub realtime: RealtimeManager,
     pub updater: Arc<UpdaterManager>,
+    pub recent_sent_ids: Mutex<LruCache<Uuid, Instant>>,
+    pub badge_refresh_pending: Arc<AtomicBool>,
+    pub pending_seen_batch: Arc<Mutex<HashSet<(Uuid, Uuid)>>>,
+    pub seen_batch_scheduled: Arc<AtomicBool>,
 }
 
 impl AppState {
     pub fn from_env() -> Self {
         Self {
-            session: Mutex::new(None),
-            session_file_lock: Mutex::new(()),
+            session: Arc::new(Mutex::new(None)),
+            session_file_lock: Arc::new(Mutex::new(())),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_path: default_session_path(None),
             supabase: SupabaseClient::new(SupabaseConfig::from_env()),
@@ -192,13 +206,17 @@ impl AppState {
             avatar_cache: AvatarCache::new(),
             realtime: RealtimeManager::new(),
             updater: Arc::new(UpdaterManager::from_env()),
+            recent_sent_ids: Mutex::new(LruCache::new(NonZeroUsize::new(64).expect("nonzero"))),
+            badge_refresh_pending: Arc::new(AtomicBool::new(false)),
+            pending_seen_batch: Arc::new(Mutex::new(HashSet::new())),
+            seen_batch_scheduled: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn new_for_test(session_path: PathBuf, supabase: SupabaseClient) -> Self {
         Self {
-            session: Mutex::new(None),
-            session_file_lock: Mutex::new(()),
+            session: Arc::new(Mutex::new(None)),
+            session_file_lock: Arc::new(Mutex::new(())),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_path,
             supabase,
@@ -208,6 +226,10 @@ impl AppState {
             avatar_cache: AvatarCache::new(),
             realtime: RealtimeManager::new(),
             updater: Arc::new(UpdaterManager::from_env()),
+            recent_sent_ids: Mutex::new(LruCache::new(NonZeroUsize::new(64).expect("nonzero"))),
+            badge_refresh_pending: Arc::new(AtomicBool::new(false)),
+            pending_seen_batch: Arc::new(Mutex::new(HashSet::new())),
+            seen_batch_scheduled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -220,30 +242,38 @@ impl AppState {
     }
 
     /// Applies targeted field mutations only if `expected_user_id` is still signed in,
-    /// then persists atomically under `session_file_lock` so post-logout tasks never resurrect disk state.
-    pub fn mutate_session_for_user<F>(
+    /// then persists atomically under `session_file_lock` inside `spawn_blocking`
+    /// so post-logout tasks never resurrect disk state or block Tokio workers.
+    pub async fn mutate_session_for_user<F>(
         &self,
         expected_user_id: Uuid,
         mutator: F,
     ) -> Result<Option<DpapiProtectedSession>, AppError>
     where
-        F: FnOnce(&mut DpapiProtectedSession),
+        F: FnOnce(&mut DpapiProtectedSession) + Send + 'static,
     {
-        let _file_guard = self.session_file_lock.lock().expect("session file lock");
-        let snapshot = {
-            let mut guard = self.session.lock().expect("session mutex");
-            let Some(cur) = guard.as_mut() else {
-                return Ok(None);
+        let file_lock = Arc::clone(&self.session_file_lock);
+        let session_arc = Arc::clone(&self.session);
+        let session_path = self.session_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let _file_guard = file_lock.lock().expect("session file lock");
+            let snapshot = {
+                let mut guard = session_arc.lock().expect("session mutex");
+                let Some(cur) = guard.as_mut() else {
+                    return Ok(None);
+                };
+                if cur.user_id != expected_user_id {
+                    return Ok(None);
+                }
+                mutator(cur);
+                cur.clone()
             };
-            if cur.user_id != expected_user_id {
-                return Ok(None);
-            }
-            mutator(cur);
-            cur.clone()
-        };
-        save_session_to_path(&self.session_path, &snapshot)
-            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session"))?;
-        Ok(Some(snapshot))
+            save_session_to_path(&session_path, &snapshot)
+                .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session"))?;
+            Ok(Some(snapshot))
+        })
+        .await
+        .map_err(|_| AppError::new("DPAPI_ERROR", "Session persistence task failed"))?
     }
 
     /// Returns the active session, refreshing an expired or near-expiry Supabase JWT
@@ -267,10 +297,11 @@ impl AppState {
         {
             Ok(tokens) => {
                 let updated = self
-                    .mutate_session_for_user(current.user_id, |cur| {
-                        cur.supabase_access_token = tokens.access_token.clone();
-                        cur.supabase_refresh_token = tokens.refresh_token.clone();
-                    })?
+                    .mutate_session_for_user(current.user_id, move |cur| {
+                        cur.supabase_access_token = tokens.access_token;
+                        cur.supabase_refresh_token = tokens.refresh_token;
+                    })
+                    .await?
                     .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
                 self.realtime.push_access_token(&updated.supabase_access_token);
                 Ok(updated)
@@ -281,9 +312,15 @@ impl AppState {
                 self.media_descriptor_cache.clear();
                 self.profile_cache.clear();
                 self.avatar_cache.clear();
-                let _file_guard = self.session_file_lock.lock().expect("session file lock");
-                *self.session.lock().expect("session mutex") = None;
-                let _ = delete_session_at_path(&self.session_path);
+                let file_lock = Arc::clone(&self.session_file_lock);
+                let session_arc = Arc::clone(&self.session);
+                let session_path = self.session_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _file_guard = file_lock.lock().expect("session file lock");
+                    *session_arc.lock().expect("session mutex") = None;
+                    let _ = delete_session_at_path(&session_path);
+                })
+                .await;
                 Err(AppError::from(SupabaseError::AuthRejected(
                     "session expired, please log in again",
                 )))
@@ -332,31 +369,87 @@ pub fn validate_group_name(name: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-pub async fn resolve_avatar_data_url(
-    state: &AppState,
-    access_token: &str,
-    avatar_path: &Option<String>,
-) -> Option<String> {
-    let path = avatar_path.as_deref()?;
-    if let Some(cached) = state.avatar_cache.get(path) {
-        return Some(cached);
+pub fn validate_avatar_object_path(path: &str) -> Option<(Uuid, &str)> {
+    let mut parts = path.split('/');
+    let user_str = parts.next()?;
+    let filename = parts.next()?;
+    if parts.next().is_some() {
+        return None;
     }
+    let uid = Uuid::parse_str(user_str).ok()?;
+    if filename.is_empty()
+        || filename.contains("..")
+        || !filename
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    let lower = filename.to_ascii_lowercase();
+    if !(lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp"))
+    {
+        return None;
+    }
+    Some((uid, filename))
+}
+
+pub fn resolve_avatar_url(avatar_path: &Option<String>) -> Option<String> {
+    let path = avatar_path.as_deref()?;
+    let (uid, filename) = validate_avatar_object_path(path)?;
+    Some(format!("privatetalk-media://localhost/avatar/{uid}/{filename}"))
+}
+
+pub fn detect_avatar_mime_bytes(filename: &str, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+pub async fn load_verified_avatar_bytes(
+    state: &AppState,
+    avatar_key: &str,
+) -> Result<crate::state::AvatarCacheEntry, AppError> {
+    let sess = state.ensure_active_session().await?;
+    if let Some(entry) = state.avatar_cache.get(avatar_key) {
+        return Ok(entry);
+    }
+    let (_, filename) = validate_avatar_object_path(avatar_key)
+        .ok_or_else(|| AppError::new("INVALID_ID", "Invalid avatar path"))?;
     let bytes = state
         .supabase
-        .download_storage_object(access_token, "avatars", path)
-        .await
-        .ok()?;
-    let mime = if path.ends_with(".jpg") || path.ends_with(".jpeg") {
-        "image/jpeg"
-    } else if path.ends_with(".webp") {
-        "image/webp"
-    } else {
-        "image/png"
-    };
-    use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    let data_url = format!("data:{mime};base64,{}", B64.encode(bytes));
-    state.avatar_cache.insert(path.to_string(), data_url.clone());
-    Some(data_url)
+        .download_storage_object(&sess.supabase_access_token, "avatars", avatar_key)
+        .await?;
+    if bytes.len() > 5 * 1024 * 1024 {
+        return Err(AppError::new("FILE_TOO_LARGE", "Avatar exceeds 5 MB limit."));
+    }
+    let mime = detect_avatar_mime_bytes(filename, &bytes)
+        .ok_or_else(|| AppError::new("UNSUPPORTED_MEDIA", "Unsupported avatar format."))?;
+    state
+        .avatar_cache
+        .insert(avatar_key.to_string(), mime.to_string(), bytes.clone());
+    Ok(crate::state::AvatarCacheEntry {
+        mime_type: mime.to_string(),
+        bytes,
+    })
 }
 
 pub async fn get_profiles_cached(
@@ -391,12 +484,8 @@ pub async fn get_profile_cached(
     Ok(row)
 }
 
-pub async fn profile_to_dto(
-    state: &AppState,
-    access_token: &str,
-    profile: &ProfileRow,
-) -> UserProfileDto {
-    let avatar_url = resolve_avatar_data_url(state, access_token, &profile.avatar_path).await;
+pub fn profile_to_dto(profile: &ProfileRow) -> UserProfileDto {
+    let avatar_url = resolve_avatar_url(&profile.avatar_path);
     let identity_fingerprint = match (
         <[u8; 32]>::try_from(profile.public_enc_key.as_slice()),
         <[u8; 32]>::try_from(profile.public_sign_key.as_slice()),
@@ -434,6 +523,19 @@ pub async fn refresh_taskbar_badge<R: Runtime>(app: &AppHandle<R>, state: &AppSt
     } else {
         update_taskbar_unread_badge(app, 0);
     }
+}
+
+pub fn schedule_taskbar_badge_refresh<R: Runtime>(app: AppHandle<R>) {
+    let st = app.state::<AppState>();
+    if st.badge_refresh_pending.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let st = app.state::<AppState>();
+        st.badge_refresh_pending.store(false, Ordering::SeqCst);
+        refresh_taskbar_badge(&app, &st).await;
+    });
 }
 
 pub fn connect_realtime_for_session<R: Runtime>(
@@ -499,6 +601,10 @@ pub fn connect_realtime_for_session<R: Runtime>(
                     let app_clone = app_handle.clone();
                     match table {
                         "messages" => {
+                            let event_type = val
+                                .pointer("/payload/data/type")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
                             let conv_id_opt = val
                                 .pointer("/payload/data/record/conversation_id")
                                 .and_then(|v| v.as_str())
@@ -512,9 +618,22 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 .and_then(|v| v.as_str())
                                 .and_then(|s| Uuid::parse_str(s).ok());
 
+                            if event_type == "INSERT" && sender_opt == Some(current_user) {
+                                if let Some(mid) = msg_id_opt {
+                                    let st = app_handle.state::<AppState>();
+                                    let mut guard = st.recent_sent_ids.lock().expect("recent_sent_ids");
+                                    if let Some(sent_at) = guard.get(&mid).copied() {
+                                        guard.pop(&mid);
+                                        if sent_at.elapsed() < std::time::Duration::from_secs(15) {
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+
                             tauri::async_runtime::spawn(async move {
                                 let st = app_clone.state::<AppState>();
-                                refresh_taskbar_badge(&app_clone, &st).await;
+                                schedule_taskbar_badge_refresh(app_clone.clone());
 
                                 if let (Some(cid), Some(mid), Some(sid)) =
                                     (conv_id_opt, msg_id_opt, sender_opt)
@@ -556,24 +675,54 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 .pointer("/payload/data/record/message_id")
                                 .and_then(|v| v.as_str())
                                 .and_then(|s| Uuid::parse_str(s).ok());
-                            tauri::async_runtime::spawn(async move {
+                            schedule_taskbar_badge_refresh(app_clone.clone());
+                            if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
                                 let st = app_clone.state::<AppState>();
-                                refresh_taskbar_badge(&app_clone, &st).await;
-                                if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
-                                    if let Ok(seen_by) =
-                                        messages::get_seen_receipts_for_message(&st, cid, mid).await
-                                    {
-                                        let _ = app_clone.emit(
-                                            "realtime:message_seen",
-                                            serde_json::json!({
-                                                "conversation_id": cid.to_string(),
-                                                "message_id": mid.to_string(),
-                                                "seen_by": seen_by,
-                                            }),
-                                        );
-                                    }
+                                st.pending_seen_batch
+                                    .lock()
+                                    .expect("pending_seen_batch")
+                                    .insert((cid, mid));
+                                if !st.seen_batch_scheduled.swap(true, Ordering::SeqCst) {
+                                    tauri::async_runtime::spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_millis(100))
+                                            .await;
+                                        let st = app_clone.state::<AppState>();
+                                        st.seen_batch_scheduled.store(false, Ordering::SeqCst);
+                                        let items: Vec<(Uuid, Uuid)> = {
+                                            let mut guard = st
+                                                .pending_seen_batch
+                                                .lock()
+                                                .expect("pending_seen_batch");
+                                            guard.drain().collect()
+                                        };
+                                        let mut by_conv: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+                                        for (c, m) in items {
+                                            by_conv.entry(c).or_default().push(m);
+                                        }
+                                        for (c, mids) in by_conv {
+                                            if let Ok(seen_map) =
+                                                messages::get_seen_receipts_for_messages(
+                                                    &st, c, &mids,
+                                                )
+                                                .await
+                                            {
+                                                for m in mids {
+                                                    let seen_by =
+                                                        seen_map.get(&m).cloned().unwrap_or_default();
+                                                    let _ = app_clone.emit(
+                                                        "realtime:message_seen",
+                                                        serde_json::json!({
+                                                            "conversation_id": c.to_string(),
+                                                            "message_id": m.to_string(),
+                                                            "seen_by": seen_by,
+                                                        }),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    });
                                 }
-                            });
+                            }
                         }
                         "pinned_messages" => {
                             let conv_id_opt = val

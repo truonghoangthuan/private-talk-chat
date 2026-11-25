@@ -38,6 +38,8 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 8. **`public.get_unread_counts() RETURNS TABLE (conversation_id uuid, unread_count integer)`** (`SECURITY DEFINER`):
    - Returns exact unread counts per member conversation server-side, independent of PostgREST row caps.
 
+- **Expected usage**: Indexed lookups for `public.get_unread_counts()` are provided by `supabase/migrations/0005_performance_indexes.sql` (`idx_conversation_members_user_conv`, `idx_messages_conv_active_unread`, `idx_message_reads_user_conv_msg`).
+
 ### 1.2 RLS Policies Summary
 
 | Table | Operation | RLS Policy Expression |
@@ -55,7 +57,7 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 | `messages` | `INSERT` | `sender_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND NOT needs_rekey` |
 | `messages` | `UPDATE` | `sender_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` |
 | `message_reads` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
-| `message_reads` | `INSERT` / `UPDATE` | `user_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` |
+| `message_reads` | `INSERT` / `UPDATE` | `user_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` (client upserts send `Prefer: resolution=ignore-duplicates` so already-read rows emit zero `UPDATE` broadcasts) |
 | `pinned_messages` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
 | `pinned_messages` | `INSERT` | `pinned_by = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` and target message belongs to `conversation_id` with `NOT is_removed` |
 | `pinned_messages` | `DELETE` | `public.is_conversation_member(conversation_id, auth.uid())` |
