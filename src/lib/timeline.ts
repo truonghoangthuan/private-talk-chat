@@ -1,17 +1,9 @@
 import type { MessageDto, PinnedMessageDto, UserProfileDto } from "./types";
-import { formatFullMessageTimestamp } from "./formatting";
 
 export interface TimelineMessageItem {
   kind: "message";
   message: MessageDto;
   isGroupedWithPrev: boolean;
-}
-
-export interface TimelineEpochMarkerItem {
-  kind: "epoch_divider";
-  id: string;
-  epoch: number;
-  label: string;
 }
 
 export interface TimelineUnreadDividerItem {
@@ -21,7 +13,6 @@ export interface TimelineUnreadDividerItem {
 
 export type TimelineRenderItem =
   | TimelineMessageItem
-  | TimelineEpochMarkerItem
   | TimelineUnreadDividerItem;
 
 export interface ScrollFollowState {
@@ -66,15 +57,6 @@ export function buildTimelineItems(
     const current = messages[i];
     const prev = i > 0 ? messages[i - 1] : null;
 
-    if (prev && current.epoch !== prev.epoch) {
-      items.push({
-        kind: "epoch_divider",
-        id: `epoch-${current.epoch}-${current.id}`,
-        epoch: current.epoch,
-        label: `Epoch ${current.epoch} • Key rotated`,
-      });
-    }
-
     if (current.id === unreadDividerMessageId) {
       items.push({ kind: "unread_divider", id: `unread-${current.id}` });
     }
@@ -85,7 +67,6 @@ export function buildTimelineItems(
 
     const isGroupedWithPrev =
       prev !== null &&
-      current.epoch === prev.epoch &&
       current.sender_id === prev.sender_id &&
       current.status === "verified" &&
       !current.is_removed &&
@@ -242,71 +223,6 @@ export function syncPinnedMessage(
   return pinned.map((p) =>
     p.message_id === updated.id ? { ...p, message: updated } : p
   );
-}
-
-export function buildConversationExportText(
-  messages: MessageDto[],
-  conversationTitle: string,
-  exportedAt: Date = new Date(),
-  use24Hour: boolean = false
-): string {
-  const header = `Bloop conversation export — ${conversationTitle}\nExported ${formatFullMessageTimestamp(
-    exportedAt.toISOString(),
-    use24Hour
-  )}\n${"=".repeat(60)}`;
-
-  if (messages.length === 0) {
-    return `${header}\n(no messages)\n`;
-  }
-
-  const lines = messages.map((message) => {
-    const timestamp = formatFullMessageTimestamp(message.created_at, use24Hour);
-    let body: string;
-    if (message.is_removed || message.status === "removed") {
-      body = "Message removed";
-    } else if (message.status === "verification_failed") {
-      body = "Unverified message";
-    } else {
-      const parts: string[] = [];
-      if (message.text) parts.push(message.text);
-      if (message.attachment) parts.push(`[Attachment: ${message.attachment.file_name}]`);
-      body = parts.length > 0 ? parts.join(" ") : "[Empty message]";
-      if (message.is_edited) body += " (edited)";
-    }
-    return `[${timestamp}] ${message.sender_display_name}: ${body}`;
-  });
-
-  return `${header}\n${lines.join("\n")}\n`;
-}
-
-export function buildConversationExportFilename(
-  conversationTitle: string,
-  exportedAt: Date = new Date()
-): string {
-  const slug = conversationTitle
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  const datePart = exportedAt.toISOString().slice(0, 10);
-  return `bloop-export-${slug || "conversation"}-${datePart}.txt`;
-}
-
-export function downloadTextFile(filename: string, content: string): void {
-  if (typeof document === "undefined" || typeof URL === "undefined") return;
-  try {
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.rel = "noopener";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  } catch {
-    // Download unavailable in this environment; nothing to recover from.
-  }
 }
 
 export function isScrolledNearBottom(

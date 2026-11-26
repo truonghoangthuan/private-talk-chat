@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { Download, Lock, Pin, Rows3, Search, Settings2, Users } from "lucide-react";
+import { Lock, Pin, Search, Settings2, Users } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
-import { type MessageDensityPreference } from "../../lib/ui-polish";
 
 interface ChatHeaderProps {
   conversation: ConversationDto;
@@ -13,12 +12,6 @@ interface ChatHeaderProps {
   onTabChange: (tab: "messages" | "pinned") => void;
   onToggleSearch: () => void;
   onOpenGroupDrawer: () => void;
-  /** Exports the currently-loaded message history to a local .txt file (issue #106). */
-  onExportConversation?: () => void;
-  /** Current message-density preference (issue #111); defaults to the original "comfortable" spacing. */
-  density?: MessageDensityPreference;
-  /** Toggles between "comfortable" and "compact" message density (issue #111). */
-  onToggleDensity?: () => void;
 }
 
 export function ChatHeader({
@@ -31,9 +24,6 @@ export function ChatHeader({
   onTabChange,
   onToggleSearch,
   onOpenGroupDrawer,
-  onExportConversation,
-  density = "comfortable",
-  onToggleDensity,
 }: ChatHeaderProps) {
   const peer = !conversation.is_group
     ? conversation.members.find((m) => m.user_id !== currentUserId)
@@ -57,12 +47,10 @@ export function ChatHeader({
     : false;
 
   const subtitle = conversation.is_group
-    ? `${conversation.members.length} members • Epoch ${conversation.current_epoch}`
+    ? `${conversation.members.length} members`
     : isOnline
     ? "Online"
     : "Offline";
-
-  const channelFingerprint = conversation.channel_fingerprint;
 
   return (
     <header className="h-14 shrink-0 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center justify-between">
@@ -102,53 +90,12 @@ export function ChatHeader({
               <Lock className="w-3 h-3" />
               E2EE
             </span>
-            {channelFingerprint && (
-              <span
-                className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--text-muted)]"
-                title={`Channel fingerprint for Epoch ${conversation.current_epoch}`}
-              >
-                {channelFingerprint}
-              </span>
-            )}
           </div>
           <p className="text-xs text-[var(--text-muted)]">{subtitle}</p>
         </div>
       </div>
 
       <div className="flex items-center gap-2">
-        {onToggleDensity && (
-          <button
-            type="button"
-            onClick={onToggleDensity}
-            aria-label="Compact message spacing"
-            aria-pressed={density === "compact"}
-            title={
-              density === "compact"
-                ? "Switch to comfortable message spacing"
-                : "Switch to compact message spacing"
-            }
-            className={`p-1.5 rounded-lg transition-colors ${
-              density === "compact"
-                ? "bg-[#6366F1] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            }`}
-          >
-            <Rows3 className="w-3.5 h-3.5" />
-          </button>
-        )}
-
-        {onExportConversation && (
-          <button
-            type="button"
-            onClick={onExportConversation}
-            aria-label="Export conversation"
-            title="Export conversation to a .txt file"
-            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
-        )}
-
         <button
           type="button"
           onClick={onToggleSearch}

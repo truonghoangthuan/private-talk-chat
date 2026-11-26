@@ -78,3 +78,34 @@ it.each([
   expect(markup).toContain(`${label}</button>`);
   expect(markup).toContain(`aria-label="${label}, jump to latest"`);
 });
+
+it("does not render epoch dividers when messages span multiple epochs", () => {
+  const baseMessage = {
+    conversation_id: "chat", sender_id: "sender",
+    sender_username: "alex", sender_display_name: "Alex", sender_avatar_url: null,
+    status: "verified" as const, attachment: null, reply_to: null,
+    is_pinned: false, pinned_at: null, pinned_by_display_name: null,
+    is_edited: false, edited_at: null, is_removed: false, removed_at: null,
+    seen_by: [],
+  };
+  const markup = renderToStaticMarkup(
+    <MessageTimeline
+      messages={[
+        { ...baseMessage, id: "m1", epoch: 1, text: "Before rotation", created_at: "2026-11-23T00:00:00Z" },
+        { ...baseMessage, id: "m2", epoch: 2, text: "After rotation", created_at: "2026-11-23T00:00:10Z" },
+      ]}
+      currentUserId="viewer"
+      highlightedMessageId={null}
+      onEditMessage={async () => {}}
+      onRemoveMessage={async () => {}}
+      onReplyMessage={() => {}}
+      onTogglePinMessage={async () => {}}
+      onJumpToMessage={() => {}}
+    />,
+  );
+
+  expect(markup).toContain("Before rotation");
+  expect(markup).toContain("After rotation");
+  expect(markup).not.toContain("Key rotated");
+  expect(markup).not.toContain("Epoch 2");
+});

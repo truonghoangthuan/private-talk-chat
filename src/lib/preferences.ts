@@ -51,20 +51,12 @@ export const saveManuallyUnreadConversationIds = manuallyUnreadStorage.save;
 
 const THEME_STORAGE_KEY = "bloop:dark-mode";
 const CLOCK_FORMAT_STORAGE_KEY = "bloop:clock-format";
-const MESSAGE_DENSITY_STORAGE_KEY = "bloop:message-density";
 const SIDEBAR_WIDTH_STORAGE_KEY = "bloop:sidebar-width";
 const COMPOSER_SEND_SHORTCUT_STORAGE_KEY = "bloop:composer-send-shortcut";
 const APP_ZOOM_STORAGE_KEY = "bloop:app-zoom-level";
 
 export type ClockFormatPreference = "12h" | "24h";
-export type MessageDensityPreference = "comfortable" | "compact";
 export type ComposerSendShortcut = "enter" | "ctrl_enter";
-
-export interface MessageDensityClasses {
-  groupedSpacing: string;
-  newGroupSpacing: string;
-  bubblePadding: string;
-}
 
 export const MIN_SIDEBAR_WIDTH = 220;
 export const MAX_SIDEBAR_WIDTH = 480;
@@ -113,42 +105,6 @@ export function saveClockFormatPreference(preference: ClockFormatPreference): vo
   } catch {
     // Storage unavailable or full; preference just won't persist this session.
   }
-}
-
-export function loadMessageDensityPreference(): MessageDensityPreference {
-  if (typeof localStorage === "undefined") return "comfortable";
-  try {
-    const raw = localStorage.getItem(MESSAGE_DENSITY_STORAGE_KEY);
-    return raw === "compact" ? "compact" : "comfortable";
-  } catch {
-    return "comfortable";
-  }
-}
-
-export function saveMessageDensityPreference(preference: MessageDensityPreference): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(MESSAGE_DENSITY_STORAGE_KEY, preference);
-  } catch {
-    // Storage unavailable or full; preference just won't persist this session.
-  }
-}
-
-export function getMessageDensityClasses(
-  density: MessageDensityPreference
-): MessageDensityClasses {
-  if (density === "compact") {
-    return {
-      groupedSpacing: "mt-0.5",
-      newGroupSpacing: "mt-2 first:mt-0",
-      bubblePadding: "px-3 py-1.5",
-    };
-  }
-  return {
-    groupedSpacing: "mt-1",
-    newGroupSpacing: "mt-4 first:mt-0",
-    bubblePadding: "px-3.5 py-2.5",
-  };
 }
 
 export function clampSidebarWidth(width: number): number {

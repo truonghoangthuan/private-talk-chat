@@ -4,8 +4,6 @@ import {
   getPasswordVisibilityToggleLabel,
   resolvePasswordInputType,
   buildConversationPreviewLabel,
-  buildConversationExportText,
-  buildConversationExportFilename,
   buildEmojiPickerOrder,
   buildQuickSwitcherResults,
   buildTimelineItems,
@@ -42,9 +40,6 @@ import {
   loadMutedConversationIds,
   loadThemePreference,
   loadClockFormatPreference,
-  loadMessageDensityPreference,
-  saveMessageDensityPreference,
-  getMessageDensityClasses,
   QUICK_EMOJIS,
   recordRecentEmoji,
   resolveComposerEscapeAction,
@@ -242,123 +237,6 @@ describe("getMessageCopyText", () => {
 
   it("returns null for blank/whitespace-only text", () => {
     expect(getMessageCopyText(makeMsg({ text: "   " }))).toBeNull();
-  });
-});
-
-describe("buildConversationExportText", () => {
-  const exportedAt = new Date("2026-11-20T12:00:00Z");
-
-  it("includes a header with the conversation title and export time", () => {
-    const text = buildConversationExportText([], "General Team Chat", exportedAt);
-    expect(text).toContain("Bloop conversation export — General Team Chat");
-    expect(text).toContain("Exported");
-    expect(text).toContain("(no messages)");
-  });
-
-  it("formats a verified text message as [timestamp] sender: text", () => {
-    const text = buildConversationExportText(
-      [makeMsg({ sender_display_name: "Alice", text: "hello world" })],
-      "DM",
-      exportedAt
-    );
-    expect(text).toMatch(/\[.+\] Alice: hello world/);
-  });
-
-  it("exports a removed message as a placeholder, never its text", () => {
-    const text = buildConversationExportText(
-      [makeMsg({ is_removed: true, status: "removed", text: null })],
-      "DM",
-      exportedAt
-    );
-    expect(text).toContain("Alice: Message removed");
-    expect(text).not.toContain("hello");
-  });
-
-  it("exports a verification-failed message as a placeholder, never its text", () => {
-    const text = buildConversationExportText(
-      [makeMsg({ status: "verification_failed", text: null })],
-      "DM",
-      exportedAt
-    );
-    expect(text).toContain("Alice: Unverified message");
-  });
-
-  it("notes an attachment by file name only, alongside any caption text", () => {
-    const text = buildConversationExportText(
-      [
-        makeMsg({
-          text: "check this out",
-          attachment: {
-            mime_type: "image/png",
-            file_name: "photo.png",
-            size_bytes: 1024,
-            media_url: "privatetalk-media://localhost/c1/m1",
-          },
-        }),
-      ],
-      "DM",
-      exportedAt
-    );
-    expect(text).toContain("check this out [Attachment: photo.png]");
-    expect(text).not.toContain("privatetalk-media://");
-  });
-
-  it("marks an edited message with an (edited) suffix", () => {
-    const text = buildConversationExportText(
-      [makeMsg({ is_edited: true, text: "fixed typo" })],
-      "DM",
-      exportedAt
-    );
-    expect(text).toContain("fixed typo (edited)");
-  });
-
-  it("preserves message order across multiple lines", () => {
-    const text = buildConversationExportText(
-      [
-        makeMsg({ id: "m1", text: "first" }),
-        makeMsg({ id: "m2", text: "second" }),
-      ],
-      "DM",
-      exportedAt
-    );
-    expect(text.indexOf("first")).toBeLessThan(text.indexOf("second"));
-  });
-
-  it("threads the use24Hour preference into exported timestamps (issue #108)", () => {
-    const text24 = buildConversationExportText(
-      [makeMsg({ text: "hello", created_at: "2026-11-20T13:30:00Z" })],
-      "DM",
-      exportedAt,
-      true
-    );
-    expect(text24).not.toMatch(/AM|PM/i);
-
-    const text12 = buildConversationExportText(
-      [makeMsg({ text: "hello", created_at: "2026-11-20T13:30:00Z" })],
-      "DM",
-      exportedAt,
-      false
-    );
-    expect(text12).toMatch(/AM|PM/i);
-  });
-});
-
-describe("buildConversationExportFilename", () => {
-  const exportedAt = new Date("2026-11-20T12:00:00Z");
-
-  it("slugifies the conversation title and appends the export date", () => {
-    expect(buildConversationExportFilename("General Team Chat!", exportedAt)).toBe(
-      "bloop-export-general-team-chat-2026-11-20.txt"
-    );
-  });
-
-  it("falls back to a generic name for an empty or punctuation-only title", () => {
-    expect(buildConversationExportFilename("🎉🎉", exportedAt)).toBe(
-      "bloop-export-conversation-2026-11-20.txt"
-    );
-    expect(buildConversationExportFilename("", exportedAt)).toBe(
-      "bloop-export-conversation-2026-11-20.txt"
-    );
   });
 });
 
@@ -1143,75 +1021,6 @@ describe("loadClockFormatPreference / saveClockFormatPreference", () => {
   it('falls back to "12h" on a corrupt/unexpected stored value', () => {
     store["bloop:clock-format"] = "not-a-valid-format";
     expect(loadClockFormatPreference()).toBe("12h");
-  });
-});
-
-describe("loadMessageDensityPreference / saveMessageDensityPreference", () => {
-  let store: Record<string, string>;
-
-  beforeEach(() => {
-    store = {};
-    (globalThis as { localStorage?: Storage }).localStorage = {
-      getItem: (key: string) => (key in store ? store[key] : null),
-      setItem: (key: string, value: string) => {
-        store[key] = value;
-      },
-      removeItem: (key: string) => {
-        delete store[key];
-      },
-      clear: () => {
-        store = {};
-      },
-      get length() {
-        return Object.keys(store).length;
-      },
-      key: (index: number) => Object.keys(store)[index] ?? null,
-    } as Storage;
-  });
-
-  afterEach(() => {
-    delete (globalThis as { localStorage?: Storage }).localStorage;
-  });
-
-  it('defaults to "comfortable" when nothing has been saved yet', () => {
-    expect(loadMessageDensityPreference()).toBe("comfortable");
-  });
-
-  it("round-trips an explicitly saved preference", () => {
-    saveMessageDensityPreference("compact");
-    expect(loadMessageDensityPreference()).toBe("compact");
-
-    saveMessageDensityPreference("comfortable");
-    expect(loadMessageDensityPreference()).toBe("comfortable");
-  });
-
-  it('falls back to "comfortable" when localStorage is unavailable', () => {
-    delete (globalThis as { localStorage?: Storage }).localStorage;
-    expect(loadMessageDensityPreference()).toBe("comfortable");
-    expect(() => saveMessageDensityPreference("compact")).not.toThrow();
-  });
-
-  it('falls back to "comfortable" on a corrupt/unexpected stored value', () => {
-    store["bloop:message-density"] = "not-a-valid-density";
-    expect(loadMessageDensityPreference()).toBe("comfortable");
-  });
-});
-
-describe("getMessageDensityClasses", () => {
-  it('"comfortable" reproduces the app\'s original, unconfigurable spacing', () => {
-    expect(getMessageDensityClasses("comfortable")).toEqual({
-      groupedSpacing: "mt-1",
-      newGroupSpacing: "mt-4 first:mt-0",
-      bubblePadding: "px-3.5 py-2.5",
-    });
-  });
-
-  it('"compact" tightens both inter-bubble spacing and internal padding', () => {
-    expect(getMessageDensityClasses("compact")).toEqual({
-      groupedSpacing: "mt-0.5",
-      newGroupSpacing: "mt-2 first:mt-0",
-      bubblePadding: "px-3 py-1.5",
-    });
   });
 });
 
@@ -3293,19 +3102,15 @@ describe("buildTimelineItems", () => {
     expect(items[2]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
   });
 
-  it("inserts Epoch N • Key rotated divider and prevents grouping across epoch boundaries", () => {
+  it("emits zero epoch dividers and groups consecutive verified same-sender messages across epochs", () => {
     const m1 = makeMsg({ id: "m1", epoch: 1, created_at: "2026-11-20T00:00:00.000Z" });
     const m2 = makeMsg({ id: "m2", epoch: 2, created_at: "2026-11-20T00:00:10.000Z" });
 
     const items = buildTimelineItems([m1, m2]);
 
-    expect(items).toHaveLength(3);
-    expect(items[1]).toMatchObject({
-      kind: "epoch_divider",
-      epoch: 2,
-      label: "Epoch 2 • Key rotated",
-    });
-    expect(items[2]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+    expect(items[1]).toMatchObject({ kind: "message", isGroupedWithPrev: true });
   });
 
   it("never groups verification_failed or removed messages", () => {
