@@ -7,7 +7,6 @@ import {
   getTimelineScrollBehavior,
   isScrolledNearBottom,
   respectReducedMotion,
-  type MessageDensityPreference,
   shouldShowScrollToBottomButton,
 } from "../../lib/ui-polish";
 import { MessageBubble } from "./MessageBubble";
@@ -23,8 +22,6 @@ interface MessageTimelineProps {
   currentUsername?: string;
   /** Render message timestamps in 24-hour time instead of 12-hour AM/PM (issue #108), forwarded to bubbles. */
   use24Hour?: boolean;
-  /** Tighter bubble spacing/padding when the "compact" message density preference is active (issue #111), forwarded to bubbles. */
-  density?: MessageDensityPreference;
   /** Whether an older page of history might still exist above what's loaded (issue #115). */
   hasMoreHistory?: boolean;
   /** Whether a "Load earlier messages" request is currently in flight (issue #115). */
@@ -64,7 +61,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   searchQuery = "",
   currentUsername = "",
   use24Hour = false,
-  density = "comfortable",
   hasMoreHistory = false,
   loadingEarlier = false,
   onLoadEarlier,
@@ -209,18 +205,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               </div>
             )}
             {timelineItems.map((item) =>
-            item.kind === "epoch_divider" ? (
-              <div
-                key={item.id}
-                className="my-4 first:mt-0 flex items-center gap-3 text-xs text-[var(--text-muted)]"
-              >
-                <div className="flex-1 h-px bg-[var(--border-hairline)]" />
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-medium">
-                  {item.label}
-                </span>
-                <div className="flex-1 h-px bg-[var(--border-hairline)]" />
-              </div>
-            ) : item.kind === "unread_divider" ? (
+            item.kind === "unread_divider" ? (
               <div
                 key={item.id}
                 className="my-4 first:mt-0 flex items-center gap-3 text-xs font-semibold text-[#6366F1]"
@@ -241,7 +226,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                 searchQuery={searchQuery}
                 currentUsername={currentUsername}
                 use24Hour={use24Hour}
-                density={density}
                 onEdit={onEditMessage}
                 onRemove={onRemoveMessage}
                 onReply={onReplyMessage}

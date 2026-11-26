@@ -38,8 +38,6 @@ import {
   saveThemePreference,
   loadClockFormatPreference,
   saveClockFormatPreference,
-  loadMessageDensityPreference,
-  saveMessageDensityPreference,
   shouldOpenConversationSearch,
   shouldOpenQuickSwitcher,
   shouldOpenShortcutsHelp,
@@ -48,10 +46,6 @@ import {
   sumUnreadExcludingMuted,
   toggleManuallyUnreadConversationId,
   toggleMutedConversationId,
-  getConversationTitle,
-  buildConversationExportText,
-  buildConversationExportFilename,
-  downloadTextFile,
   dismissMessageToast,
   loadAppZoomPreference,
   saveAppZoomPreference,
@@ -95,9 +89,6 @@ export function App() {
   );
   const [use24Hour, setUse24Hour] = useState<boolean>(
     () => loadClockFormatPreference() === "24h"
-  );
-  const [messageDensity, setMessageDensity] = useState(
-    () => loadMessageDensityPreference()
   );
   // App-wide text size preference (`Ctrl`/`Cmd` + `=`/`-`/`0`, or the
   // Profile Settings control), expressed as a percentage applied to the
@@ -179,10 +170,6 @@ export function App() {
   useEffect(() => {
     saveClockFormatPreference(use24Hour ? "24h" : "12h");
   }, [use24Hour]);
-
-  useEffect(() => {
-    saveMessageDensityPreference(messageDensity);
-  }, [messageDensity]);
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${appZoom}%`;
@@ -721,15 +708,6 @@ export function App() {
     conversations.find((c) => c.id === selectedConversationId) || null;
   const totalUnread = sumUnreadExcludingMuted(conversations, mutedConversationIds);
 
-  const handleExportConversation = () => {
-    if (!activeConversation) return;
-    const title = getConversationTitle(activeConversation, user.id);
-    const exportedAt = new Date();
-    const text = buildConversationExportText(messages, title, exportedAt, use24Hour);
-    const filename = buildConversationExportFilename(title, exportedAt);
-    downloadTextFile(filename, text);
-  };
-
   const activeTypingUsers = activeConversation
     ? (typingByConv[activeConversation.id] || []).filter(
         (t) => t.user_id !== user.id
@@ -866,11 +844,6 @@ export function App() {
                     setActiveTab("messages");
                   }}
                   onOpenGroupDrawer={() => setGroupDrawerMode("manage")}
-                  onExportConversation={handleExportConversation}
-                  density={messageDensity}
-                  onToggleDensity={() =>
-                    setMessageDensity((d) => (d === "compact" ? "comfortable" : "compact"))
-                  }
                 />
                 {searchOpen && activeTab === "messages" && (
                   <MessageSearchBar
@@ -900,7 +873,6 @@ export function App() {
                       searchQuery={searchOpen ? searchQuery : ""}
                       currentUsername={user.username}
                       use24Hour={use24Hour}
-                      density={messageDensity}
                       hasMoreHistory={hasMoreHistory}
                       loadingEarlier={loadingEarlierMessages}
                       onLoadEarlier={handleLoadEarlierMessages}
