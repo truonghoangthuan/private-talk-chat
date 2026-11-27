@@ -16,6 +16,13 @@ use super::CryptoError;
 const MSG_AEAD_INFO: &[u8] = b"privatetalk-msg-aead-v1";
 const MEDIA_AEAD_INFO: &[u8] = b"privatetalk-media-aead-v1";
 const MSG_SIG_PREFIX: &[u8] = b"privatetalk-msg-sig-v1";
+const REACTION_AEAD_INFO: &[u8] = b"privatetalk-reaction-aead-v1";
+const REACTION_SIG_PREFIX: &[u8] = b"privatetalk-reaction-sig-v1";
+
+pub const CURATED_REACTION_EMOJIS: [&str; 20] = [
+    "👍", "👎", "❤️", "😂", "😮", "😢", "😡", "🎉", "🔥", "👀",
+    "🙏", "✨", "💯", "🚀", "👏", "🤔", "🫡", "✅", "❓", "💙",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -264,4 +271,190 @@ pub fn decrypt_media_attachment(
         )
         .map(Zeroizing::new)
         .map_err(|_| DecryptionStatus::VerificationFailed)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EncryptedReactionEnvelope {
+    pub emojis: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EncryptedReactionPayload {
+    pub nonce: [u8; 12],
+    pub ciphertext: Vec<u8>,
+    pub signature: [u8; 64],
+}
+
+fn validate_reaction_emojis(emojis: &[String]) -> bool {
+    if emojis.is_empty() || emojis.len() > 20 {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(emojis.len());
+    for emoji in emojis {
+        if !CURATED_REACTION_EMOJIS.contains(&emoji.as_str()) {
+            return false;
+        }
+        if !seen.insert(emoji.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn derive_reaction_subkey(
+    epoch_key: &[u8; 32],
+    message_id: Uuid,
+    user_id: Uuid,
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mut salt = [0u8; 32];
+    salt[..16].copy_from_slice(message_id.as_bytes());
+    salt[16..].copy_from_slice(user_id.as_bytes());
+    let hk = Hkdf::<Sha256>::new(Some(&salt), epoch_key);
+    let mut key = Zeroizing::new([0u8; 32]);
+    hk.expand(REACTION_AEAD_INFO, &mut *key)
+        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+    Ok(key)
+}
+
+fn reaction_aad(conversation_id: Uuid, message_id: Uuid, user_id: Uuid, epoch: i32) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(52);
+    aad.extend_from_slice(conversation_id.as_bytes());
+    aad.extend_from_slice(message_id.as_bytes());
+    aad.extend_from_slice(user_id.as_bytes());
+    aad.extend_from_slice(&epoch.to_be_bytes());
+    aad
+}
+
+fn reaction_signature_bytes(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    user_id: Uuid,
+    epoch: i32,
+    nonce: &[u8; 12],
+    ciphertext: &[u8],
+) -> Vec<u8> {
+    let ct_hash = Sha256::digest(ciphertext);
+    let mut buf = Vec::with_capacity(REACTION_SIG_PREFIX.len() + 16 + 16 + 16 + 4 + 12 + 32);
+    buf.extend_from_slice(REACTION_SIG_PREFIX);
+    buf.extend_from_slice(conversation_id.as_bytes());
+    buf.extend_from_slice(message_id.as_bytes());
+    buf.extend_from_slice(user_id.as_bytes());
+    buf.extend_from_slice(&epoch.to_be_bytes());
+    buf.extend_from_slice(nonce);
+    buf.extend_from_slice(&ct_hash);
+    buf
+}
+
+pub fn encrypt_and_sign_reaction(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    user_id: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    sender_ed25519_priv: &[u8; 32],
+    envelope: &EncryptedReactionEnvelope,
+) -> Result<EncryptedReactionPayload, CryptoError> {
+    if !validate_reaction_emojis(&envelope.emojis) {
+        return Err(CryptoError::SerializationError);
+    }
+    let json_bytes = Zeroizing::new(
+        serde_json::to_vec(envelope).map_err(|_| CryptoError::SerializationError)?,
+    );
+    let subkey = derive_reaction_subkey(epoch_key, message_id, user_id)?;
+    let cipher = ChaCha20Poly1305::new_from_slice(&*subkey)
+        .map_err(|_| CryptoError::InvalidKeyLength)?;
+
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+
+    let aad = reaction_aad(conversation_id, message_id, user_id, epoch);
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &*json_bytes,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+
+    let sig_input = reaction_signature_bytes(
+        conversation_id,
+        message_id,
+        user_id,
+        epoch,
+        &nonce,
+        &ciphertext,
+    );
+    let signing_key = SigningKey::from_bytes(sender_ed25519_priv);
+    let signature = signing_key.sign(&sig_input).to_bytes();
+
+    Ok(EncryptedReactionPayload {
+        nonce,
+        ciphertext,
+        signature,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_decrypt_reaction(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    user_id: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    sender_ed25519_pub: &[u8; 32],
+    nonce: &[u8],
+    ciphertext: &[u8],
+    signature: &[u8],
+) -> Result<EncryptedReactionEnvelope, DecryptionStatus> {
+    let Ok(nonce_arr): Result<[u8; 12], _> = nonce.try_into() else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(sig_arr): Result<[u8; 64], _> = signature.try_into() else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(verifying_key) = VerifyingKey::from_bytes(sender_ed25519_pub) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let sig = Signature::from_bytes(&sig_arr);
+    let sig_input = reaction_signature_bytes(
+        conversation_id,
+        message_id,
+        user_id,
+        epoch,
+        &nonce_arr,
+        ciphertext,
+    );
+    if verifying_key.verify(&sig_input, &sig).is_err() {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+
+    let Ok(subkey) = derive_reaction_subkey(epoch_key, message_id, user_id) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(cipher) = ChaCha20Poly1305::new_from_slice(&*subkey) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let aad = reaction_aad(conversation_id, message_id, user_id, epoch);
+    let Ok(plain) = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_arr),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .map(Zeroizing::new)
+    else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+
+    let Ok(envelope) = serde_json::from_slice::<EncryptedReactionEnvelope>(&plain) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    if !validate_reaction_emojis(&envelope.emojis) {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    Ok(envelope)
 }

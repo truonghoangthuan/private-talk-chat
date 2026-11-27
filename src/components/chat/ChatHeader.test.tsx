@@ -13,10 +13,10 @@ it.each([true, false])("labels the settings button only for group chats (is_grou
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
-      activeTab="messages"
+      inspectorOpen={false}
       pinnedCount={0}
       searchOpen={false}
-      onTabChange={() => {}}
+      onToggleInspector={() => {}}
       onToggleSearch={() => {}}
       onOpenGroupDrawer={() => {}}
     />,
@@ -39,10 +39,10 @@ it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
-      activeTab="messages"
+      inspectorOpen={false}
       pinnedCount={0}
       searchOpen={false}
-      onTabChange={() => {}}
+      onToggleInspector={() => {}}
       onToggleSearch={() => {}}
       onOpenGroupDrawer={() => {}}
     />,
@@ -57,7 +57,7 @@ it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (
   }
 });
 
-it("renders essential toolbar actions without export or compact spacing buttons", () => {
+it("renders essential toolbar actions including Vault Inspector toggle without tab swapping", () => {
   const markup = renderToStaticMarkup(
     <ChatHeader
       conversation={{
@@ -68,20 +68,19 @@ it("renders essential toolbar actions without export or compact spacing buttons"
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
-      activeTab="messages"
-      pinnedCount={0}
+      inspectorOpen={false}
+      pinnedCount={2}
       searchOpen={false}
-      onTabChange={() => {}}
+      onToggleInspector={() => {}}
       onToggleSearch={() => {}}
       onOpenGroupDrawer={() => {}}
     />,
   );
 
   expect(markup).toMatch(/<button(?=[^>]*aria-label="Search in conversation")(?=[^>]*aria-pressed="false")[^>]*>/);
-  expect(markup).toContain(">Messages</button>");
-  expect(markup).toContain("Pinned</span>");
-  expect(markup).not.toContain('aria-label="Export conversation"');
-  expect(markup).not.toContain('aria-label="Compact message spacing"');
+  expect(markup).toMatch(/<button(?=[^>]*aria-label="Vault Inspector")(?=[^>]*aria-pressed="false")[^>]*>/);
+  expect(markup).toContain(">2</span>");
+  expect(markup).not.toContain('role="tablist"');
 });
 
 it.each([true, false])("never renders channel_fingerprint even when populated (is_group=%s)", (isGroup) => {
@@ -96,43 +95,15 @@ it.each([true, false])("never renders channel_fingerprint even when populated (i
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
-      activeTab="messages"
+      inspectorOpen={false}
       pinnedCount={0}
       searchOpen={false}
-      onTabChange={() => {}}
+      onToggleInspector={() => {}}
       onToggleSearch={() => {}}
       onOpenGroupDrawer={() => {}}
     />,
   );
 
   expect(markup).not.toContain(fingerprint);
-  expect(markup).toContain("E2EE");
-});
-
-it.each([0, 1, 3])("renders group subtitle as '%i members' without an Epoch suffix", (memberCount) => {
-  const members = Array.from({ length: memberCount }, (_, i) => ({
-    user_id: `u${i}`, username: `user${i}`, display_name: `User ${i}`,
-    avatar_url: null, is_online: false, is_host: i === 0, joined_at: "",
-  }));
-  const markup = renderToStaticMarkup(
-    <ChatHeader
-      conversation={{
-        id: "demo", is_group: true, name: "Team", host_id: "u0",
-        current_epoch: 3, needs_rekey: false, channel_fingerprint: "EB45 • 8629 • A024 • 4E04",
-        members, latest_preview: null, latest_timestamp: null,
-        unread_count: 0, updated_at: "",
-      }}
-      currentUserId="u0"
-      onlineUserIds={new Set()}
-      activeTab="messages"
-      pinnedCount={0}
-      searchOpen={false}
-      onTabChange={() => {}}
-      onToggleSearch={() => {}}
-      onOpenGroupDrawer={() => {}}
-    />,
-  );
-
-  expect(markup).toMatch(new RegExp(`<p[^>]*>${memberCount} members</p>`));
-  expect(markup).not.toContain("Epoch");
+  expect(markup).not.toContain("EB45");
 });

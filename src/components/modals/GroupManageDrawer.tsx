@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Crown, LogOut, Search, UserMinus, UserPlus, X } from "lucide-react";
 import type { ContactDto, ConversationDto } from "../../lib/types";
 import {
@@ -41,6 +41,18 @@ export function GroupManageDrawer({
   const [confirmingRemoveUserId, setConfirmingRemoveUserId] = useState<string | null>(null);
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [contactQuery, setContactQuery] = useState("");
+  const titleId = useId();
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   const isHost = conversation?.host_id === currentUserId;
   const existingMemberIds = new Set(
@@ -91,14 +103,25 @@ export function GroupManageDrawer({
   };
 
   return (
-    <div className="animate-fade-in fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex justify-end">
-      <div className="animate-slide-in-right w-full max-w-sm h-full bg-[var(--bg-surface)] border-l border-[var(--border-hairline)] p-5 flex flex-col">
+    <div
+      className="animate-fade-in fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex justify-end"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+        className="animate-slide-in-right w-full max-w-sm h-full bg-[var(--bg-surface)] border-l border-[var(--border-hairline)] p-5 flex flex-col"
+      >
         <div className="flex items-center justify-between mb-5">
-          <h2 className="text-base font-semibold">
+          <h2 id={titleId} className="text-base font-semibold">
             {mode === "create" ? "New Group Chat" : "Group Settings"}
           </h2>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close group dialog"
             className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
           >
             <X className="w-4 h-4" />
@@ -122,7 +145,7 @@ export function GroupManageDrawer({
                 value={groupName}
                 onChange={(e) => setGroupName(e.target.value)}
                 placeholder="Project Vault"
-                className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+                className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
               />
             </div>
 
@@ -154,7 +177,7 @@ export function GroupManageDrawer({
                     value={contactQuery}
                     onChange={(e) => setContactQuery(e.target.value)}
                     placeholder="Filter contacts..."
-                    className="w-full pl-8 pr-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+                    className="w-full pl-8 pr-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
                   />
                 </div>
               )}
@@ -194,7 +217,7 @@ export function GroupManageDrawer({
             <button
               type="submit"
               disabled={busy}
-              className="w-full py-2.5 rounded-xl bg-[#6366F1] text-white text-xs font-medium hover:bg-[#6366F1]/90 disabled:opacity-50"
+              className="w-full py-2.5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-medium hover:bg-[var(--accent-primary)]/90 disabled:opacity-50"
             >
               {busy ? "Creating Group..." : "Create Encrypted Group"}
             </button>
@@ -207,12 +230,12 @@ export function GroupManageDrawer({
                   type="text"
                   value={groupName}
                   onChange={(e) => setGroupName(e.target.value)}
-                  className="flex-1 px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+                  className="flex-1 px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
                 />
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-3 py-2 rounded-xl bg-[#6366F1] text-white text-xs font-medium"
+                  className="px-3 py-2 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-medium"
                 >
                   Rename
                 </button>
@@ -239,7 +262,7 @@ export function GroupManageDrawer({
                           {m.display_name}
                         </span>
                         {m.is_host && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#6366F1]/15 text-[#6366F1] text-xs">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs">
                             <Crown className="w-3 h-3" />
                             Host
                           </span>
@@ -303,7 +326,7 @@ export function GroupManageDrawer({
                         value={contactQuery}
                         onChange={(e) => setContactQuery(e.target.value)}
                         placeholder="Filter contacts..."
-                        className="w-full pl-8 pr-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+                        className="w-full pl-8 pr-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
                       />
                     </div>
                   )}
@@ -320,7 +343,7 @@ export function GroupManageDrawer({
                           type="button"
                           onClick={() => onAddMember(conversation.id, c.id)}
                           disabled={busy}
-                          className="px-2 py-1 rounded-lg bg-[#6366F1]/15 hover:bg-[var(--bg-hover)] text-[#6366F1] text-xs font-medium flex items-center gap-1"
+                          className="px-2 py-1 rounded-lg bg-[var(--accent-primary)]/15 hover:bg-[var(--bg-hover)] text-[var(--accent-text)] text-xs font-medium flex items-center gap-1"
                         >
                           <UserPlus className="w-3 h-3" />
                           Add

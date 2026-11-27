@@ -75,6 +75,10 @@ fn windows_dpapi_session_roundtrip_and_tamper_rejection() {
         x25519_private_key: [0x11u8; 32],
         ed25519_private_key: [0x22u8; 32],
         cached_epoch_keys: cached,
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     };
 
     save_session_to_path(&session_path, &original).expect("dpapi save");

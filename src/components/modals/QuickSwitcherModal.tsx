@@ -144,11 +144,11 @@ export function QuickSwitcherModal({
                   onMouseEnter={() => setActiveIndex(index)}
                   className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${
                     index === activeIndex
-                      ? "bg-[#6366F1]/10 text-[#6366F1]"
+                      ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
                       : "hover:bg-[var(--bg-hover)]"
                   }`}
                 >
-                  <span className="w-7 h-7 rounded-full bg-[#6366F1]/20 text-[#6366F1] text-xs font-semibold flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0">
                     {conv.is_group ? <Users className="w-3.5 h-3.5" /> : title.slice(0, 2).toUpperCase()}
                   </span>
                   <span className="flex-1 min-w-0">
@@ -160,7 +160,7 @@ export function QuickSwitcherModal({
                     )}
                   </span>
                   {conv.unread_count > 0 && (
-                    <span className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-[#6366F1] text-white text-xs font-bold flex items-center justify-center">
+                    <span className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)] text-white text-xs font-bold flex items-center justify-center">
                       {conv.unread_count > 99 ? "99+" : conv.unread_count}
                     </span>
                   )}

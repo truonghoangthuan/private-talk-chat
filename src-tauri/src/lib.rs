@@ -57,11 +57,14 @@ pub fn handle_media_protocol(
     state: &AppState,
     uri_path: &str,
 ) -> Response<Vec<u8>> {
-    if state.active_session().is_err() {
-        return Response::builder()
-            .status(StatusCode::FORBIDDEN)
-            .body(Vec::new())
-            .expect("valid response");
+    match state.active_session() {
+        Ok(sess) if !sess.is_locked => {}
+        _ => {
+            return Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .body(Vec::new())
+                .expect("valid response");
+        }
     }
 
     if is_avatar_uri_path(uri_path) {
@@ -121,27 +124,71 @@ pub fn run() {
         .manage(AppState::from_env())
         .setup(|app| {
             platform::taskbar::apply_main_window_icons(app.handle());
+            let _ = platform::tray::setup_system_tray(app.handle());
+            let app_handle = app.handle().clone();
+            use tauri_plugin_notification::NotificationExt;
+            let _ = app.notification().on_action(move |action| {
+                let Some(notif) = action.notification() else {
+                    return;
+                };
+                let toast_id = notif.id();
+                let state = app_handle.state::<AppState>();
+                let conv_id = state
+                    .toast_conversations
+                    .lock()
+                    .expect("toast map mutex")
+                    .get(&toast_id)
+                    .copied();
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                if let Some(cid) = conv_id {
+                    let _ = app_handle.emit(
+                        "notification:open_conversation",
+                        serde_json::json!({ "conversation_id": cid.to_string() }),
+                    );
+                }
+            });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(focused) = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(focused) => {
                 let _ = window.emit(
                     "window:focus_changed",
                     serde_json::json!({ "focused": focused }),
                 );
             }
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let state = window.state::<AppState>();
+                let quitting = state.quitting.load(std::sync::atomic::Ordering::SeqCst);
+                let close_to_tray = state
+                    .preferences
+                    .lock()
+                    .expect("preferences mutex")
+                    .close_to_tray;
+                if !quitting && close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            _ => {}
         })
         .register_asynchronous_uri_scheme_protocol("privatetalk-media", |ctx, request, responder| {
             let app_handle = ctx.app_handle().clone();
             let state = app_handle.state::<AppState>();
-            if state.active_session().is_err() {
-                responder.respond(
-                    Response::builder()
-                        .status(StatusCode::FORBIDDEN)
-                        .body(Vec::new())
-                        .expect("valid response"),
-                );
-                return;
+            match state.active_session() {
+                Ok(sess) if !sess.is_locked => {}
+                _ => {
+                    responder.respond(
+                        Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(Vec::new())
+                            .expect("valid response"),
+                    );
+                    return;
+                }
             }
             let uri_path = request.uri().path();
             if is_avatar_uri_path(uri_path) {
@@ -231,8 +278,13 @@ pub fn run() {
             commands::auth::auth_register,
             commands::auth::auth_login,
             commands::auth::auth_restore_session,
+            commands::auth::auth_lock_session,
+            commands::auth::auth_unlock_session,
             commands::auth::auth_logout,
+            commands::auth::avatar_preview_file,
             commands::auth::profile_update,
+            commands::preferences_get,
+            commands::preferences_update,
             commands::contacts::contact_add_by_username,
             commands::contacts::contact_list,
             commands::conversations::conversation_list,
@@ -242,6 +294,7 @@ pub fn run() {
             commands::conversations::conversation_add_group_member,
             commands::conversations::conversation_remove_group_member,
             commands::conversations::conversation_leave_group,
+            commands::conversations::conversation_mark_all_read,
             commands::messages::message_load_initial,
             commands::messages::message_list,
             commands::messages::message_send,
@@ -250,6 +303,7 @@ pub fn run() {
             commands::messages::message_pin,
             commands::messages::message_unpin,
             commands::messages::message_list_pinned,
+            commands::messages::message_toggle_reaction,
             commands::messages::message_mark_seen,
             commands::messages::message_save_attachment,
             commands::messages::message_copy_image,

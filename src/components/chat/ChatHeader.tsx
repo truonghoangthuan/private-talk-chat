@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import { Lock, Pin, Search, Settings2, Users } from "lucide-react";
+import { Lock, PanelRight, Search, Settings2, Users } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
 
 interface ChatHeaderProps {
   conversation: ConversationDto;
   currentUserId: string;
   onlineUserIds: Set<string>;
-  activeTab: "messages" | "pinned";
+  inspectorOpen: boolean;
   pinnedCount: number;
   searchOpen: boolean;
-  onTabChange: (tab: "messages" | "pinned") => void;
+  onToggleInspector: () => void;
   onToggleSearch: () => void;
   onOpenGroupDrawer: () => void;
 }
@@ -18,10 +18,10 @@ export function ChatHeader({
   conversation,
   currentUserId,
   onlineUserIds,
-  activeTab,
+  inspectorOpen,
   pinnedCount,
   searchOpen,
-  onTabChange,
+  onToggleInspector,
   onToggleSearch,
   onOpenGroupDrawer,
 }: ChatHeaderProps) {
@@ -53,7 +53,7 @@ export function ChatHeader({
     : "Offline";
 
   return (
-    <header className="h-14 shrink-0 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex items-center justify-between">
+    <header className="h-14 shrink-0 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
       <div className="flex items-center gap-3 min-w-0">
         <div className="relative">
           {!conversation.is_group && peer?.avatar_url && !avatarFailed ? (
@@ -64,7 +64,7 @@ export function ChatHeader({
               className="w-9 h-9 rounded-full object-cover"
             />
           ) : (
-            <div aria-hidden="true" className="w-9 h-9 rounded-full bg-[#6366F1]/15 text-[#6366F1] text-xs font-semibold flex items-center justify-center">
+            <div aria-hidden="true" className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
               {conversation.is_group ? (
                 <Users className="w-4 h-4" />
               ) : (
@@ -75,7 +75,7 @@ export function ChatHeader({
           <span
             aria-hidden="true"
             className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
-              isOnline ? "bg-[#10B981]" : "bg-slate-500"
+              isOnline ? "bg-[var(--status-online)]" : "bg-slate-500"
             }`}
           />
         </div>
@@ -84,7 +84,7 @@ export function ChatHeader({
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold truncate">{title}</h2>
             <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#10B981]/10 text-[#10B981] text-xs font-medium"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-online)]/10 text-[var(--status-online)] text-xs font-medium"
               title="End-to-End Encrypted with ChaCha20-Poly1305 & Ed25519"
             >
               <Lock className="w-3 h-3" />
@@ -104,66 +104,50 @@ export function ChatHeader({
           title="Search in conversation"
           className={`p-1.5 rounded-lg transition-colors ${
             searchOpen
-              ? "bg-[#6366F1] text-white"
+              ? "bg-[var(--accent-primary)] text-white"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           }`}
         >
           <Search className="w-3.5 h-3.5" />
         </button>
 
-        <div
-          role="tablist"
-          aria-label="Conversation view"
-          className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "messages"}
-            onClick={() => onTabChange("messages")}
-            className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-              activeTab === "messages"
-                ? "bg-[#6366F1] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            Messages
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "pinned"}
-            onClick={() => onTabChange("pinned")}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium transition-colors ${
-              activeTab === "pinned"
-                ? "bg-[#6366F1] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Pin className="w-3 h-3" />
-            <span>Pinned</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[11px] font-semibold ${
-                activeTab === "pinned"
-                  ? "bg-white/20 text-white"
-                  : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
-              }`}
-            >
-              {pinnedCount}
-            </span>
-          </button>
-        </div>
-
         {conversation.is_group && (
           <button
             type="button"
             onClick={onOpenGroupDrawer}
-            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[#6366F1]/50 hover:bg-[var(--bg-hover)] text-xs font-medium flex items-center gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-hover)] text-xs font-medium flex items-center gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
           >
             <Settings2 aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
             Group Settings
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={onToggleInspector}
+          aria-label="Vault Inspector"
+          aria-pressed={inspectorOpen}
+          title={inspectorOpen ? "Close Vault Inspector" : "Open Vault Inspector"}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+            inspectorOpen
+              ? "bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white"
+              : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <PanelRight aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
+          <span>Inspector</span>
+          {pinnedCount > 0 && (
+            <span
+              className={`px-1.5 rounded-full text-[11px] font-semibold ${
+                inspectorOpen
+                  ? "bg-white/20 text-white"
+                  : "bg-[var(--bg-surface-elevated)] text-[var(--text-muted)]"
+              }`}
+            >
+              {pinnedCount}
+            </span>
+          )}
+        </button>
       </div>
     </header>
   );

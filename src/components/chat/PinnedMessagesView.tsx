@@ -9,6 +9,7 @@ interface PinnedMessagesViewProps {
   currentUserId: string;
   onJumpToMessage: (messageId: string) => void;
   onUnpinMessage: (messageId: string) => Promise<void>;
+  compact?: boolean;
 }
 
 export function PinnedMessagesView({
@@ -16,13 +17,14 @@ export function PinnedMessagesView({
   currentUserId,
   onJumpToMessage,
   onUnpinMessage,
+  compact = false,
 }: PinnedMessagesViewProps) {
   const [query, setQuery] = useState("");
 
   if (pinnedMessages.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-        <div className="w-10 h-10 rounded-xl bg-[#6366F1]/10 text-[#6366F1] flex items-center justify-center mb-3">
+      <div className={`flex-1 flex flex-col items-center justify-center text-center ${compact ? "p-4" : "p-8"}`}>
+        <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)]/10 text-[var(--accent-text)] flex items-center justify-center mb-3">
           <Pin className="w-5 h-5" />
         </div>
         <p className="text-sm font-medium text-[var(--text-primary)]">
@@ -38,7 +40,7 @@ export function PinnedMessagesView({
   const filteredMessages = filterPinnedMessages(pinnedMessages, query);
 
   return (
-    <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+    <div className={`flex-1 overflow-y-auto space-y-3 ${compact ? "px-2 py-1" : "px-5 py-4"}`}>
       {(pinnedMessages.length > 1 || query !== "") && (
         <div className="relative pb-1">
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -48,7 +50,7 @@ export function PinnedMessagesView({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter pinned messages..."
             aria-label="Filter pinned messages"
-            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
           />
           <span role="status" className="sr-only">
             {`${filteredMessages.length} pinned ${filteredMessages.length === 1 ? "message" : "messages"}`}
@@ -83,7 +85,7 @@ export function PinnedMessagesView({
                 {message.is_edited && (
                   <span className="italic text-[var(--text-muted)]">Edited</span>
                 )}
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#6366F1]/10 text-[#6366F1] font-medium">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/10 text-[var(--accent-text)] font-medium">
                   <Pin className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span className="[overflow-wrap:anywhere]">Pinned by {entry.pinned_by_display_name}</span>
                 </span>
@@ -93,7 +95,7 @@ export function PinnedMessagesView({
                 <button
                   type="button"
                   onClick={() => onJumpToMessage(entry.message_id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-hairline)] hover:border-[#6366F1]/50 hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)]"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)]"
                 >
                   Jump to message
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -111,7 +113,7 @@ export function PinnedMessagesView({
             </div>
 
             {message.text && (
-              <p className="text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
+              <p className="text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words select-text">
                 {message.text}
               </p>
             )}

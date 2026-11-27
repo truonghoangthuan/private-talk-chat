@@ -95,3 +95,13 @@
     - **Seen Receipts**: Compact overlapping `16px` avatar stack aligned under the latest message each participant has seen (`"Seen by Alice, Bob • 14:05"` tooltip on hover).
     - **Removed & Edited States**: Edited messages show a subtle `"Edited"` label beside the timestamp; removed messages display a minimal frosted pill (`"Message removed"`) with no media or original text remnants.
     - **Security Verification Banner**: Any message failing signature or AEAD verification renders a distinct red lock alert banner (`"Verification failed — content blocked"`).
+
+---
+
+## 009-sealed-vault-ux-overhaul Extensions
+
+- **Session Restore & Quick Lock**: `auth_restore_session` returns `SessionRestoreDto` (`"unauthenticated" | "locked" | "unlocked"`). `auth_lock_session` zeroizes private/epoch keys in RAM and `session.dpapi` and clears caches (`< 200 ms`); `auth_unlock_session` unwraps keys via `Argon2id` + `ChaCha20-Poly1305` (or `auth_login_core` fallback). While locked, `ensure_active_session()` returns `SESSION_LOCKED` and `privatetalk-media://` returns `403 FORBIDDEN`.
+- **Preferences & Mute Sync**: `preferences_get` and `preferences_update` manage `preferences.json` (`notification_privacy`: `"sealed" | "sender_only" | "full_preview"`, `close_to_tray`: `bool`) and `DpapiProtectedSession.muted_conversation_ids`, refreshing the taskbar unread badge.
+- **Bulk Read & Avatar Preview**: `conversation_mark_all_read` invokes `public.mark_all_conversations_read()` in one RPC; `avatar_preview_file` validates `<= 5 MB` PNG/JPEG/WEBP magic bytes and returns a `data:` URL.
+- **E2EE Reactions**: `message_toggle_reaction` encrypts & signs `EncryptedReactionEnvelope` (`CURATED_REACTION_EMOJIS`, max 20 distinct emojis per message) and returns `Vec<ReactionSummaryDto>`.
+- **Events**: `realtime:reactions_changed`, `session:locked`, `notification:open_conversation`.

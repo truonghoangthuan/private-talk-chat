@@ -240,6 +240,10 @@ async fn t005_concurrent_lock_and_dpapi_session_preservation() {
         x25519_private_key: [1u8; 32],
         ed25519_private_key: [2u8; 32],
         cached_epoch_keys: HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     };
     save_session_to_path(&session_path, &session).expect("dpapi save");
     let before_bytes = std::fs::read(&session_path).expect("read dpapi");

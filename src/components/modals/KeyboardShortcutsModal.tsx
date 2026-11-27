@@ -32,7 +32,7 @@ export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps)
       >
         <div className="flex shrink-0 items-center justify-between mb-5">
           <h2 className="text-base font-semibold inline-flex items-center gap-2">
-            <Keyboard className="w-4 h-4 text-[#6366F1]" />
+            <Keyboard className="w-4 h-4 text-[var(--accent-text)]" />
             Keyboard Shortcuts
           </h2>
           <button

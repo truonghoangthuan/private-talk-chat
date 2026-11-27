@@ -19,6 +19,14 @@ pub struct DpapiProtectedSession {
     pub x25519_private_key: [u8; 32],
     pub ed25519_private_key: [u8; 32],
     pub cached_epoch_keys: HashMap<String, [u8; 32]>,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default)]
+    pub wrapped_priv_keys: Option<Vec<u8>>,
+    #[serde(default)]
+    pub kdf_salt: Option<Vec<u8>>,
+    #[serde(default)]
+    pub muted_conversation_ids: Vec<Uuid>,
 }
 
 impl Drop for DpapiProtectedSession {
@@ -28,6 +36,12 @@ impl Drop for DpapiProtectedSession {
         self.supabase_refresh_token.zeroize();
         self.x25519_private_key.zeroize();
         self.ed25519_private_key.zeroize();
+        if let Some(ref mut wrapped) = self.wrapped_priv_keys {
+            wrapped.zeroize();
+        }
+        if let Some(ref mut salt) = self.kdf_salt {
+            salt.zeroize();
+        }
         for key in self.cached_epoch_keys.values_mut() {
             key.zeroize();
         }

@@ -335,6 +335,10 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         x25519_private_key: id_keys.x25519_private,
         ed25519_private_key: id_keys.ed25519_private,
         cached_epoch_keys,
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,
@@ -515,6 +519,10 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
         x25519_private_key: [1u8; 32],
         ed25519_private_key: [2u8; 32],
         cached_epoch_keys: HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     });
 
     // Pass 1: m1 already read, m2 unread -> returns Ok(true), sends Prefer: resolution=ignore-duplicates for m2 only
@@ -707,6 +715,10 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
         x25519_private_key: me_keys.x25519_private,
         ed25519_private_key: me_keys.ed25519_private,
         cached_epoch_keys: std::collections::HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     });
 
     let list = conversation_list_core(&state).await.expect("conversation_list_core");

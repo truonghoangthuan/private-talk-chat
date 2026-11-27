@@ -5,11 +5,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   ContactDto,
   ConversationDto,
+  DesktopPreferencesDto,
   InitialConversationLoadDto,
   MessageDto,
+  NotificationPrivacyMode,
   PastedAttachmentInput,
   PinnedMessageDto,
+  ReactionSummaryDto,
   SeenReceiptDto,
+  SessionRestoreDto,
   TypingUserDto,
   UpdateStatusDto,
   UserProfileDto,
@@ -28,9 +32,30 @@ export const tauriClient = {
     invoke<UserProfileDto>("auth_login", { username, password }),
 
   authRestoreSession: () =>
-    invoke<UserProfileDto | null>("auth_restore_session"),
+    invoke<SessionRestoreDto>("auth_restore_session"),
+
+  authLockSession: () => invoke<SessionRestoreDto>("auth_lock_session"),
+
+  authUnlockSession: (password: string) =>
+    invoke<SessionRestoreDto>("auth_unlock_session", { password }),
 
   authLogout: () => invoke<void>("auth_logout"),
+
+  avatarPreviewFile: (filePath: string) =>
+    invoke<string>("avatar_preview_file", { filePath }),
+
+  preferencesGet: () => invoke<DesktopPreferencesDto>("preferences_get"),
+
+  preferencesUpdate: (opts: {
+    notificationPrivacy?: NotificationPrivacyMode;
+    closeToTray?: boolean;
+    mutedConversationIds?: string[];
+  }) =>
+    invoke<DesktopPreferencesDto>("preferences_update", {
+      notificationPrivacy: opts.notificationPrivacy,
+      closeToTray: opts.closeToTray,
+      mutedConversationIds: opts.mutedConversationIds,
+    }),
 
   profileUpdate: (displayName?: string, avatarFilePath?: string) =>
     invoke<UserProfileDto>("profile_update", {
@@ -80,6 +105,9 @@ export const tauriClient = {
   conversationLeaveGroup: (conversationId: string) =>
     invoke<void>("conversation_leave_group", { conversationId }),
 
+  conversationMarkAllRead: () =>
+    invoke<number>("conversation_mark_all_read"),
+
   // Messaging, Typing, Seen Receipts
   messageLoadInitial: (conversationId: string, limit = 50) =>
     invoke<InitialConversationLoadDto>("message_load_initial", {
@@ -123,6 +151,17 @@ export const tauriClient = {
 
   messageListPinned: (conversationId: string) =>
     invoke<PinnedMessageDto[]>("message_list_pinned", { conversationId }),
+
+  messageToggleReaction: (
+    conversationId: string,
+    messageId: string,
+    emoji: string
+  ) =>
+    invoke<ReactionSummaryDto[]>("message_toggle_reaction", {
+      conversationId,
+      messageId,
+      emoji,
+    }),
 
   messageMarkSeen: (conversationId: string, upToMessageId: string) =>
     invoke<void>("message_mark_seen", {
@@ -218,6 +257,35 @@ export const tauriClient = {
     cb: (payload: { conversation_id: string }) => void
   ): Promise<UnlistenFn> =>
     listen("realtime:pins_changed", (e) =>
+      cb(e.payload as { conversation_id: string })
+    ),
+
+  onReactionsChanged: (
+    cb: (payload: {
+      conversation_id: string;
+      message_id: string;
+      reactions: ReactionSummaryDto[];
+    }) => void
+  ): Promise<UnlistenFn> =>
+    listen("realtime:reactions_changed", (e) =>
+      cb(
+        e.payload as {
+          conversation_id: string;
+          message_id: string;
+          reactions: ReactionSummaryDto[];
+        }
+      )
+    ),
+
+  onSessionLocked: (
+    cb: (payload: SessionRestoreDto) => void
+  ): Promise<UnlistenFn> =>
+    listen("session:locked", (e) => cb(e.payload as SessionRestoreDto)),
+
+  onNotificationOpenConversation: (
+    cb: (payload: { conversation_id: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen("notification:open_conversation", (e) =>
       cb(e.payload as { conversation_id: string })
     ),
 

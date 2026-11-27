@@ -54,6 +54,7 @@ const CLOCK_FORMAT_STORAGE_KEY = "bloop:clock-format";
 const SIDEBAR_WIDTH_STORAGE_KEY = "bloop:sidebar-width";
 const COMPOSER_SEND_SHORTCUT_STORAGE_KEY = "bloop:composer-send-shortcut";
 const APP_ZOOM_STORAGE_KEY = "bloop:app-zoom-level";
+const VAULT_INSPECTOR_STORAGE_KEY = "bloop:vault-inspector-open";
 
 export type ClockFormatPreference = "12h" | "24h";
 export type ComposerSendShortcut = "enter" | "ctrl_enter";
@@ -183,5 +184,23 @@ export function saveAppZoomPreference(zoom: number): void {
     localStorage.setItem(APP_ZOOM_STORAGE_KEY, String(clampAppZoomLevel(zoom)));
   } catch {
     // Storage unavailable or full; the zoom preference just won't persist this session.
+  }
+}
+
+export function loadVaultInspectorOpen(): boolean {
+  if (typeof localStorage === "undefined") return false;
+  try {
+    return localStorage.getItem(VAULT_INSPECTOR_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveVaultInspectorOpen(open: boolean): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(VAULT_INSPECTOR_STORAGE_KEY, open ? "true" : "false");
+  } catch {
+    // Storage unavailable or full; preference just won't persist this session.
   }
 }

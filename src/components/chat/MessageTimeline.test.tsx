@@ -51,7 +51,7 @@ it("gives the earlier-history button a themed keyboard focus outline", () => {
         epoch: 1, status: "verified", text: "Hello", attachment: null, reply_to: null,
         is_pinned: false, pinned_at: null, pinned_by_display_name: null,
         is_edited: false, edited_at: null, is_removed: false, removed_at: null,
-        created_at: "2026-11-23T00:00:00Z", seen_by: [],
+        created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [],
       }]}
       currentUserId="viewer"
       highlightedMessageId={null}
@@ -87,6 +87,7 @@ it("does not render epoch dividers when messages span multiple epochs", () => {
     is_pinned: false, pinned_at: null, pinned_by_display_name: null,
     is_edited: false, edited_at: null, is_removed: false, removed_at: null,
     seen_by: [],
+    reactions: [],
   };
   const markup = renderToStaticMarkup(
     <MessageTimeline
@@ -108,4 +109,27 @@ it("does not render epoch dividers when messages span multiple epochs", () => {
   expect(markup).toContain("After rotation");
   expect(markup).not.toContain("Key rotated");
   expect(markup).not.toContain("Epoch 2");
+});
+
+it("renders calendar date dividers and select-text message content", () => {
+  const markup = renderToStaticMarkup(
+    <MessageTimeline
+      messages={[{
+        id: "m1", conversation_id: "chat", sender_id: "sender",
+        sender_username: "alex", sender_display_name: "Alex", sender_avatar_url: null,
+        epoch: 1, status: "verified", text: "Copyable word", attachment: null, reply_to: null,
+        is_pinned: false, pinned_at: null, pinned_by_display_name: null,
+        is_edited: false, edited_at: null, is_removed: false, removed_at: null,
+        created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [],
+      }]}
+      currentUserId="viewer"
+      highlightedMessageId={null}
+      onEditMessage={async () => {}}
+      onRemoveMessage={async () => {}}
+      onReplyMessage={() => {}}
+      onTogglePinMessage={async () => {}}
+      onJumpToMessage={() => {}}
+    />,
+  );
+  expect(markup).toContain("select-text");
 });

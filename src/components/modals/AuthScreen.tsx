@@ -27,13 +27,13 @@ const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
 const PASSWORD_STRENGTH_BAR_COLOR: Record<1 | 2 | 3 | 4, string> = {
   1: "bg-[#EF4444]",
   2: "bg-[#F59E0B]",
-  3: "bg-[#6366F1]",
+  3: "bg-[var(--accent-primary)]",
   4: "bg-[#10B981]",
 };
 const PASSWORD_STRENGTH_TEXT_COLOR: Record<1 | 2 | 3 | 4, string> = {
   1: "text-[#EF4444]",
   2: "text-[#F59E0B]",
-  3: "text-[#6366F1]",
+  3: "text-[var(--accent-text)]",
   4: "text-[#10B981]",
 };
 
@@ -121,7 +121,7 @@ export function AuthScreen({
             }}
             className={`py-1.5 text-xs font-medium rounded-lg transition-colors ${
               mode === "login"
-                ? "bg-[#6366F1] text-white"
+                ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -135,7 +135,7 @@ export function AuthScreen({
             }}
             className={`py-1.5 text-xs font-medium rounded-lg transition-colors ${
               mode === "register"
-                ? "bg-[#6366F1] text-white"
+                ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -154,7 +154,7 @@ export function AuthScreen({
               onChange={(e) => setUsername(e.target.value)}
               placeholder="alice_vance"
               autoFocus
-              className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+              className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
             />
           </div>
 
@@ -168,7 +168,7 @@ export function AuthScreen({
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="Alice Vance"
-                className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+                className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
               />
             </div>
           )}
@@ -183,7 +183,7 @@ export function AuthScreen({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"
-                className="w-full px-3 py-2 pr-10 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+                className="w-full px-3 py-2 pr-10 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
               />
               <button
                 type="button"
@@ -232,7 +232,7 @@ export function AuthScreen({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-2.5 rounded-xl bg-[#6366F1] hover:bg-[#6366F1]/90 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+            className="w-full py-2.5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/90 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
           >
             <Lock className="w-4 h-4" />
             {submitting
@@ -278,7 +278,7 @@ export function AuthScreen({
                 <button
                   type="button"
                   onClick={onInstallUpdate}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6366F1] text-white font-medium hover:bg-[#6366F1]/90"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--accent-primary)] text-white font-medium hover:bg-[var(--accent-primary)]/90"
                 >
                   <Download className="w-3 h-3" />
                   Update
@@ -290,7 +290,7 @@ export function AuthScreen({
           {updateStatus.phase === "downloading" && (
             <div className="w-full h-1 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
               <div
-                className="h-full bg-[#6366F1] transition-all"
+                className="h-full bg-[var(--accent-primary)] transition-all"
                 style={{ width: `${updateStatus.progress_percent ?? 0}%` }}
               />
             </div>

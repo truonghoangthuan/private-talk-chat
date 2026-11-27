@@ -185,6 +185,7 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcutEntry[] = [
   { keys: "Ctrl/Cmd + B", description: "Toggle **bold** on the selected composer text" },
   { keys: "Ctrl/Cmd + I", description: "Toggle *italic* on the selected composer text" },
   { keys: "Ctrl/Cmd + Shift + X", description: "Toggle ~~strikethrough~~ on the selected composer text" },
+  { keys: "Ctrl/Cmd + L", description: "Quick Lock the active vault session" },
 ];
 
 export const INLINE_FORMAT_MARKERS = {

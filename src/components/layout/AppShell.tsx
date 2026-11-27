@@ -8,16 +8,14 @@ import {
 } from "../../lib/ui-polish";
 
 interface AppShellProps {
-  rail: ReactNode;
   sidebar: ReactNode;
   stage: ReactNode;
+  inspector?: ReactNode;
 }
 
-/** Fixed width of the icon rail; the drag handle computes sidebar width relative to it. */
-const RAIL_WIDTH_PX = 64;
 const KEYBOARD_RESIZE_STEP_PX = 16;
 
-export function AppShell({ rail, sidebar, stage }: AppShellProps) {
+export function AppShell({ sidebar, stage, inspector }: AppShellProps) {
   const sidebarId = useId();
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
   const [isResizing, setIsResizing] = useState(false);
@@ -30,7 +28,7 @@ export function AppShell({ rail, sidebar, stage }: AppShellProps) {
     if (!isResizing) return;
 
     const handleMouseMove = (e: MouseEvent) => {
-      const nextWidth = clampSidebarWidth(e.clientX - RAIL_WIDTH_PX);
+      const nextWidth = clampSidebarWidth(e.clientX);
       pendingWidthRef.current = nextWidth;
       if (rafRef.current !== null) return;
       rafRef.current = requestAnimationFrame(() => {
@@ -74,13 +72,10 @@ export function AppShell({ rail, sidebar, stage }: AppShellProps) {
         isResizing ? "cursor-col-resize" : ""
       }`}
     >
-      <aside className="w-16 shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-col items-center py-4">
-        {rail}
-      </aside>
       <aside
         id={sidebarId}
         style={{ width: sidebarWidth }}
-        className="shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 flex flex-col"
+        className="shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-col"
       >
         {sidebar}
       </aside>
@@ -115,11 +110,12 @@ export function AppShell({ rail, sidebar, stage }: AppShellProps) {
           e.preventDefault();
           setIsResizing(true);
         }}
-        className="w-1 shrink-0 cursor-col-resize hover:bg-[#6366F1]/40 active:bg-[#6366F1]/60 focus-visible:bg-[#6366F1] transition-colors"
+        className="w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/40 active:bg-[var(--accent-primary)]/60 focus-visible:bg-[var(--accent-primary)] transition-colors"
       />
       <main className="flex-1 min-w-0 flex flex-col bg-[var(--bg-canvas)]">
         {stage}
       </main>
+      {inspector}
     </div>
   );
 }

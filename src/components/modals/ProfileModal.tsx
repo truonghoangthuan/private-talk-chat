@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   AlertTriangle,
   Clock,
   Download,
+  LogOut,
   Minus,
   Plus,
   RefreshCw,
@@ -12,7 +13,12 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
-import type { UpdateStatusDto, UserProfileDto } from "../../lib/types";
+import type {
+  DesktopPreferencesDto,
+  NotificationPrivacyMode,
+  UpdateStatusDto,
+  UserProfileDto,
+} from "../../lib/types";
 import {
   extractFileName,
   MAX_APP_ZOOM,
@@ -31,8 +37,14 @@ interface ProfileModalProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetZoom: () => void;
+  desktopPreferences?: DesktopPreferencesDto;
+  onUpdateDesktopPreferences?: (patch: {
+    notificationPrivacy?: NotificationPrivacyMode;
+    closeToTray?: boolean;
+  }) => Promise<void>;
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
+  onLogout?: () => void;
   onClose: () => void;
   onSave: (displayName?: string, avatarFilePath?: string) => Promise<void>;
 }
@@ -46,13 +58,18 @@ export function ProfileModal({
   onZoomIn,
   onZoomOut,
   onResetZoom,
+  desktopPreferences,
+  onUpdateDesktopPreferences,
   onCheckUpdate,
   onInstallUpdate,
+  onLogout,
   onClose,
   onSave,
 }: ProfileModalProps) {
+  const titleId = useId();
   const [displayName, setDisplayName] = useState(user.display_name);
   const [avatarFilePath, setAvatarFilePath] = useState<string>("");
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -60,6 +77,17 @@ export function ProfileModal({
   useEffect(() => {
     setAvatarFailed(false);
   }, [user.avatar_url]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   const handlePickAvatar = async () => {
     setError(null);
@@ -71,10 +99,20 @@ export function ProfileModal({
         setError(validation.error);
         return;
       }
+      const preview = await tauriClient.avatarPreviewFile(selectedPath);
       setAvatarFilePath(selectedPath);
+      setAvatarPreviewUrl(preview);
+      setAvatarFailed(false);
     } catch (err) {
       setError(extractErrorMessage(err));
     }
+  };
+
+  const handleDiscardProfile = () => {
+    setDisplayName(user.display_name);
+    setAvatarFilePath("");
+    setAvatarPreviewUrl(null);
+    setError(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -105,13 +143,27 @@ export function ProfileModal({
     }
   };
 
+  const effectiveAvatarUrl = avatarPreviewUrl || (!avatarFailed ? user.avatar_url : null);
+  const isProfileDirty = displayName.trim() !== user.display_name || Boolean(avatarFilePath);
+
   return (
-    <div className="animate-fade-in fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="animate-scale-in w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 shadow-2xl">
+    <div
+      className="animate-fade-in fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+        className="animate-scale-in w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 shadow-2xl"
+      >
         <div className="flex items-center justify-between mb-5">
-          <h2 className="text-base font-semibold">Profile Settings</h2>
+          <h2 id={titleId} className="text-base font-semibold">Profile &amp; Settings</h2>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close settings"
             className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
           >
             <X className="w-4 h-4" />
@@ -120,15 +172,15 @@ export function ProfileModal({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="flex items-center gap-4">
-            {user.avatar_url && !avatarFailed ? (
+            {effectiveAvatarUrl ? (
               <img
-                src={user.avatar_url}
+                src={effectiveAvatarUrl}
                 alt={displayName}
                 onError={() => setAvatarFailed(true)}
-                className="w-16 h-16 rounded-full object-cover ring-2 ring-[#6366F1]/50"
+                className="w-16 h-16 rounded-full object-cover ring-2 ring-[var(--accent-primary)]/50"
               />
             ) : (
-              <div className="w-16 h-16 rounded-full bg-[#6366F1] text-white font-semibold flex items-center justify-center">
+              <div className="w-16 h-16 rounded-full bg-[var(--accent-primary)] text-white font-semibold flex items-center justify-center">
                 {displayName.slice(0, 2).toUpperCase()}
               </div>
             )}
@@ -136,7 +188,7 @@ export function ProfileModal({
               <button
                 type="button"
                 onClick={() => void handlePickAvatar()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium hover:border-[#6366F1] hover:bg-[var(--bg-hover)] transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium hover:border-[var(--accent-primary)] hover:bg-[var(--bg-hover)] transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {avatarFilePath
@@ -164,7 +216,7 @@ export function ProfileModal({
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+              className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
             />
           </div>
 
@@ -175,17 +227,26 @@ export function ProfileModal({
           )}
 
           <div className="flex justify-end gap-2 pt-2">
+            {isProfileDirty && (
+              <button
+                type="button"
+                onClick={handleDiscardProfile}
+                className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              >
+                Discard
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
               className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
             >
-              Cancel
+              Close
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-4 py-2 rounded-xl bg-[#6366F1] text-white text-xs font-medium hover:bg-[#6366F1]/90 disabled:opacity-50"
+              disabled={saving || !isProfileDirty}
+              className="px-4 py-2 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
             >
               {saving ? "Saving..." : "Save Profile"}
             </button>
@@ -193,6 +254,9 @@ export function ProfileModal({
         </form>
 
         <div className="mt-5 pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Instant Preferences
+          </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Clock className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -210,7 +274,7 @@ export function ProfileModal({
               onClick={onToggleClockFormat}
               title={use24Hour ? "Switch to 12-hour clock" : "Switch to 24-hour clock"}
               className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
-                use24Hour ? "bg-[#6366F1]" : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                use24Hour ? "bg-[var(--accent-primary)]" : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
               }`}
             >
               <span
@@ -264,6 +328,64 @@ export function ProfileModal({
           </div>
         </div>
 
+        {desktopPreferences && onUpdateDesktopPreferences && (
+          <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold">Notification Privacy</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Controls what Windows desktop alerts show while unfocused
+                </p>
+              </div>
+              <select
+                aria-label="Notification Privacy"
+                value={desktopPreferences.notification_privacy}
+                onChange={(e) =>
+                  void onUpdateDesktopPreferences({
+                    notificationPrivacy: e.target.value as NotificationPrivacyMode,
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              >
+                <option value="sealed">Sealed</option>
+                <option value="sender_only">Sender Only</option>
+                <option value="full_preview">Full Preview</option>
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold">Minimize to system tray on close</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Keep encrypted notifications active when closing the window
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Minimize to system tray on close"
+                aria-checked={desktopPreferences.close_to_tray}
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    closeToTray: !desktopPreferences.close_to_tray,
+                  })
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                  desktopPreferences.close_to_tray
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    desktopPreferences.close_to_tray ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -289,7 +411,7 @@ export function ProfileModal({
                   updateStatus.phase === "downloading" ||
                   updateStatus.phase === "installing"
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-medium hover:border-[#6366F1] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-medium hover:border-[var(--accent-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${
@@ -302,7 +424,7 @@ export function ProfileModal({
                 <button
                   type="button"
                   onClick={onInstallUpdate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6366F1] text-white text-xs font-medium hover:bg-[#6366F1]/90"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium hover:bg-[var(--accent-primary)]/90"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Update
@@ -323,7 +445,7 @@ export function ProfileModal({
           {updateStatus.phase === "downloading" && (
             <div className="w-full h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
               <div
-                className="h-full bg-[#6366F1] transition-all"
+                className="h-full bg-[var(--accent-primary)] transition-all"
                 style={{ width: `${updateStatus.progress_percent ?? 0}%` }}
               />
             </div>
@@ -348,6 +470,19 @@ export function ProfileModal({
             </div>
           )}
         </div>
+
+        {onLogout && (
+          <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] flex justify-end">
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--status-alert)]/35 text-xs font-medium text-[var(--status-alert)] hover:bg-[var(--status-alert)]/10 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

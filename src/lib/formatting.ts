@@ -161,6 +161,32 @@ export function formatMessageTimestamp(
   return { timeLabel, dateLabel };
 }
 
+export function formatSidebarTimestamp(
+  isoString: string | null | undefined,
+  referenceNow: Date = new Date(),
+  use24Hour: boolean = false
+): string {
+  if (!isoString) return "";
+  const sent = new Date(isoString);
+  if (Number.isNaN(sent.getTime())) return "";
+  const { timeLabel, dateLabel } = formatMessageTimestamp(isoString, referenceNow, use24Hour);
+  return dateLabel ?? timeLabel;
+}
+
+export function formatCalendarDateDivider(
+  isoString: string,
+  referenceNow: Date = new Date()
+): string {
+  const sent = new Date(isoString);
+  if (Number.isNaN(sent.getTime())) return "";
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(referenceNow) - startOfDay(sent)) / 86_400_000);
+  if (dayDiff === 0) return "Today";
+  if (dayDiff === 1) return "Yesterday";
+  const sameYear = sent.getFullYear() === referenceNow.getFullYear();
+  return (sameYear ? DATE_SAME_YEAR_FORMAT : DATE_OTHER_YEAR_FORMAT).format(sent);
+}
+
 export function formatFullMessageTimestamp(
   isoString: string,
   use24Hour: boolean = false

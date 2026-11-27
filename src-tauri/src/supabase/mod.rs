@@ -163,6 +163,18 @@ pub struct PinnedMessageRow {
     pub pinned_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageReactionRow {
+    pub conversation_id: Uuid,
+    pub message_id: Uuid,
+    pub user_id: Uuid,
+    pub epoch: i32,
+    pub nonce: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// In-memory store backing local/offline mode and integration tests when no live Supabase URL is configured.
 #[derive(Default)]
 pub struct LocalLoopbackStore {
@@ -176,6 +188,7 @@ pub struct LocalLoopbackStore {
     pub messages: Vec<MessageRow>,
     pub reads: Vec<MessageReadRow>,
     pub pinned_messages: Vec<PinnedMessageRow>,
+    pub reactions: Vec<MessageReactionRow>,
     pub avatars: HashMap<String, Vec<u8>>,
     pub chat_media: HashMap<String, Vec<u8>>,
 }
