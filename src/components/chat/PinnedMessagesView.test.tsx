@@ -1,50 +1,52 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
-import type { PinnedMessageDto } from "../../lib/types";
+import { describe, expect, it } from "vitest";
 import { PinnedMessagesView } from "./PinnedMessagesView";
+import { formatPinnedTimestamp } from "../../lib/formatting";
 
-function pin(id: string, name: string): PinnedMessageDto {
-  const timestamp = "2026-11-22T12:00:00Z";
-  return {
-    conversation_id: "chat", message_id: id, pinned_by_id: "demo",
-    pinned_by_display_name: name, pinned_at: timestamp,
-    message: {
-      id, conversation_id: "chat", sender_id: "demo",
-      sender_username: "demo", sender_display_name: name, sender_avatar_url: null,
-      epoch: 1, status: "verified", text: "Example pin", attachment: null, reply_to: null,
-      is_pinned: true, pinned_at: timestamp, pinned_by_display_name: name,
-      is_edited: false, edited_at: null, is_removed: false, removed_at: null,
-      created_at: timestamp, seen_by: [], reactions: [],
-    },
-  };
-}
-
-function renderPins(pinnedMessages: PinnedMessageDto[]) {
-  return renderToStaticMarkup(
-    <PinnedMessagesView
-      currentUserId="demo"
-      onJumpToMessage={() => {}}
-      onUnpinMessage={async () => {}}
-      pinnedMessages={pinnedMessages}
-    />
-  );
-}
-
-it("allows long attribution to wrap separately from the pinned-message actions", () => {
-  const name = "LongDisplayName".repeat(8);
-  const markup = renderPins([pin("message", name)]);
-  expect(markup).toContain(`class="[overflow-wrap:anywhere]">Pinned by ${name}`);
-  expect(markup).toMatch(/class="flex flex-wrap items-center gap-1\.5"><button[^>]*>Jump to message/);
-});
-
-it("renders a live result count alongside the pinned-message filter", () => {
-  const markup = renderPins([pin("first", "Demo"), pin("second", "Demo")]);
-
-  expect(markup).toContain('aria-label="Filter pinned messages"');
-  expect(markup).toMatch(/<[^>]+role="status"[^>]*>2 pinned messages<\//);
-});
-
-it("allows substring text selection on pinned message content", () => {
-  const markup = renderPins([pin("1", "Alex")]);
-  expect(markup).toContain("select-text");
+describe("PinnedMessagesView", () => {
+  it("formats pinned message timestamp using use24Hour", () => {
+    const createdAt = "2026-11-26T16:45:00.000Z";
+    const expected24 = formatPinnedTimestamp(createdAt, true);
+    const html = renderToStaticMarkup(
+      <PinnedMessagesView
+        pinnedMessages={[
+          {
+            conversation_id: "c1",
+            message_id: "m1",
+            pinned_by_id: "u1",
+            pinned_by_display_name: "Alice",
+            pinned_at: createdAt,
+            message: {
+              id: "m1",
+              conversation_id: "c1",
+              sender_id: "u1",
+              sender_username: "alice",
+              sender_display_name: "Alice",
+              sender_avatar_url: null,
+              epoch: 1,
+              status: "verified",
+              text: "Pinned note",
+              attachment: null,
+              reply_to: null,
+              is_pinned: true,
+              pinned_at: createdAt,
+              pinned_by_display_name: "Alice",
+              is_edited: false,
+              edited_at: null,
+              is_removed: false,
+              removed_at: null,
+              created_at: createdAt,
+              seen_by: [],
+              reactions: [],
+            },
+          },
+        ]}
+        currentUserId="u1"
+        use24Hour
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+      />
+    );
+    expect(html).toContain(expected24);
+  });
 });

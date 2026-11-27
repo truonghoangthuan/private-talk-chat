@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, Pin, PinOff, Search } from "lucide-react";
 import type { PinnedMessageDto } from "../../lib/types";
+import { formatPinnedTimestamp } from "../../lib/formatting";
 import { filterPinnedMessages } from "../../lib/ui-polish";
 import { MediaViewer } from "./MediaViewer";
 
@@ -10,6 +11,7 @@ interface PinnedMessagesViewProps {
   onJumpToMessage: (messageId: string) => void;
   onUnpinMessage: (messageId: string) => Promise<void>;
   compact?: boolean;
+  use24Hour?: boolean;
 }
 
 export function PinnedMessagesView({
@@ -18,6 +20,7 @@ export function PinnedMessagesView({
   onJumpToMessage,
   onUnpinMessage,
   compact = false,
+  use24Hour = false,
 }: PinnedMessagesViewProps) {
   const [query, setQuery] = useState("");
 
@@ -64,12 +67,7 @@ export function PinnedMessagesView({
       )}
       {filteredMessages.map((entry) => {
         const { message } = entry;
-        const sentAt = new Date(message.created_at).toLocaleString([], {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        });
+        const sentAt = formatPinnedTimestamp(message.created_at, use24Hour);
 
         return (
           <div

@@ -4,10 +4,17 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    ConversationMemberKeyRow, ConversationMemberRow, ConversationRow, MessageReactionRow,
-    MessageReadRow, MessageRow, PinnedMessageRow, ProfileKeyBackupRow, ProfileRow,
-    SupabaseClient, SupabaseError,
+    BlockedUserRow, ContactRequestRow, ConversationMemberKeyRow, ConversationMemberRow,
+    ConversationRow, LocalLoopbackStore, MessageReactionRow, MessageReadRow, MessageRow,
+    PinnedMessageRow, ProfileKeyBackupRow, ProfileRow, SupabaseClient, SupabaseError,
 };
+
+fn is_blocked_between(store: &LocalLoopbackStore, a: Uuid, b: Uuid) -> bool {
+    store
+        .blocked_users
+        .iter()
+        .any(|row| (row.blocker_id == a && row.blocked_id == b) || (row.blocker_id == b && row.blocked_id == a))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WrappedKeyRpcItem {
@@ -359,16 +366,21 @@ impl SupabaseClient {
         Ok(prof.clone())
     }
 
-    pub async fn rpc_add_mutual_contact(
+    pub async fn rpc_send_contact_request(
         &self,
         access_token: &str,
         caller_id: Uuid,
         target_username: &str,
-    ) -> Result<ProfileRow, SupabaseError> {
+    ) -> Result<(bool, ProfileRow), SupabaseError> {
         if let Some(cfg) = &self.config {
+            #[derive(Deserialize)]
+            struct SendContactResp {
+                status: String,
+                profile: RemoteProfileDto,
+            }
             let resp = self
                 .http
-                .post(format!("{}/rest/v1/rpc/add_mutual_contact", cfg.url))
+                .post(format!("{}/rest/v1/rpc/send_contact_request", cfg.url))
                 .header("apikey", &cfg.anon_key)
                 .bearer_auth(access_token)
                 .json(&serde_json::json!({ "target_username": target_username }))
@@ -392,13 +404,18 @@ impl SupabaseClient {
                 if text.contains("CANNOT_ADD_SELF") {
                     return Err(SupabaseError::Conflict("cannot add yourself as a contact"));
                 }
+                if text.contains("CONTACT_BLOCKED") || status == 403 {
+                    return Err(SupabaseError::Forbidden("cannot send contact request"));
+                }
                 return Err(SupabaseError::InvalidResponse);
             }
-            let dto: RemoteProfileDto = resp
+            let dto: SendContactResp = resp
                 .json()
                 .await
                 .map_err(|_| SupabaseError::InvalidResponse)?;
-            return dto.try_into();
+            let accepted = dto.status == "accepted";
+            let profile: ProfileRow = dto.profile.try_into()?;
+            return Ok((accepted, profile));
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
@@ -413,16 +430,344 @@ impl SupabaseClient {
         if target.id == caller_id {
             return Err(SupabaseError::Conflict("cannot add yourself as a contact"));
         }
+        if is_blocked_between(&store, caller_id, target.id) {
+            return Err(SupabaseError::Forbidden("cannot send contact request"));
+        }
 
-        let entry_a = store.contacts.entry(caller_id).or_default();
-        if !entry_a.contains(&target.id) {
-            entry_a.push(target.id);
+        if store
+            .contacts
+            .get(&caller_id)
+            .is_some_and(|list| list.contains(&target.id))
+        {
+            return Ok((true, target));
         }
-        let entry_b = store.contacts.entry(target.id).or_default();
-        if !entry_b.contains(&caller_id) {
-            entry_b.push(caller_id);
+
+        let has_reverse = store
+            .contact_requests
+            .iter()
+            .any(|r| r.requester_id == target.id && r.recipient_id == caller_id);
+        if has_reverse {
+            store.contact_requests.retain(|r| {
+                !((r.requester_id == target.id && r.recipient_id == caller_id)
+                    || (r.requester_id == caller_id && r.recipient_id == target.id))
+            });
+            let entry_a = store.contacts.entry(caller_id).or_default();
+            if !entry_a.contains(&target.id) {
+                entry_a.push(target.id);
+            }
+            let entry_b = store.contacts.entry(target.id).or_default();
+            if !entry_b.contains(&caller_id) {
+                entry_b.push(caller_id);
+            }
+            return Ok((true, target));
         }
-        Ok(target)
+
+        if !store
+            .contact_requests
+            .iter()
+            .any(|r| r.requester_id == caller_id && r.recipient_id == target.id)
+        {
+            store.contact_requests.push(ContactRequestRow {
+                requester_id: caller_id,
+                recipient_id: target.id,
+                created_at: Utc::now(),
+            });
+        }
+        Ok((false, target))
+    }
+
+    pub async fn rpc_respond_contact_request(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        requester_id: Uuid,
+        accept: bool,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/respond_contact_request", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_requester_id": requester_id,
+                    "p_action": if accept { "accept" } else { "decline" },
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if text.contains("REQUEST_NOT_FOUND") || status == 404 {
+                    return Err(SupabaseError::NotFound("contact request not found"));
+                }
+                if text.contains("CONTACT_BLOCKED") || status == 403 {
+                    return Err(SupabaseError::Forbidden("cannot accept contact request"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let exists = store
+            .contact_requests
+            .iter()
+            .any(|r| r.requester_id == requester_id && r.recipient_id == caller_id);
+        if !exists {
+            return Err(SupabaseError::NotFound("contact request not found"));
+        }
+        store.contact_requests.retain(|r| {
+            !((r.requester_id == requester_id && r.recipient_id == caller_id)
+                || (r.requester_id == caller_id && r.recipient_id == requester_id))
+        });
+        if accept {
+            if is_blocked_between(&store, caller_id, requester_id) {
+                return Err(SupabaseError::Forbidden("cannot accept contact request"));
+            }
+            let entry_a = store.contacts.entry(caller_id).or_default();
+            if !entry_a.contains(&requester_id) {
+                entry_a.push(requester_id);
+            }
+            let entry_b = store.contacts.entry(requester_id).or_default();
+            if !entry_b.contains(&caller_id) {
+                entry_b.push(caller_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn rpc_remove_contact(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        contact_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/remove_contact", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({ "p_contact_id": contact_id }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if let Some(list) = store.contacts.get_mut(&caller_id) {
+            list.retain(|id| *id != contact_id);
+        }
+        if let Some(list) = store.contacts.get_mut(&contact_id) {
+            list.retain(|id| *id != caller_id);
+        }
+        store.contact_requests.retain(|r| {
+            !((r.requester_id == caller_id && r.recipient_id == contact_id)
+                || (r.requester_id == contact_id && r.recipient_id == caller_id))
+        });
+        Ok(())
+    }
+
+    pub async fn rpc_block_user(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        target_user_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/block_user", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({ "p_target_user_id": target_user_id }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if text.contains("CANNOT_BLOCK_SELF") {
+                    return Err(SupabaseError::Conflict("cannot block yourself"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        if target_user_id == caller_id {
+            return Err(SupabaseError::Conflict("cannot block yourself"));
+        }
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .blocked_users
+            .iter()
+            .any(|b| b.blocker_id == caller_id && b.blocked_id == target_user_id)
+        {
+            store.blocked_users.push(BlockedUserRow {
+                blocker_id: caller_id,
+                blocked_id: target_user_id,
+                created_at: Utc::now(),
+            });
+        }
+        if let Some(list) = store.contacts.get_mut(&caller_id) {
+            list.retain(|id| *id != target_user_id);
+        }
+        if let Some(list) = store.contacts.get_mut(&target_user_id) {
+            list.retain(|id| *id != caller_id);
+        }
+        store.contact_requests.retain(|r| {
+            !((r.requester_id == caller_id && r.recipient_id == target_user_id)
+                || (r.requester_id == target_user_id && r.recipient_id == caller_id))
+        });
+        Ok(())
+    }
+
+    pub async fn rpc_unblock_user(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        target_user_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/unblock_user", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({ "p_target_user_id": target_user_id }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        store
+            .blocked_users
+            .retain(|b| !(b.blocker_id == caller_id && b.blocked_id == target_user_id));
+        Ok(())
+    }
+
+    pub async fn list_contact_requests(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+    ) -> Result<Vec<ContactRequestRow>, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .get(format!(
+                    "{}/rest/v1/contact_requests?or=(requester_id.eq.{},recipient_id.eq.{})&order=created_at.desc",
+                    cfg.url, caller_id, caller_id
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return resp
+                .json::<Vec<ContactRequestRow>>()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let mut rows: Vec<ContactRequestRow> = store
+            .contact_requests
+            .iter()
+            .filter(|r| r.requester_id == caller_id || r.recipient_id == caller_id)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(rows)
+    }
+
+    pub async fn list_blocked_users(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+    ) -> Result<Vec<BlockedUserRow>, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .get(format!(
+                    "{}/rest/v1/blocked_users?blocker_id=eq.{}&order=created_at.desc",
+                    cfg.url, caller_id
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return resp
+                .json::<Vec<BlockedUserRow>>()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let mut rows: Vec<BlockedUserRow> = store
+            .blocked_users
+            .iter()
+            .filter(|b| b.blocker_id == caller_id)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(rows)
     }
 
     pub async fn list_contacts(
@@ -541,6 +886,20 @@ impl SupabaseClient {
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
+        for m in members {
+            if m.user_id != m.added_by {
+                if is_blocked_between(&store, m.added_by, m.user_id) {
+                    return Err(SupabaseError::Forbidden("contact blocked"));
+                }
+                if !store
+                    .contacts
+                    .get(&m.added_by)
+                    .is_some_and(|list| list.contains(&m.user_id))
+                {
+                    return Err(SupabaseError::Forbidden("contact required"));
+                }
+            }
+        }
         let mut stored_conv = conv.clone();
         if !stored_conv.is_group {
             if members.len() != 2 {
@@ -815,6 +1174,16 @@ impl SupabaseClient {
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
+        if is_blocked_between(&store, member.added_by, member.user_id) {
+            return Err(SupabaseError::Forbidden("contact blocked"));
+        }
+        if !store
+            .contacts
+            .get(&member.added_by)
+            .is_some_and(|list| list.contains(&member.user_id))
+        {
+            return Err(SupabaseError::Forbidden("contact required"));
+        }
         if store
             .members
             .iter()
@@ -1195,6 +1564,62 @@ impl SupabaseClient {
         Ok(msgs)
     }
 
+    pub async fn rpc_get_latest_messages_for_user(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+    ) -> Result<Vec<MessageRow>, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/get_latest_messages_for_user", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let rows: Vec<RemoteMessageDto> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return rows.into_iter().map(TryInto::try_into).collect();
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let my_convs: std::collections::HashSet<Uuid> = store
+            .members
+            .iter()
+            .filter(|m| m.user_id == caller_id)
+            .map(|m| m.conversation_id)
+            .collect();
+        let mut latest_by_conv: std::collections::HashMap<Uuid, MessageRow> =
+            std::collections::HashMap::new();
+        for msg in &store.messages {
+            if !my_convs.contains(&msg.conversation_id) {
+                continue;
+            }
+            let replace = match latest_by_conv.get(&msg.conversation_id) {
+                None => true,
+                Some(cur) => (msg.created_at, msg.id) > (cur.created_at, cur.id),
+            };
+            if replace {
+                latest_by_conv.insert(msg.conversation_id, msg.clone());
+            }
+        }
+        Ok(latest_by_conv.into_values().collect())
+    }
+
     pub async fn get_message(
         &self,
         access_token: &str,
@@ -1420,6 +1845,99 @@ impl SupabaseClient {
             .filter(|r| r.conversation_id == conversation_id && id_set.contains(&r.message_id))
             .cloned()
             .collect())
+    }
+
+    pub async fn rpc_mark_conversation_read_up_to(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        up_to_message_id: Uuid,
+    ) -> Result<u32, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/rest/v1/rpc/mark_conversation_read_up_to",
+                    cfg.url
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_conversation_id": conversation_id,
+                    "p_up_to_message_id": up_to_message_id,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if status == 403 || text.contains("NOT_A_MEMBER") {
+                    return Err(SupabaseError::Forbidden("not a member of conversation"));
+                }
+                if status == 404 || text.contains("MESSAGE_NOT_FOUND") {
+                    return Err(SupabaseError::NotFound("message not found in conversation"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let count: i64 = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(count.max(0) as u32);
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("not a member of conversation"));
+        }
+        let cutoff_ts = store
+            .messages
+            .iter()
+            .find(|m| m.id == up_to_message_id && m.conversation_id == conversation_id)
+            .map(|m| m.created_at)
+            .ok_or(SupabaseError::NotFound("message not found in conversation"))?;
+
+        let existing: std::collections::HashSet<Uuid> = store
+            .reads
+            .iter()
+            .filter(|r| r.conversation_id == conversation_id && r.user_id == caller_id)
+            .map(|r| r.message_id)
+            .collect();
+        let to_insert: Vec<Uuid> = store
+            .messages
+            .iter()
+            .filter(|m| {
+                m.conversation_id == conversation_id
+                    && m.sender_id != caller_id
+                    && !m.is_removed
+                    && !existing.contains(&m.id)
+                    && (m.created_at < cutoff_ts
+                        || (m.created_at == cutoff_ts && m.id <= up_to_message_id))
+            })
+            .map(|m| m.id)
+            .collect();
+        let inserted = to_insert.len() as u32;
+        let now = Utc::now();
+        for mid in to_insert {
+            store.reads.push(MessageReadRow {
+                conversation_id,
+                message_id: mid,
+                user_id: caller_id,
+                seen_at: now,
+            });
+        }
+        Ok(inserted)
     }
 
     pub async fn rpc_mark_all_conversations_read(

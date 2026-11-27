@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Utc;
-use futures_util::stream::{self, StreamExt};
 use tauri::{AppHandle, Emitter, Runtime, State};
 use uuid::Uuid;
 
@@ -318,18 +317,14 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
         }
     };
     let latest_fut = async {
-        let results: Vec<(Uuid, Result<Vec<crate::supabase::MessageRow>, crate::supabase::SupabaseError>)> =
-            stream::iter(conv_ids.iter().copied().map(|cid| async move {
-                let res = state.supabase.list_messages(token, cid, 1, None).await;
-                (cid, res)
-            }))
-            .buffer_unordered(8)
-            .collect()
-            .await;
-        let mut map = HashMap::with_capacity(results.len());
-        for (cid, res) in results {
-            let mut msgs = res.map_err(AppError::from)?;
-            map.insert(cid, msgs.pop());
+        let rows = state
+            .supabase
+            .rpc_get_latest_messages_for_user(token, sess.user_id)
+            .await
+            .map_err(AppError::from)?;
+        let mut map = HashMap::with_capacity(conv_ids.len());
+        for row in rows {
+            map.insert(row.conversation_id, Some(row));
         }
         Ok::<_, AppError>(map)
     };
@@ -669,12 +664,14 @@ pub async fn conversation_create_group_core(
         .collect();
 
     let epoch_key = generate_epoch_key();
+    let profiles_map =
+        get_profiles_cached(state, &sess.supabase_access_token, &unique_ids).await?;
     let mut wrapped_rows = Vec::with_capacity(unique_ids.len());
     for uid in unique_ids {
-        let prof = state
-            .supabase
-            .get_profile(&sess.supabase_access_token, uid)
-            .await?;
+        let prof = match profiles_map.get(&uid) {
+            Some(p) => p.clone(),
+            None => get_profile_cached(state, &sess.supabase_access_token, uid).await?,
+        };
         let rec_pub = to_fixed_32(&prof.public_enc_key)?;
         let bundle = wrap_epoch_key_for_recipient(
             conv_id,
@@ -862,13 +859,16 @@ async fn rotate_epoch_and_remove(
 
     let new_epoch = conv.current_epoch + 1;
     let new_epoch_key = generate_epoch_key();
+    let remaining_ids: Vec<Uuid> = remaining.iter().map(|m| m.user_id).collect();
+    let profiles_map =
+        get_profiles_cached(state, &sess.supabase_access_token, &remaining_ids).await?;
     let mut wrapped_items = Vec::with_capacity(remaining.len());
 
     for rem in &remaining {
-        let prof = state
-            .supabase
-            .get_profile(&sess.supabase_access_token, rem.user_id)
-            .await?;
+        let prof = match profiles_map.get(&rem.user_id) {
+            Some(p) => p.clone(),
+            None => get_profile_cached(state, &sess.supabase_access_token, rem.user_id).await?,
+        };
         let pub_key = to_fixed_32(&prof.public_enc_key)?;
         let bundle = wrap_epoch_key_for_recipient(
             cid,

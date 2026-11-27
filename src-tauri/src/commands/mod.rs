@@ -82,6 +82,52 @@ pub struct ContactDto {
     pub is_online: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactRequestStatus {
+    Pending,
+    Accepted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactRequestResultDto {
+    pub status: ContactRequestStatus,
+    pub contact: ContactDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactRequestDirection {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactRequestDto {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub direction: ContactRequestDirection,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockedUserDto {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub blocked_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactRequestsOverviewDto {
+    pub incoming: Vec<ContactRequestDto>,
+    pub outgoing: Vec<ContactRequestDto>,
+    pub blocked: Vec<BlockedUserDto>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationMemberDto {
     pub user_id: String,
@@ -692,6 +738,15 @@ pub fn schedule_taskbar_badge_refresh<R: Runtime>(app: AppHandle<R>) {
     });
 }
 
+pub fn should_dispatch_locked_sealed_notification(
+    sender_id: Uuid,
+    current_user_id: Uuid,
+    is_focused: bool,
+    is_muted: bool,
+) -> bool {
+    sender_id != current_user_id && !is_focused && !is_muted
+}
+
 pub fn connect_realtime_for_session<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
@@ -705,8 +760,34 @@ pub fn connect_realtime_for_session<R: Runtime>(
         let token_provider: crate::supabase::realtime::TokenProvider = Arc::new(move || {
             let h = provider_app.clone();
             Box::pin(async move {
-                h.state::<AppState>()
-                    .ensure_active_session()
+                let st = h.state::<AppState>();
+                let sess = st.active_session().ok()?;
+                if !jwt_is_expiring(&sess.supabase_access_token, 60) {
+                    return Some(sess.supabase_access_token.clone());
+                }
+                if sess.is_locked {
+                    let _guard = st.refresh_lock.lock().await;
+                    let latest = st.active_session().ok()?;
+                    if !jwt_is_expiring(&latest.supabase_access_token, 60) {
+                        return Some(latest.supabase_access_token.clone());
+                    }
+                    let tokens = st
+                        .supabase
+                        .auth_refresh(&latest.supabase_refresh_token)
+                        .await
+                        .ok()?;
+                    let new_access = tokens.access_token.clone();
+                    let new_refresh = tokens.refresh_token;
+                    let updated = st
+                        .mutate_session_for_user(latest.user_id, move |cur| {
+                            cur.supabase_access_token = new_access;
+                            cur.supabase_refresh_token = new_refresh;
+                        })
+                        .await
+                        .ok()??;
+                    return Some(updated.supabase_access_token.clone());
+                }
+                st.ensure_active_session()
                     .await
                     .ok()
                     .map(|s| s.supabase_access_token.clone())
@@ -755,10 +836,10 @@ pub fn connect_realtime_for_session<R: Runtime>(
                     let app_clone = app_handle.clone();
                     match table {
                         "messages" => {
-                            let event_type = val
+                            let is_insert = val
                                 .pointer("/payload/data/type")
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("");
+                                == Some("INSERT");
                             let conv_id_opt = val
                                 .pointer("/payload/data/record/conversation_id")
                                 .and_then(|v| v.as_str())
@@ -772,7 +853,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 .and_then(|v| v.as_str())
                                 .and_then(|s| Uuid::parse_str(s).ok());
 
-                            if event_type == "INSERT" && sender_opt == Some(current_user) {
+                            if is_insert && sender_opt == Some(current_user) {
                                 if let Some(mid) = msg_id_opt {
                                     let st = app_handle.state::<AppState>();
                                     let mut guard = st.recent_sent_ids.lock().expect("recent_sent_ids");
@@ -787,6 +868,39 @@ pub fn connect_realtime_for_session<R: Runtime>(
 
                             tauri::async_runtime::spawn(async move {
                                 let st = app_clone.state::<AppState>();
+                                if let Ok(sess) = st.active_session() {
+                                    if sess.is_locked {
+                                        if is_insert {
+                                            if let (Some(cid), Some(sid)) =
+                                                (conv_id_opt, sender_opt)
+                                            {
+                                                let is_focused = app_clone
+                                                    .get_webview_window("main")
+                                                    .and_then(|w| w.is_focused().ok())
+                                                    .unwrap_or(false);
+                                                let is_muted =
+                                                    sess.muted_conversation_ids.contains(&cid);
+                                                if should_dispatch_locked_sealed_notification(
+                                                    sid,
+                                                    current_user,
+                                                    is_focused,
+                                                    is_muted,
+                                                ) {
+                                                    dispatch_message_notification(
+                                                        &app_clone,
+                                                        cid,
+                                                        "",
+                                                        "",
+                                                        NotificationPrivacyMode::Sealed,
+                                                        true,
+                                                        &st.toast_conversations,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        return;
+                                    }
+                                }
                                 schedule_taskbar_badge_refresh(app_clone.clone());
 
                                 if let (Some(cid), Some(mid), Some(sid)) =
@@ -981,7 +1095,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 }
                             });
                         }
-                        "contacts" => {
+                        "contacts" | "contact_requests" => {
                             let _ = app_clone.emit("realtime:contact_added", serde_json::json!({}));
                         }
                         _ => {}

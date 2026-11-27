@@ -1,7 +1,9 @@
 use private_talk_lib::commands::auth::{
     auth_register_core, auth_restore_session_core, RegisterArgs,
 };
-use private_talk_lib::commands::contacts::contact_add_by_username_core;
+use private_talk_lib::commands::contacts::{
+    contact_add_by_username_core, contact_respond_request_core,
+};
 use private_talk_lib::commands::conversations::{
     conversation_create_group_core, conversation_start_direct_core,
 };
@@ -74,12 +76,19 @@ async fn direct_and_group_conversation_creation_and_fail_closed_non_contact() {
     assert_eq!(non_contact_direct.code, "CONTACT_REQUIRED");
 
     // Add Bob and Charlie as mutual contacts.
+    let alice_id = alice_state.active_session().unwrap().user_id.to_string();
     contact_add_by_username_core(&alice_state, "bob")
         .await
         .expect("add bob");
+    contact_respond_request_core(&bob_state, &alice_id, true)
+        .await
+        .expect("bob accepts");
     contact_add_by_username_core(&alice_state, "charlie")
         .await
         .expect("add charlie");
+    contact_respond_request_core(&charlie_state, &alice_id, true)
+        .await
+        .expect("charlie accepts");
 
     // Direct chat creation & idempotent re-open.
     let direct_1 = conversation_start_direct_core(&alice_state, &bob.id)
@@ -148,6 +157,9 @@ async fn concurrent_direct_chat_race_does_not_poison_losing_initiator_key_cache(
     .unwrap();
 
     contact_add_by_username_core(&alice_state, "bob_dm_race")
+        .await
+        .unwrap();
+    contact_respond_request_core(&bob_state, &alice.id, true)
         .await
         .unwrap();
 

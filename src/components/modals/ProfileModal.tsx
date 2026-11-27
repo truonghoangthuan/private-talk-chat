@@ -133,11 +133,7 @@ export function ProfileModal({
       );
       onClose();
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setError(msg);
+      setError(extractErrorMessage(err));
     } finally {
       setSaving(false);
     }

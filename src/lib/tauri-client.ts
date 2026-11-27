@@ -4,6 +4,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   ContactDto,
+  ContactRequestResultDto,
+  ContactRequestsOverviewDto,
   ConversationDto,
   DesktopPreferencesDto,
   InitialConversationLoadDto,
@@ -65,9 +67,24 @@ export const tauriClient = {
 
   // Contacts
   contactAddByUsername: (username: string) =>
-    invoke<ContactDto>("contact_add_by_username", { username }),
+    invoke<ContactRequestResultDto>("contact_add_by_username", { username }),
 
   contactList: () => invoke<ContactDto[]>("contact_list"),
+
+  contactListRequests: () =>
+    invoke<ContactRequestsOverviewDto>("contact_list_requests"),
+
+  contactRespondRequest: (requesterId: string, accept: boolean) =>
+    invoke<void>("contact_respond_request", { requesterId, accept }),
+
+  contactRemove: (contactUserId: string) =>
+    invoke<void>("contact_remove", { contactUserId }),
+
+  contactBlock: (targetUserId: string) =>
+    invoke<void>("contact_block", { targetUserId }),
+
+  contactUnblock: (targetUserId: string) =>
+    invoke<void>("contact_unblock", { targetUserId }),
 
   // Conversations
   conversationList: () => invoke<ConversationDto[]>("conversation_list"),

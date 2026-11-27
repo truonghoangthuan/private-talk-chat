@@ -30,8 +30,13 @@
 
 | Command | Arguments | Return Type | Behavior |
 |---------|-----------|-------------|----------|
-| `contact_add_by_username` | `{ username: string }` | `Result<ContactDto, AppError>` | Exact case-insensitive search via `add_mutual_contact` RPC; establishes immediate mutual contact for both users. |
-| `contact_list` | `{}` | `Result<Vec<ContactDto>, AppError>` | Returns mutual contacts enriched with live online status (`is_online`). |
+| `contact_add_by_username` | `{ username: string }` | `Result<ContactRequestResultDto, AppError>` | Exact case-insensitive lookup via `send_contact_request` RPC; creates pending request or reconciles simultaneous mutual requests into `accepted` (rejects blocked users). |
+| `contact_list` | `{}` | `Result<Vec<ContactDto>, AppError>` | Returns accepted mutual contacts enriched with live online status (`is_online`). |
+| `contact_list_requests` | `{}` | `Result<ContactRequestsOverviewDto, AppError>` | Returns `{ incoming, outgoing, blocked }` contact requests and blocked users. |
+| `contact_respond_request` | `{ requesterId: string, accept: bool }` | `Result<ContactDto \| null, AppError>` | Accepts or declines an incoming contact request and emits `realtime:contact_added`. |
+| `contact_remove` | `{ contactUserId: string }` | `Result<(), AppError>` | Removes an accepted mutual contact and emits `realtime:contact_added`. |
+| `contact_block` | `{ targetUserId: string }` | `Result<(), AppError>` | Blocks a user fail-closed, severing contact/requests without altering existing group epochs, and emits `realtime:contact_added`. |
+| `contact_unblock` | `{ targetUserId: string }` | `Result<(), AppError>` | Removes an active block without auto-re-adding the user as a contact. |
 | `conversation_list` | `{}` | `Result<Vec<ConversationDto>, AppError>` | Returns caller's active 1-to-1 and group conversations with member rosters, latest decrypted preview, and unread count. |
 | `conversation_start_direct` | `{ contact_user_id: string }` | `Result<ConversationDto, AppError>` | Verifies user is in `contacts`; opens existing or creates new 1-to-1 conversation with `EpochKey(1)` wrapped for both users. |
 | `conversation_create_group` | `{ name: string, member_user_ids: Vec<string> }` | `Result<ConversationDto, AppError>` | Verifies all members are in creator's `contacts`; assigns creator as `host_id`, generates & wraps `EpochKey(1)` for all members. |
@@ -105,3 +110,13 @@
 - **Bulk Read & Avatar Preview**: `conversation_mark_all_read` invokes `public.mark_all_conversations_read()` in one RPC; `avatar_preview_file` validates `<= 5 MB` PNG/JPEG/WEBP magic bytes and returns a `data:` URL.
 - **E2EE Reactions**: `message_toggle_reaction` encrypts & signs `EncryptedReactionEnvelope` (`CURATED_REACTION_EMOJIS`, max 20 distinct emojis per message) and returns `Vec<ReactionSummaryDto>`.
 - **Events**: `realtime:reactions_changed`, `session:locked`, `notification:open_conversation`.
+
+## Contact Consent & Blocking Updates (010-fix-audit-findings)
+- **`contact_add_by_username`**: Returns `ContactRequestResultDto` (`{ status: "pending" | "accepted", contact: ContactDto }`) instead of immediately creating mutual contacts.
+- **`contact_list_requests`**: Returns `ContactRequestsOverviewDto` (`{ incoming, outgoing, blocked }`).
+- **`contact_respond_request`**: `{ requesterId, accept }` — accepts or declines an incoming contact request and emits `realtime:contact_added`.
+- **`contact_remove`**: `{ contactUserId }` — severs mutual contact and emits `realtime:contact_added`.
+- **`contact_block`**: `{ targetUserId }` — blocks user fail-closed, severs contact/requests without altering existing group epochs, and emits `realtime:contact_added`.
+- **`contact_unblock`**: `{ targetUserId }` — removes block without auto-re-adding contact.
+- **`auth_unlock_session` / `auth_restore_session`**: Refreshes expiring/401 JWTs under `refresh_lock` (offline fallback preserves `avatar_url`; revoked refresh clears session fail-closed) and connects Realtime in locked mode for sealed notifications (`"New encrypted message"`).
+- **`message_mark_seen`**: Uses single-RPC `mark_conversation_read_up_to` without downloading message ciphertexts.

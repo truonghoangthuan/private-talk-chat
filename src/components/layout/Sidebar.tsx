@@ -1,17 +1,30 @@
 import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
+  Ban,
   Bell,
   BellOff,
+  Check,
   CheckCheck,
+  ChevronDown,
+  ChevronRight,
   Circle,
   MailCheck,
   MessageSquarePlus,
   Pin,
   Search,
+  UserMinus,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
-import type { ContactDto, ConversationDto, TypingUserDto } from "../../lib/types";
+import type {
+  ContactDto,
+  ContactRequestResultDto,
+  ContactRequestsOverviewDto,
+  ConversationDto,
+  TypingUserDto,
+} from "../../lib/types";
+import { extractErrorMessage } from "../../lib/tauri-client";
 import { formatSidebarTimestamp } from "../../lib/formatting";
 import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 import {
@@ -33,11 +46,13 @@ export type SidebarTab = "conversations" | "contacts";
 interface SidebarProps {
   currentUserId: string;
   contacts: ContactDto[];
+  contactRequests?: ContactRequestsOverviewDto;
   conversations: ConversationDto[];
   selectedConversationId: string | null;
   onlineUserIds: Set<string>;
   typingByConversation: Record<string, TypingUserDto[]>;
   mutedConversationIds: string[];
+  pinnedConversationIds?: string[];
   /** Conversations flagged "mark as unread" despite having zero real unread messages (issue #86). */
   manuallyUnreadConversationIds: string[];
   /** Unsent per-conversation composer drafts, so the preview line can surface "Draft: ..." (issue #84). */
@@ -47,10 +62,15 @@ interface SidebarProps {
   activeTab: SidebarTab;
   onTabChange: (tab: SidebarTab) => void;
   onToggleMuted: (conversationId: string) => void;
+  onTogglePinned?: (conversationId: string) => void;
   onToggleManuallyUnread: (conversationId: string) => void;
   /** Bulk "mark all as read" action (issue #96) — clears every real and manually-flagged unread conversation. */
   onMarkAllRead: () => Promise<void>;
-  onAddContactByUsername: (username: string) => Promise<void>;
+  onAddContactByUsername: (username: string) => Promise<ContactRequestResultDto | void>;
+  onRespondContactRequest?: (requesterId: string, accept: boolean) => Promise<void>;
+  onRemoveContact?: (contactUserId: string) => Promise<void>;
+  onBlockUser?: (targetUserId: string) => Promise<void>;
+  onUnblockUser?: (targetUserId: string) => Promise<void>;
   onStartDirectChat: (contactUserId: string) => Promise<void>;
   onSelectConversation: (conversationId: string) => void;
   onOpenCreateGroup: () => void;
@@ -61,11 +81,13 @@ interface SidebarProps {
 export const Sidebar = memo(function Sidebar({
   currentUserId,
   contacts,
+  contactRequests = { incoming: [], outgoing: [], blocked: [] },
   conversations,
   selectedConversationId,
   onlineUserIds,
   typingByConversation,
   mutedConversationIds,
+  pinnedConversationIds,
   manuallyUnreadConversationIds,
   drafts,
   use24Hour = false,
@@ -73,9 +95,14 @@ export const Sidebar = memo(function Sidebar({
   activeTab,
   onTabChange,
   onToggleMuted,
+  onTogglePinned,
   onToggleManuallyUnread,
   onMarkAllRead,
   onAddContactByUsername,
+  onRespondContactRequest,
+  onRemoveContact,
+  onBlockUser,
+  onUnblockUser,
   onStartDirectChat,
   onSelectConversation,
   onOpenCreateGroup,
@@ -84,8 +111,11 @@ export const Sidebar = memo(function Sidebar({
 }: SidebarProps) {
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [contactError, setContactError] = useState<string | null>(null);
   const [startingContactId, setStartingContactId] = useState<string | null>(null);
+  const [busyContactActionId, setBusyContactActionId] = useState<string | null>(null);
+  const [blockedExpanded, setBlockedExpanded] = useState(false);
   const [searching, setSearching] = useState(false);
   const [failedAvatars, setFailedAvatars] = useState<Set<string>>(new Set());
   const [conversationQuery, setConversationQuery] = useState("");
@@ -97,25 +127,34 @@ export const Sidebar = memo(function Sidebar({
     y: number;
     conv: ConversationDto;
   } | null>(null);
-  const [pinnedIds, setPinnedIds] = useState<string[]>(() =>
+  const [localPinnedIds, setLocalPinnedIds] = useState<string[]>(() =>
     loadPinnedConversationIds(currentUserId)
   );
+  const pinnedIds = pinnedConversationIds ?? localPinnedIds;
 
   // Reload the pinned set if the signed-in user changes (e.g. switching
   // accounts without restarting the app), so one user's pinned chats never
   // bleed into another's sidebar.
   useEffect(() => {
-    setPinnedIds(loadPinnedConversationIds(currentUserId));
+    setLocalPinnedIds(loadPinnedConversationIds(currentUserId));
   }, [currentUserId]);
 
-  const handleTogglePinned = (e: React.MouseEvent, conversationId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setPinnedIds((prev) => {
+  const togglePin = (conversationId: string) => {
+    if (onTogglePinned) {
+      onTogglePinned(conversationId);
+      return;
+    }
+    setLocalPinnedIds((prev) => {
       const next = togglePinnedConversationId(prev, conversationId);
       savePinnedConversationIds(currentUserId, next);
       return next;
     });
+  };
+
+  const handleTogglePinned = (e: React.MouseEvent, conversationId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    togglePin(conversationId);
   };
 
   const handleToggleMuted = (e: React.MouseEvent, conversationId: string) => {
@@ -154,18 +193,31 @@ export const Sidebar = memo(function Sidebar({
     const trimmed = usernameInput.trim();
     if (!trimmed) return;
     setSearchError(null);
+    setSearchNotice(null);
     setSearching(true);
     try {
-      await onAddContactByUsername(trimmed);
+      const res = await onAddContactByUsername(trimmed);
       setUsernameInput("");
+      if (res && res.status === "pending") {
+        setSearchNotice(`Contact request sent to @${res.contact.username}.`);
+      }
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setSearchError(msg);
+      setSearchError(extractErrorMessage(err));
     } finally {
       setSearching(false);
+    }
+  };
+
+  const runContactAction = async (id: string, fn: () => Promise<void>) => {
+    if (busyContactActionId) return;
+    setContactError(null);
+    setBusyContactActionId(id);
+    try {
+      await fn();
+    } catch (err) {
+      setContactError(extractErrorMessage(err));
+    } finally {
+      setBusyContactActionId(null);
     }
   };
 
@@ -176,11 +228,7 @@ export const Sidebar = memo(function Sidebar({
     try {
       await onStartDirectChat(contactId);
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setContactError(msg);
+      setContactError(extractErrorMessage(err));
     } finally {
       setStartingContactId(null);
     }
@@ -301,6 +349,17 @@ export const Sidebar = memo(function Sidebar({
             }`}
           >
             <span className="truncate">Contacts ({contacts.length})</span>
+            {contactRequests.incoming.length > 0 && (
+              <span
+                className={`ml-1.5 shrink-0 px-1.5 rounded-full text-[11px] font-semibold ${
+                  activeTab === "contacts"
+                    ? "bg-white/20 text-white"
+                    : "bg-[var(--accent-primary)] text-white"
+                }`}
+              >
+                {contactRequests.incoming.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -335,6 +394,9 @@ export const Sidebar = memo(function Sidebar({
                 <UserPlus className="w-3.5 h-3.5" />
               </button>
             </form>
+            {searchNotice && (
+              <p className="mt-1.5 text-xs text-[var(--accent-text)]">{searchNotice}</p>
+            )}
             {searchError && (
               <p className="mt-1.5 text-xs text-[#EF4444]">{searchError}</p>
             )}
@@ -343,52 +405,226 @@ export const Sidebar = memo(function Sidebar({
             )}
           </div>
 
-          <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-0.5">
-            {orderedContacts.length === 0 ? (
-              <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
-                No mutual contacts yet. Add a contact by exact username above.
-              </div>
-            ) : (
-              orderedContacts.map((c) => {
-                const online = c.is_online || onlineUserIds.has(c.id);
-                const showAvatar = Boolean(c.avatar_url && !failedAvatars.has(c.avatar_url));
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    disabled={startingContactId !== null}
-                    onClick={() => handleStartDirectChat(c.id)}
-                    className="w-full flex items-center gap-3 min-w-0 px-2.5 py-2 rounded-xl hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors text-left"
-                    title={`Chat with ${c.display_name} (@${c.username})`}
-                  >
-                    <div className="relative shrink-0">
-                      {showAvatar && c.avatar_url ? (
-                        <img
-                          src={c.avatar_url}
-                          alt={c.display_name}
-                          onError={() => markAvatarFailed(c.avatar_url!)}
-                          className="w-9 h-9 rounded-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
-                          {c.display_name.slice(0, 1).toUpperCase()}
-                        </div>
-                      )}
-                      <span
-                        className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
-                          online ? "bg-[#10B981]" : "bg-slate-500"
-                        }`}
-                      />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-semibold truncate">{c.display_name}</div>
-                      <div className="text-xs text-[var(--text-muted)] truncate">
-                        @{c.username}
+          <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-3">
+            {contactRequests.incoming.length > 0 && (
+              <div>
+                <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Pending Requests ({contactRequests.incoming.length})
+                </div>
+                <div className="space-y-1">
+                  {contactRequests.incoming.map((req) => (
+                    <div
+                      key={`in-${req.user_id}`}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)]/60 border border-[var(--border-hairline)]"
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-semibold truncate">{req.display_name}</div>
+                        <div className="text-xs text-[var(--text-muted)] truncate">@{req.username}</div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onRespondContactRequest && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyContactActionId !== null}
+                              onClick={() =>
+                                void runContactAction(req.user_id, () =>
+                                  onRespondContactRequest(req.user_id, true)
+                                )
+                              }
+                              title="Accept request"
+                              aria-label={`Accept ${req.username}`}
+                              className="p-1.5 rounded-lg bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary)]/90 disabled:opacity-40"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyContactActionId !== null}
+                              onClick={() =>
+                                void runContactAction(req.user_id, () =>
+                                  onRespondContactRequest(req.user_id, false)
+                                )
+                              }
+                              title="Decline request"
+                              aria-label={`Decline ${req.username}`}
+                              className="p-1.5 rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                        {onBlockUser && (
+                          <button
+                            type="button"
+                            disabled={busyContactActionId !== null}
+                            onClick={() =>
+                              void runContactAction(req.user_id, () => onBlockUser(req.user_id))
+                            }
+                            title="Block user"
+                            aria-label={`Block ${req.username}`}
+                            className="p-1.5 rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 disabled:opacity-40"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
-                  </button>
-                );
-              })
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {contactRequests.outgoing.length > 0 && (
+              <div>
+                <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Sent Requests ({contactRequests.outgoing.length})
+                </div>
+                <div className="space-y-1">
+                  {contactRequests.outgoing.map((req) => (
+                    <div
+                      key={`out-${req.user_id}`}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{req.display_name}</div>
+                        <div className="text-xs text-[var(--text-muted)] truncate">@{req.username}</div>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-[var(--text-muted)]">Pending</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-0.5">
+              {orderedContacts.length === 0 ? (
+                <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
+                  No mutual contacts yet. Send a contact request by exact username above.
+                </div>
+              ) : (
+                orderedContacts.map((c) => {
+                  const online = c.is_online || onlineUserIds.has(c.id);
+                  const showAvatar = Boolean(c.avatar_url && !failedAvatars.has(c.avatar_url));
+                  return (
+                    <div
+                      key={c.id}
+                      className="group relative flex items-center rounded-xl hover:bg-[var(--bg-hover)] transition-colors"
+                    >
+                      <button
+                        type="button"
+                        disabled={startingContactId !== null}
+                        onClick={() => handleStartDirectChat(c.id)}
+                        className="flex-1 flex items-center gap-3 min-w-0 px-2.5 py-2 disabled:opacity-50 text-left"
+                        title={`Chat with ${c.display_name} (@${c.username})`}
+                      >
+                        <div className="relative shrink-0">
+                          {showAvatar && c.avatar_url ? (
+                            <img
+                              src={c.avatar_url}
+                              alt={c.display_name}
+                              onError={() => markAvatarFailed(c.avatar_url!)}
+                              className="w-9 h-9 rounded-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
+                              {c.display_name.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <span
+                            className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
+                              online ? "bg-[#10B981]" : "bg-slate-500"
+                            }`}
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-semibold truncate">{c.display_name}</div>
+                          <div className="text-xs text-[var(--text-muted)] truncate">
+                            @{c.username}
+                          </div>
+                        </div>
+                      </button>
+                      {(onRemoveContact || onBlockUser) && (
+                        <div className="flex items-center gap-0.5 pr-1.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                          {onRemoveContact && (
+                            <button
+                              type="button"
+                              disabled={busyContactActionId !== null}
+                              onClick={() =>
+                                void runContactAction(c.id, () => onRemoveContact(c.id))
+                              }
+                              title="Remove contact"
+                              aria-label={`Remove ${c.username}`}
+                              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)] disabled:opacity-40"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {onBlockUser && (
+                            <button
+                              type="button"
+                              disabled={busyContactActionId !== null}
+                              onClick={() =>
+                                void runContactAction(c.id, () => onBlockUser(c.id))
+                              }
+                              title="Block user"
+                              aria-label={`Block ${c.username}`}
+                              className="p-1.5 rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 disabled:opacity-40"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {contactRequests.blocked.length > 0 && (
+              <div className="pt-2 border-t border-[var(--border-hairline)]">
+                <button
+                  type="button"
+                  onClick={() => setBlockedExpanded((v) => !v)}
+                  aria-expanded={blockedExpanded}
+                  className="w-full flex items-center justify-between px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <span>Blocked Users ({contactRequests.blocked.length})</span>
+                  {blockedExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {blockedExpanded && (
+                  <div className="mt-1 space-y-1">
+                    {contactRequests.blocked.map((b) => (
+                      <div
+                        key={`blk-${b.user_id}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium truncate">{b.display_name}</div>
+                          <div className="text-xs text-[var(--text-muted)] truncate">@{b.username}</div>
+                        </div>
+                        {onUnblockUser && (
+                          <button
+                            type="button"
+                            disabled={busyContactActionId !== null}
+                            onClick={() =>
+                              void runContactAction(b.user_id, () => onUnblockUser(b.user_id))
+                            }
+                            className="shrink-0 px-2 py-1 rounded-lg border border-[var(--border-hairline)] text-xs hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                          >
+                            Unblock
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -677,13 +913,7 @@ export const Sidebar = memo(function Sidebar({
             id: "toggle-pin",
             label: isPinned ? "Unpin conversation" : "Pin to top",
             icon: <Pin className="w-3.5 h-3.5" />,
-            onSelect: () => {
-              setPinnedIds((prev) => {
-                const next = togglePinnedConversationId(prev, conv.id);
-                savePinnedConversationIds(currentUserId, next);
-                return next;
-              });
-            },
+            onSelect: () => togglePin(conv.id),
           },
           {
             id: "toggle-mute",

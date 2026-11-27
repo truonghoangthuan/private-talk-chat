@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -25,6 +25,7 @@ interface VaultInspectorProps {
   onlineUserIds: Set<string>;
   messages: MessageDto[];
   pinnedMessages: PinnedMessageDto[];
+  use24Hour?: boolean;
   onClose: () => void;
   onJumpToMessage: (messageId: string) => void;
   onUnpinMessage: (messageId: string) => Promise<void>;
@@ -38,19 +39,24 @@ export function VaultInspector({
   onlineUserIds,
   messages,
   pinnedMessages,
+  use24Hour = false,
   onClose,
   onJumpToMessage,
   onUnpinMessage,
   onOpenGroupDrawer,
 }: VaultInspectorProps) {
-  const [safetyExpanded, setSafetyExpanded] = useState(false);
+  const [safetyExpanded, setSafetyExpanded] = useState(
+    () => conversation.is_group && conversation.needs_rekey
+  );
+  const [showAllMedia, setShowAllMedia] = useState(false);
   const [selectedMediaMessage, setSelectedMediaMessage] =
     useState<MessageDto | null>(null);
 
   useEffect(() => {
-    setSafetyExpanded(false);
+    setSafetyExpanded(conversation.is_group && conversation.needs_rekey);
+    setShowAllMedia(false);
     setSelectedMediaMessage(null);
-  }, [conversation.id]);
+  }, [conversation.id, conversation.is_group, conversation.needs_rekey]);
 
   useEffect(() => {
     if (!open) return;
@@ -67,11 +73,19 @@ export function VaultInspector({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose, selectedMediaMessage]);
 
+  const mediaMessages = useMemo(
+    () =>
+      messages.filter(
+        (m) => m.status === "verified" && !m.is_removed && m.attachment !== null
+      ),
+    [messages]
+  );
+
   if (!open) return null;
 
-  const mediaMessages = messages.filter(
-    (m) => m.status === "verified" && !m.is_removed && m.attachment !== null
-  );
+  const displayedMedia = showAllMedia
+    ? [...mediaMessages].reverse()
+    : mediaMessages.slice(-12).reverse();
 
   const content = (
     <aside
@@ -101,6 +115,15 @@ export function VaultInspector({
               <ImageIcon className="w-3.5 h-3.5" />
               Shared Media ({mediaMessages.length})
             </h4>
+            {mediaMessages.length > 12 && (
+              <button
+                type="button"
+                onClick={() => setShowAllMedia((v) => !v)}
+                className="text-xs font-medium text-[var(--accent-text)] hover:underline"
+              >
+                {showAllMedia ? "Show less" : `Show all (${mediaMessages.length})`}
+              </button>
+            )}
           </div>
           {mediaMessages.length === 0 ? (
             <p className="text-xs text-[var(--text-muted)]">
@@ -108,7 +131,7 @@ export function VaultInspector({
             </p>
           ) : (
             <div className="grid grid-cols-3 gap-1.5">
-              {mediaMessages.slice(-12).reverse().map((msg) => {
+              {displayedMedia.map((msg) => {
                 const att = msg.attachment!;
                 const isVideo = att.mime_type.startsWith("video/");
                 return (
@@ -155,6 +178,7 @@ export function VaultInspector({
               onJumpToMessage={onJumpToMessage}
               onUnpinMessage={onUnpinMessage}
               compact
+              use24Hour={use24Hour}
             />
           </div>
         </section>
@@ -233,6 +257,11 @@ export function VaultInspector({
                 ChaCha20-Poly1305 AEAD + Ed25519 signatures (Epoch{" "}
                 {conversation.current_epoch}).
               </p>
+              {conversation.is_group && conversation.needs_rekey && (
+                <p className="text-[#F59E0B] font-medium">
+                  Pending key rotation (rotates automatically on next message).
+                </p>
+              )}
               {conversation.channel_fingerprint && (
                 <div className="font-mono text-[11px] break-all text-[var(--text-primary)] select-text pt-1">
                   {conversation.channel_fingerprint}

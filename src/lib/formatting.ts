@@ -197,6 +197,26 @@ export function formatFullMessageTimestamp(
   return `${datePart} at ${timePart}`;
 }
 
+export function formatClockTime(
+  isoString: string,
+  use24Hour: boolean = false
+): string {
+  const sent = new Date(isoString);
+  if (Number.isNaN(sent.getTime())) return "";
+  return (use24Hour ? TIME_FORMAT_24H : TIME_FORMAT_12H).format(sent);
+}
+
+export function formatPinnedTimestamp(
+  isoString: string,
+  use24Hour: boolean = false
+): string {
+  const sent = new Date(isoString);
+  if (Number.isNaN(sent.getTime())) return "";
+  const sameYear = sent.getFullYear() === new Date().getFullYear();
+  const datePart = (sameYear ? DATE_SAME_YEAR_FORMAT : DATE_OTHER_YEAR_FORMAT).format(sent);
+  return `${datePart}, ${formatClockTime(isoString, use24Hour)}`;
+}
+
 export function computeDocumentTitle(appName: string, totalUnread: number): string {
   if (totalUnread <= 0) return appName;
   const display = totalUnread > 99 ? "99+" : String(totalUnread);

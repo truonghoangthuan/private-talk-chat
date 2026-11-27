@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Download, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
 import appIcon from "../../assets/app-icon.png";
+import { extractErrorMessage } from "../../lib/tauri-client";
 import type { UpdateStatusDto } from "../../lib/types";
 import {
   assessPasswordStrength,
@@ -85,11 +86,7 @@ export function AuthScreen({
         await onRegister(username.trim(), password, displayName.trim());
       }
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setError(msg);
+      setError(extractErrorMessage(err));
     } finally {
       setSubmitting(false);
     }

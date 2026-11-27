@@ -44,6 +44,18 @@ export const toggleMutedConversationId = mutedStorage.toggle;
 export const loadMutedConversationIds = mutedStorage.load;
 export const saveMutedConversationIds = mutedStorage.save;
 
+export function reconcileMutedConversationIds(
+  userId: string,
+  rustMutedIds: string[]
+): { mutedIds: string[]; needsRustSync: boolean } {
+  if (rustMutedIds.length > 0) {
+    saveMutedConversationIds(userId, rustMutedIds);
+    return { mutedIds: rustMutedIds, needsRustSync: false };
+  }
+  const localMuted = loadMutedConversationIds(userId);
+  return { mutedIds: localMuted, needsRustSync: localMuted.length > 0 };
+}
+
 const manuallyUnreadStorage = createUserIdListStorage("bloop:manually-unread-conversations:");
 export const toggleManuallyUnreadConversationId = manuallyUnreadStorage.toggle;
 export const loadManuallyUnreadConversationIds = manuallyUnreadStorage.load;

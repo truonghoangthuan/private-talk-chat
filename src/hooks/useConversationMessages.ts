@@ -24,7 +24,6 @@ interface UseConversationMessagesOptions {
   user: UserProfileDto | null;
   selectedConversationId: string | null;
   conversationsRef: React.MutableRefObject<ConversationDto[]>;
-  onActivateMessagesTab: () => void;
   onResetConversationUi: () => void;
   onMessageCommitted: (msg: MessageDto) => void;
   onClearConversationUnread: (conversationId: string) => void;
@@ -35,7 +34,6 @@ export function useConversationMessages({
   user,
   selectedConversationId,
   conversationsRef,
-  onActivateMessagesTab,
   onResetConversationUi,
   onMessageCommitted,
   onClearConversationUnread,
@@ -135,7 +133,6 @@ export function useConversationMessages({
 
   const scrollToMessage = useCallback(
     (messageId: string) => {
-      onActivateMessagesTab();
       cancelPendingScroll();
       scrollRafRef.current = requestAnimationFrame(() => {
         scrollRafRef.current = null;
@@ -153,7 +150,7 @@ export function useConversationMessages({
         }, 30);
       });
     },
-    [onActivateMessagesTab, cancelPendingScroll]
+    [cancelPendingScroll]
   );
 
   const handleEditLastMessage = useCallback(() => {

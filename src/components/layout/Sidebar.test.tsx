@@ -56,3 +56,113 @@ it("renders timestamps on active rows and keeps idle previews full-width without
   expect(markup).toContain("Jan 1");
   expect(markup).toContain("opacity-0 pointer-events-none");
 });
+
+it("renders incoming/outgoing requests, remove/block actions, and blocked users section", () => {
+  const markup = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="me"
+      contacts={[
+        { id: "u1", username: "bob", display_name: "Bob", avatar_url: null, is_online: true },
+      ]}
+      contactRequests={{
+        incoming: [
+          {
+            user_id: "u2",
+            username: "carol",
+            display_name: "Carol",
+            avatar_url: null,
+            direction: "incoming",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        outgoing: [
+          {
+            user_id: "u3",
+            username: "dave",
+            display_name: "Dave",
+            avatar_url: null,
+            direction: "outgoing",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        blocked: [
+          {
+            user_id: "u4",
+            username: "eve",
+            display_name: "Eve",
+            avatar_url: null,
+            blocked_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+      }}
+      conversations={[]}
+      selectedConversationId={null}
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="contacts"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onRespondContactRequest={async () => {}}
+      onRemoveContact={async () => {}}
+      onBlockUser={async () => {}}
+      onUnblockUser={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+    />,
+  );
+  expect(markup).toContain("Pending Requests (1)");
+  expect(markup).toContain('aria-label="Accept carol"');
+  expect(markup).toContain('aria-label="Decline carol"');
+  expect(markup).toContain('aria-label="Block carol"');
+  expect(markup).toContain("Sent Requests (1)");
+  expect(markup).toContain('aria-label="Remove bob"');
+  expect(markup).toContain('aria-label="Block bob"');
+  expect(markup).toContain("Blocked Users (1)");
+});
+
+it("orders controlled pinnedConversationIds at the top of the sidebar", () => {
+  const convs = [
+    {
+      id: "c1", is_group: true, name: "Alpha", host_id: null,
+      current_epoch: 1, needs_rekey: false, channel_fingerprint: null, members: [],
+      latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "2026-01-02T00:00:00Z",
+    },
+    {
+      id: "c2", is_group: true, name: "Beta", host_id: null,
+      current_epoch: 1, needs_rekey: false, channel_fingerprint: null, members: [],
+      latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "2026-01-01T00:00:00Z",
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="me"
+      contacts={[]}
+      conversations={convs}
+      selectedConversationId={null}
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      pinnedConversationIds={["c2"]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="conversations"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onTogglePinned={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+    />
+  );
+  expect(html.indexOf("Beta")).toBeLessThan(html.indexOf("Alpha"));
+});

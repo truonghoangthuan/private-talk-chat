@@ -13,11 +13,9 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 
 1. **`public.is_conversation_member(conv_id uuid, uid uuid) RETURNS boolean`** (`SECURITY DEFINER`):
    - Returns `true` if `(conv_id, uid)` exists in `public.conversation_members`.
-2. **`public.add_mutual_contact(target_username text) RETURNS public.profiles`** (`SECURITY DEFINER`):
-   - Performs exact case-insensitive lookup: `SELECT * FROM public.profiles WHERE lower(username) = lower(target_username)`.
-   - Rejects if not found (`P0002: USER_NOT_FOUND`) or if `target.id = auth.uid()` (`P0001: CANNOT_ADD_SELF`).
-   - Atomically inserts `(auth.uid(), target.id)` and `(target.id, auth.uid())` into `public.contacts ON CONFLICT DO NOTHING`.
-   - Returns the target user's public profile.
+2. **`public.is_blocked_between(a uuid, b uuid) RETURNS boolean`** (`SECURITY DEFINER`):
+   - Verifies `auth.uid()` is either `a` or `b` (`42501: FORBIDDEN` otherwise) and returns `true` if either user has blocked the other in `public.blocked_users`.
+   - Contact lifecycle RPCs (`SECURITY DEFINER`): `send_contact_request(target_username text)`, `respond_contact_request(p_requester_id uuid, p_accept boolean)`, `remove_contact(p_contact_id uuid)`, `block_user(p_target_id uuid)`, and `unblock_user(p_target_id uuid)` replace the dropped `public.add_mutual_contact(text)` RPC.
 3. **`public.remove_or_leave_group_member(conv_id uuid, target_user_id uuid, new_epoch integer DEFAULT NULL, new_wrapped_keys jsonb DEFAULT '[]'::jsonb)`** (`SECURITY DEFINER`):
    - Locks `conversations` `FOR UPDATE`, verifies `auth.uid()` is either `target_user_id` (leaving) or `conversations.host_id` (host removing another member), and raises `NOT_A_MEMBER` (`42501`) if target row was not deleted.
    - If no rows remain in `public.conversation_members` for `conv_id`, deletes `conv_id` from `public.conversations` (`ON DELETE CASCADE`) and returns.
@@ -32,7 +30,7 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
    - Deletes any matching `public.pinned_messages` row (`DELETE FROM public.pinned_messages WHERE message_id = msg_id`).
    - Captures old `media_object_path`, sets `ciphertext = NULL, nonce = NULL, signature = NULL, media_object_path = NULL, is_removed = true, removed_at = now()`, and returns the old `media_object_path` so the caller can delete the encrypted object from the `chat-media` Storage bucket.
 7. **`public.create_conversation_with_keys(conv_id uuid, p_is_group boolean, p_name text, p_direct_pair_key text, p_member_ids uuid[], p_wrapped_keys jsonb) RETURNS public.conversations`** (`SECURITY DEFINER`):
-   - Deduplicates `p_member_ids`, verifies `auth.uid()` is in `p_member_ids`, and verifies every other member is a mutual contact of `auth.uid()`.
+   - Deduplicates `p_member_ids`, verifies `auth.uid()` is in `p_member_ids`, and verifies every other member is a mutual contact of `auth.uid()` with `NOT public.is_blocked_between(auth.uid(), member_id)`.
    - For direct chats (`NOT p_is_group`), enforces 2 distinct members, computes `canonical_dpk := LEAST(m1::text, m2::text) || ':' || GREATEST(m1::text, m2::text)` server-side (ignoring `p_direct_pair_key`), and atomically returns any existing conversation on `ON CONFLICT (direct_pair_key) DO NOTHING`.
    - Verifies `p_wrapped_keys` has one key per member in `p_member_ids` and zero non-members, then inserts conversation, members, and epoch 1 keys.
 8. **`public.get_unread_counts() RETURNS TABLE (conversation_id uuid, unread_count integer)`** (`SECURITY DEFINER`):
@@ -48,9 +46,11 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 | `profiles` | `INSERT` / `UPDATE` | `auth.uid() = id` |
 | `profile_key_backups` | `SELECT` / `INSERT` / `UPDATE` | `auth.uid() = id` |
 | `contacts` | `SELECT` | `auth.uid() = user_id` |
+| `contact_requests` | `SELECT` | `auth.uid() = requester_id OR auth.uid() = recipient_id` (mutations via `SECURITY DEFINER` RPCs) |
+| `blocked_users` | `SELECT` | `auth.uid() = blocker_id` (mutations via `SECURITY DEFINER` RPCs) |
 | `conversations` | `SELECT` | `public.is_conversation_member(id, auth.uid())` only (direct `INSERT`/`UPDATE` dropped; RPCs + `messages` trigger only) |
 | `conversation_members` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
-| `conversation_members` | `INSERT` | Active group member adding a contact (`is_conversation_member(conversation_id, auth.uid())` AND `is_group = true` AND target in `contacts`) |
+| `conversation_members` | `INSERT` | Active group member adding a non-blocked contact (`is_conversation_member(conversation_id, auth.uid())` AND `is_group = true` AND target in `contacts` AND `NOT public.is_blocked_between(auth.uid(), user_id)`) |
 | `conversation_member_keys` | `SELECT` | `recipient_id = auth.uid()` |
 | `conversation_member_keys` | `INSERT` | `distributor_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND public.is_conversation_member(conversation_id, recipient_id)` |
 | `messages` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
@@ -105,6 +105,7 @@ Subscribed by the Rust Realtime manager upon login:
 1. `public.messages` (`INSERT`, `UPDATE`): Triggers immediate decryption in Rust, emits `chat:message_received`, `chat:message_updated`, or `chat:message_removed` to Tauri WebView, triggers Windows toast notification if unfocused, and refreshes Windows taskbar unread badge.
 2. `public.message_reads` (`INSERT`, `UPDATE`): Updates seen-by list for the message (`chat:message_seen_updated`) and recalculates unread count for the current user.
 3. `public.conversations` & `public.conversation_members` (`INSERT`, `UPDATE`, `DELETE`): Updates group name, member roster, host status, and triggers key rotation fetch.
-4. `public.contacts` (`INSERT`): Adds new mutual contact in real time when another user adds the current user by username.
+4. `public.contacts` (`*`) & `public.contact_requests` (`*`): Emits `realtime:contact_added` when requests are sent/accepted/declined or contacts are removed/blocked.
 5. `public.pinned_messages` (`INSERT`, `DELETE`): Emits `realtime:pins_changed` and refreshes message pin state for the affected conversation.
 6. `public.message_reactions` (`*`): Emits `realtime:reactions_changed` with re-hydrated verified `ReactionSummaryDto[]` when the session is unlocked (Migration `0006_reactions_and_bulk_read.sql`, alongside `public.mark_all_conversations_read()` RPC and reaction cleanup in `public.remove_sent_message()`).
+7. `public.contact_requests` (`*`) & `public.contacts` (`*`): Added in Migration `0007_audit_remediation.sql` alongside `public.blocked_users`, `public.is_blocked_between(uuid, uuid)`, updated `conversation_members_insert_contact_or_self` & `create_conversation_with_keys(...)`, dropped `public.add_mutual_contact(text)`, and `SECURITY DEFINER` RPCs `send_contact_request`, `respond_contact_request`, `remove_contact`, `block_user`, `unblock_user`, `mark_conversation_read_up_to`, and `get_latest_messages_for_user`.

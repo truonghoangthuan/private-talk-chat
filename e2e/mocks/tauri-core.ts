@@ -245,11 +245,23 @@ const handlers: Handlers = {
 
   contact_list: () => [...contacts],
 
+  contact_list_requests: () => ({ incoming: [], outgoing: [], blocked: [] }),
+  contact_respond_request: () => null,
+  contact_remove: ({ contactUserId }: { contactUserId?: unknown }) => {
+    contacts = contacts.filter((c) => c.id !== String(contactUserId));
+    return null;
+  },
+  contact_block: ({ targetUserId }: { targetUserId?: unknown }) => {
+    contacts = contacts.filter((c) => c.id !== String(targetUserId));
+    return null;
+  },
+  contact_unblock: () => null,
+
   contact_add_by_username: ({ username }) => {
     const uname = String(username);
     if (uname === "nobody") fail("No user found with that username.");
     const existing = contacts.find((c) => c.username === uname);
-    if (existing) return existing;
+    if (existing) return { status: "accepted", contact: existing };
     const added: ContactDto = {
       id: uname === "failchat" ? "u-fail" : nextId("u"),
       username: uname,
@@ -258,7 +270,7 @@ const handlers: Handlers = {
       is_online: false,
     };
     contacts = [...contacts, added];
-    return added;
+    return { status: "accepted", contact: added };
   },
 
   conversation_list: () => [...conversations],
@@ -423,7 +435,7 @@ const handlers: Handlers = {
 
   update_get_status: () => ({
     phase: "up_to_date",
-    current_version: "0.3.0",
+    current_version: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.5.0",
     latest_version: null,
     release_notes: null,
     published_at: null,

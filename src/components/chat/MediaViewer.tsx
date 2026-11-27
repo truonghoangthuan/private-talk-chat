@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Download, Loader2, Minus, Plus, X } from "lucide-react";
-import { tauriClient } from "../../lib/tauri-client";
+import { tauriClient, extractErrorMessage } from "../../lib/tauri-client";
 import type { MediaAttachmentDto } from "../../lib/types";
 import {
   MAX_LIGHTBOX_ZOOM,
@@ -48,11 +48,7 @@ export function MediaViewer({
     try {
       await tauriClient.messageSaveAttachment(conversationId, messageId);
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setActionError(`Save failed: ${msg}`);
+      setActionError(`Save failed: ${extractErrorMessage(err)}`);
     } finally {
       setDownloading(false);
     }
@@ -68,11 +64,7 @@ export function MediaViewer({
       setImageCopied(true);
       setTimeout(() => setImageCopied(false), 1500);
     } catch (err) {
-      const msg =
-        typeof err === "object" && err !== null && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
-      setActionError(`Copy failed: ${msg}`);
+      setActionError(`Copy failed: ${extractErrorMessage(err)}`);
     } finally {
       setCopyingImage(false);
     }

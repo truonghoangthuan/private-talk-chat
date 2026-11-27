@@ -12,7 +12,9 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use private_talk_lib::commands::auth::auth_restore_session_core;
-use private_talk_lib::commands::contacts::contact_add_by_username_core;
+use private_talk_lib::commands::contacts::{
+    contact_add_by_username_core, contact_respond_request_core,
+};
 use private_talk_lib::commands::{AppError, AppState};
 use private_talk_lib::platform::dpapi::{
     load_session_from_path, save_session_to_path, DpapiProtectedSession,
@@ -213,7 +215,7 @@ async fn rpc_add_mutual_contact_maps_401_jwt_expired_to_auth_rejected_and_active
                 .to_string(),
             );
         }
-        if line.starts_with("POST /rest/v1/rpc/add_mutual_contact") {
+        if line.starts_with("POST /rest/v1/rpc/send_contact_request") {
             if !req.contains(&fresh_jwt_srv) {
                 return (
                     401,
@@ -224,14 +226,17 @@ async fn rpc_add_mutual_contact_maps_401_jwt_expired_to_auth_rejected_and_active
             return (
                 200,
                 serde_json::json!({
-                    "id": contact_id,
-                    "username": "cubu69",
-                    "display_name": "Cubu",
-                    "avatar_path": null,
-                    "public_enc_key": "\\x0102",
-                    "public_sign_key": "\\x0304",
-                    "created_at": "2026-01-01T00:00:00Z",
-                    "updated_at": "2026-01-01T00:00:00Z"
+                    "status": "accepted",
+                    "profile": {
+                        "id": contact_id,
+                        "username": "cubu69",
+                        "display_name": "Cubu",
+                        "avatar_path": null,
+                        "public_enc_key": "\\x0102",
+                        "public_sign_key": "\\x0304",
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z"
+                    }
                 })
                 .to_string(),
             );
@@ -247,7 +252,7 @@ async fn rpc_add_mutual_contact_maps_401_jwt_expired_to_auth_rejected_and_active
 
     // Direct RPC call with expired JWT must return AuthRejected (AUTH_REJECTED), not InvalidResponse.
     let err = client
-        .rpc_add_mutual_contact(&expired_jwt, user_id, "cubu69")
+        .rpc_send_contact_request(&expired_jwt, user_id, "cubu69")
         .await
         .expect_err("401 must fail");
     assert!(matches!(err, SupabaseError::AuthRejected(_)));
@@ -259,10 +264,10 @@ async fn rpc_add_mutual_contact_maps_401_jwt_expired_to_auth_rejected_and_active
     *state.session.lock().expect("session mutex") =
         Some(sample_session(user_id, expired_jwt, "refresh-old".to_string()));
 
-    let contact = contact_add_by_username_core(&state, "cubu69")
+    let res = contact_add_by_username_core(&state, "cubu69")
         .await
         .expect("contact added after auto-refresh");
-    assert_eq!(contact.username, "cubu69");
+    assert_eq!(res.contact.username, "cubu69");
     assert_eq!(
         state.active_session().expect("session").supabase_access_token,
         fresh_jwt
@@ -311,10 +316,13 @@ async fn profile_key_backups_isolated_from_public_profile_queries() {
     assert!(serialized_profile.get("wrapped_priv_keys").is_none());
     assert!(serialized_profile.get("kdf_salt").is_none());
 
-    let contact = contact_add_by_username_core(&bob_state, "alice_sec")
+    let res = contact_add_by_username_core(&bob_state, "alice_sec")
         .await
         .expect("add contact");
-    assert_eq!(contact.id, alice.id);
+    assert_eq!(res.contact.id, alice.id);
+    contact_respond_request_core(&alice_state, &bob_sess.user_id.to_string(), true)
+        .await
+        .expect("accept contact");
 
     // Owner login retrieves key backup and unwraps cleanly.
     let relogin = AppState::new_for_test(dir.path().join("alice2.dpapi"), backend);
