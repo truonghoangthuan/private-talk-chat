@@ -1,9 +1,17 @@
 import type { MessageDto, PinnedMessageDto, UserProfileDto } from "./types";
+import { formatCalendarDateDivider } from "./formatting";
 
 export interface TimelineMessageItem {
   kind: "message";
   message: MessageDto;
   isGroupedWithPrev: boolean;
+  isGroupedWithNext: boolean;
+}
+
+export interface TimelineDateDividerItem {
+  kind: "date_divider";
+  id: string;
+  label: string;
 }
 
 export interface TimelineUnreadDividerItem {
@@ -13,6 +21,7 @@ export interface TimelineUnreadDividerItem {
 
 export type TimelineRenderItem =
   | TimelineMessageItem
+  | TimelineDateDividerItem
   | TimelineUnreadDividerItem;
 
 export interface ScrollFollowState {
@@ -47,37 +56,59 @@ export function findUnreadDividerMessageId(
   return oldestFromOther ? oldestFromOther.id : null;
 }
 
+function localCalendarDayKey(isoString: string): string {
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function canGroupMessages(a: MessageDto, b: MessageDto): boolean {
+  return (
+    a.sender_id === b.sender_id &&
+    a.status === "verified" &&
+    !a.is_removed &&
+    b.status === "verified" &&
+    !b.is_removed &&
+    localCalendarDayKey(a.created_at) === localCalendarDayKey(b.created_at) &&
+    Math.abs(Date.parse(b.created_at) - Date.parse(a.created_at)) <= GROUP_WINDOW_MS
+  );
+}
+
 export function buildTimelineItems(
   messages: MessageDto[],
-  unreadDividerMessageId: string | null = null
+  unreadDividerMessageId: string | null = null,
+  referenceNow: Date = new Date()
 ): TimelineRenderItem[] {
   const items: TimelineRenderItem[] = [];
+  let prevDayKey: string | null = null;
 
   for (let i = 0; i < messages.length; i += 1) {
     const current = messages[i];
     const prev = i > 0 ? messages[i - 1] : null;
+    const next = i + 1 < messages.length ? messages[i + 1] : null;
+    const dayKey = localCalendarDayKey(current.created_at);
+
+    if (dayKey && dayKey !== prevDayKey) {
+      items.push({
+        kind: "date_divider",
+        id: `date-${dayKey}`,
+        label: formatCalendarDateDivider(current.created_at, referenceNow),
+      });
+      prevDayKey = dayKey;
+    }
 
     if (current.id === unreadDividerMessageId) {
       items.push({ kind: "unread_divider", id: `unread-${current.id}` });
     }
 
-    const withinGroupWindow =
-      prev !== null &&
-      Math.abs(Date.parse(current.created_at) - Date.parse(prev.created_at)) <= GROUP_WINDOW_MS;
-
-    const isGroupedWithPrev =
-      prev !== null &&
-      current.sender_id === prev.sender_id &&
-      current.status === "verified" &&
-      !current.is_removed &&
-      prev.status === "verified" &&
-      !prev.is_removed &&
-      withinGroupWindow;
+    const isGroupedWithPrev = prev !== null && canGroupMessages(prev, current);
+    const isGroupedWithNext = next !== null && canGroupMessages(current, next);
 
     items.push({
       kind: "message",
       message: current,
       isGroupedWithPrev,
+      isGroupedWithNext,
     });
   }
 
@@ -183,6 +214,7 @@ export function createOptimisticMessage(params: {
     removed_at: null,
     created_at: new Date().toISOString(),
     seen_by: [],
+    reactions: [],
     pending: true,
   };
 }

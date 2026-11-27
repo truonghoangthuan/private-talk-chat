@@ -1,7 +1,9 @@
 pub mod clipboard;
 pub mod dpapi;
 pub mod notifications;
+pub mod preferences;
 pub mod taskbar;
+pub mod tray;
 
 use thiserror::Error;
 

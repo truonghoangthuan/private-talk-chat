@@ -32,15 +32,27 @@ export function MediaViewer({
   const [downloading, setDownloading] = useState(false);
   const [copyingImage, setCopyingImage] = useState(false);
   const [imageCopied, setImageCopied] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!actionError) return;
+    const timer = setTimeout(() => setActionError(null), 4000);
+    return () => clearTimeout(timer);
+  }, [actionError]);
 
   const handleDownload = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (downloading) return;
+    setActionError(null);
     setDownloading(true);
     try {
       await tauriClient.messageSaveAttachment(conversationId, messageId);
-    } catch {
-      // Nothing actionable to recover from; the media stays viewable inline.
+    } catch (err) {
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : String(err);
+      setActionError(`Save failed: ${msg}`);
     } finally {
       setDownloading(false);
     }
@@ -49,13 +61,18 @@ export function MediaViewer({
   const handleCopyImage = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (copyingImage) return;
+    setActionError(null);
     setCopyingImage(true);
     try {
       await tauriClient.messageCopyImage(conversationId, messageId);
       setImageCopied(true);
       setTimeout(() => setImageCopied(false), 1500);
-    } catch {
-      // Clipboard unavailable or decoding failed; image stays downloadable.
+    } catch (err) {
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : String(err);
+      setActionError(`Copy failed: ${msg}`);
     } finally {
       setCopyingImage(false);
     }
@@ -254,6 +271,15 @@ export function MediaViewer({
           </button>
         </span>
       </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="px-2.5 py-1.5 text-[11px] text-[var(--status-alert)] bg-[var(--status-alert)]/10 border-t border-[var(--status-alert)]/25"
+        >
+          {actionError}
+        </div>
+      )}
 
       {lightbox && (typeof document !== "undefined" ? createPortal(lightbox, document.body) : lightbox)}
     </div>

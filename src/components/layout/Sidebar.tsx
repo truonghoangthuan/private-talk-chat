@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
   BellOff,
@@ -12,6 +12,8 @@ import {
   Users,
 } from "lucide-react";
 import type { ContactDto, ConversationDto, TypingUserDto } from "../../lib/types";
+import { formatSidebarTimestamp } from "../../lib/formatting";
+import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 import {
   buildConversationPreviewLabel,
   filterConversations,
@@ -40,6 +42,8 @@ interface SidebarProps {
   manuallyUnreadConversationIds: string[];
   /** Unsent per-conversation composer drafts, so the preview line can surface "Draft: ..." (issue #84). */
   drafts: Record<string, string>;
+  use24Hour?: boolean;
+  statusDock?: ReactNode;
   activeTab: SidebarTab;
   onTabChange: (tab: SidebarTab) => void;
   onToggleMuted: (conversationId: string) => void;
@@ -50,6 +54,8 @@ interface SidebarProps {
   onStartDirectChat: (contactUserId: string) => Promise<void>;
   onSelectConversation: (conversationId: string) => void;
   onOpenCreateGroup: () => void;
+  onOpenGroupSettings?: (conversationId: string) => void;
+  onLeaveGroup?: (conversationId: string) => void;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -62,6 +68,8 @@ export const Sidebar = memo(function Sidebar({
   mutedConversationIds,
   manuallyUnreadConversationIds,
   drafts,
+  use24Hour = false,
+  statusDock,
   activeTab,
   onTabChange,
   onToggleMuted,
@@ -71,6 +79,8 @@ export const Sidebar = memo(function Sidebar({
   onStartDirectChat,
   onSelectConversation,
   onOpenCreateGroup,
+  onOpenGroupSettings,
+  onLeaveGroup,
 }: SidebarProps) {
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -82,6 +92,11 @@ export const Sidebar = memo(function Sidebar({
   const [unreadOnly, setUnreadOnly] = useState(false);
   const unreadCountId = useId();
   const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [menuState, setMenuState] = useState<{
+    x: number;
+    y: number;
+    conv: ConversationDto;
+  } | null>(null);
   const [pinnedIds, setPinnedIds] = useState<string[]>(() =>
     loadPinnedConversationIds(currentUserId)
   );
@@ -228,7 +243,7 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={onOpenCreateGroup}
-            className="p-1.5 rounded-lg hover:bg-[#6366F1]/10 text-[var(--text-muted)] hover:text-[#6366F1] transition-colors"
+            className="p-1.5 rounded-lg hover:bg-[var(--accent-primary)]/10 text-[var(--text-muted)] hover:text-[var(--accent-text)] transition-colors"
             title="Create group chat"
           >
             <MessageSquarePlus className="w-4 h-4" />
@@ -252,7 +267,7 @@ export const Sidebar = memo(function Sidebar({
             onKeyDown={handleTabKeyDown}
             className={`inline-flex items-center justify-center gap-1.5 min-w-0 px-2 py-1 rounded-md font-medium transition-colors ${
               activeTab === "conversations"
-                ? "bg-[#6366F1] text-white"
+                ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -281,7 +296,7 @@ export const Sidebar = memo(function Sidebar({
             onKeyDown={handleTabKeyDown}
             className={`inline-flex items-center justify-center min-w-0 px-2 py-1 rounded-md font-medium transition-colors ${
               activeTab === "contacts"
-                ? "bg-[#6366F1] text-white"
+                ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -307,13 +322,13 @@ export const Sidebar = memo(function Sidebar({
                   onChange={(e) => setUsernameInput(e.target.value)}
                   placeholder="Exact username..."
                   aria-label="Add contact by exact username"
-                  className="w-full min-w-0 pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+                  className="w-full min-w-0 pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
                 />
               </div>
               <button
                 type="submit"
                 disabled={searching || !usernameInput.trim()}
-                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#6366F1] text-white text-xs font-medium hover:bg-[#6366F1]/90 disabled:opacity-40 flex items-center gap-1 transition-colors"
+                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium hover:bg-[var(--accent-primary)]/90 disabled:opacity-40 flex items-center gap-1 transition-colors"
                 title="Add Contact"
                 aria-label="Add Contact"
               >
@@ -355,7 +370,7 @@ export const Sidebar = memo(function Sidebar({
                           className="w-9 h-9 rounded-full object-cover"
                         />
                       ) : (
-                        <div className="w-9 h-9 rounded-full bg-[#6366F1]/20 text-[#6366F1] text-xs font-semibold flex items-center justify-center">
+                        <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
                           {c.display_name.slice(0, 1).toUpperCase()}
                         </div>
                       )}
@@ -394,7 +409,7 @@ export const Sidebar = memo(function Sidebar({
               onChange={(e) => setConversationQuery(e.target.value)}
               placeholder="Filter conversations..."
               aria-label="Filter conversations"
-              className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+              className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
             />
           </div>
           <button
@@ -406,7 +421,7 @@ export const Sidebar = memo(function Sidebar({
             title={unreadOnly ? "Show all conversations" : "Show unread conversations only"}
             className={`shrink-0 inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
               unreadOnly
-                ? "bg-[#6366F1] border-[#6366F1] text-white"
+                ? "bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white"
                 : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
@@ -429,7 +444,7 @@ export const Sidebar = memo(function Sidebar({
             onClick={() => void handleMarkAllRead()}
             disabled={unreadConversationCount === 0 || markingAllRead}
             title="Mark all conversations as read"
-            className="shrink-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--text-muted)] transition-colors"
+            className="shrink-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--text-muted)] transition-colors"
           >
             <CheckCheck className="w-3.5 h-3.5" />
           </button>
@@ -469,21 +484,37 @@ export const Sidebar = memo(function Sidebar({
               conv.latest_preview,
               getDraft(drafts, conv.id)
             );
+            const rowTimestamp = formatSidebarTimestamp(
+              conv.latest_timestamp || conv.updated_at,
+              new Date(),
+              use24Hour
+            );
 
             return (
               <div
                 key={conv.id}
-                className={`group relative w-full flex items-center gap-1 px-1 py-1 rounded-xl transition-colors ${
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenuState({ x: e.clientX, y: e.clientY, conv });
+                }}
+                className={`group relative w-full flex items-center px-1 py-0.5 rounded-xl transition-colors ${
                   active
-                    ? "bg-[#6366F1]/15 text-[var(--text-primary)]"
+                    ? "bg-[var(--accent-primary)]/15 text-[var(--text-primary)]"
                     : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                 }`}
               >
                 <button
                   type="button"
                   onClick={() => onSelectConversation(conv.id)}
+                  onKeyDown={(e) => {
+                    if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+                      e.preventDefault();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setMenuState({ x: rect.right - 20, y: rect.top + rect.height / 2, conv });
+                    }
+                  }}
                   aria-current={active || undefined}
-                  className="flex-1 flex items-center gap-3 min-w-0 px-1.5 py-1.5 text-left"
+                  className="flex-1 flex items-center gap-3 min-w-0 px-2 py-2 text-left"
                 >
                 <div className="relative shrink-0">
                   {showPeerAvatar && peerAvatarUrl ? (
@@ -494,7 +525,7 @@ export const Sidebar = memo(function Sidebar({
                       className="w-9 h-9 rounded-full object-cover"
                     />
                   ) : (
-                    <div className="w-9 h-9 rounded-full bg-[#6366F1]/20 text-[#6366F1] text-xs font-semibold flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
                       {conv.is_group ? (
                         <Users className="w-4 h-4" />
                       ) : (
@@ -504,7 +535,7 @@ export const Sidebar = memo(function Sidebar({
                   )}
                   <span
                     className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
-                      online ? "bg-[#10B981]" : "bg-slate-500"
+                      online ? "bg-[var(--status-online)]" : "bg-slate-500"
                     }`}
                   />
                 </div>
@@ -512,6 +543,12 @@ export const Sidebar = memo(function Sidebar({
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1 min-w-0">
+                      {isPinned && (
+                        <Pin
+                          className="w-3 h-3 shrink-0 text-[var(--accent-text)]"
+                          aria-label="Pinned"
+                        />
+                      )}
                       <span className="text-xs font-semibold truncate">{title}</span>
                       {isMuted && (
                         <BellOff
@@ -520,30 +557,37 @@ export const Sidebar = memo(function Sidebar({
                         />
                       )}
                     </span>
-                    {conv.unread_count > 0 && (
-                      <span
-                        className={`shrink-0 min-w-4 h-4 px-1 rounded-full text-xs font-bold flex items-center justify-center ${
-                          isMuted
-                            ? "bg-[var(--bg-hover)] text-[var(--text-muted)]"
-                            : "bg-[#6366F1] text-white"
-                        }`}
-                      >
-                        {conv.unread_count > 99 ? "99+" : conv.unread_count}
-                      </span>
-                    )}
-                    {conv.unread_count === 0 && isManuallyUnread && (
-                      <span
-                        className={`shrink-0 w-2.5 h-2.5 rounded-full ${
-                          isMuted ? "bg-[var(--text-muted)]" : "bg-[#6366F1]"
-                        }`}
-                        title="Marked unread"
-                        aria-label="Marked unread"
-                      />
-                    )}
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {rowTimestamp && (
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {rowTimestamp}
+                        </span>
+                      )}
+                      {conv.unread_count > 0 && (
+                        <span
+                          className={`shrink-0 min-w-4 h-4 px-1 rounded-full text-xs font-bold flex items-center justify-center ${
+                            isMuted
+                              ? "bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                              : "bg-[var(--accent-primary)] text-white"
+                          }`}
+                        >
+                          {conv.unread_count > 99 ? "99+" : conv.unread_count}
+                        </span>
+                      )}
+                      {conv.unread_count === 0 && isManuallyUnread && (
+                        <span
+                          className={`shrink-0 w-2.5 h-2.5 rounded-full ${
+                            isMuted ? "bg-[var(--text-muted)]" : "bg-[var(--accent-primary)]"
+                          }`}
+                          title="Marked unread"
+                          aria-label="Marked unread"
+                        />
+                      )}
+                    </span>
                   </div>
 
                   {typing.length > 0 ? (
-                    <p className="text-xs italic text-[#10B981] truncate">
+                    <p className="text-xs italic text-[var(--status-online)] truncate">
                       {typing.map((t) => t.display_name).join(", ")} typing...
                     </p>
                   ) : (
@@ -559,57 +603,125 @@ export const Sidebar = memo(function Sidebar({
                   )}
                 </div>
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => handleToggleMuted(e, conv.id)}
-                  title={isMuted ? "Unmute conversation" : "Mute conversation"}
-                  aria-pressed={isMuted}
-                  className={`shrink-0 p-1.5 rounded-lg transition-opacity ${
-                    isMuted
-                      ? "opacity-100 text-[var(--text-muted)]"
-                      : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  {isMuted ? (
-                    <BellOff className="w-3.5 h-3.5" />
-                  ) : (
-                    <Bell className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                {conv.unread_count === 0 && (
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-[var(--bg-surface-elevated)]/95 border border-[var(--border-hairline)] shadow-sm px-1 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
                   <button
                     type="button"
-                    onClick={(e) => handleToggleManuallyUnread(e, conv.id)}
-                    title={isManuallyUnread ? "Mark as read" : "Mark as unread"}
-                    aria-pressed={isManuallyUnread}
-                    className={`shrink-0 p-1.5 rounded-lg transition-opacity ${
-                      isManuallyUnread
-                        ? "opacity-100 text-[#6366F1]"
-                        : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
+                    onClick={(e) => handleToggleMuted(e, conv.id)}
+                    title={isMuted ? "Unmute conversation" : "Mute conversation"}
+                    aria-pressed={isMuted}
+                    className={`p-1 rounded-md transition-colors ${
+                      isMuted
+                        ? "text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
-                    <Circle className={`w-3.5 h-3.5 ${isManuallyUnread ? "fill-current" : ""}`} />
+                    {isMuted ? (
+                      <BellOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Bell className="w-3.5 h-3.5" />
+                    )}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={(e) => handleTogglePinned(e, conv.id)}
-                  title={isPinned ? "Unpin conversation" : "Pin conversation to top"}
-                  aria-pressed={isPinned}
-                  className={`shrink-0 p-1.5 rounded-lg transition-opacity ${
-                    isPinned
-                      ? "opacity-100 text-[#6366F1]"
-                      : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--text-muted)] hover:text-[#6366F1] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-current" : ""}`} />
-                </button>
+                  {conv.unread_count === 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleManuallyUnread(e, conv.id)}
+                      title={isManuallyUnread ? "Mark as read" : "Mark as unread"}
+                      aria-pressed={isManuallyUnread}
+                      className={`p-1 rounded-md transition-colors ${
+                        isManuallyUnread
+                          ? "text-[var(--accent-text)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <Circle className={`w-3.5 h-3.5 ${isManuallyUnread ? "fill-current" : ""}`} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => handleTogglePinned(e, conv.id)}
+                    title={isPinned ? "Unpin conversation" : "Pin conversation to top"}
+                    aria-pressed={isPinned}
+                    className={`p-1 rounded-md transition-colors ${
+                      isPinned
+                        ? "text-[var(--accent-text)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-current" : ""}`} />
+                  </button>
+                </div>
               </div>
             );
           })
         )}
         </div>
       )}
+      {statusDock}
+      {menuState && (() => {
+        const { conv } = menuState;
+        const isPinned = pinnedIds.includes(conv.id);
+        const isMuted = mutedConversationIds.includes(conv.id);
+        const isManuallyUnread = manuallyUnreadConversationIds.includes(conv.id);
+        const items: ContextMenuItem[] = [
+          ...(conv.unread_count === 0
+            ? [
+                {
+                  id: "toggle-unread",
+                  label: isManuallyUnread ? "Mark as read" : "Mark as unread",
+                  icon: <Circle className="w-3.5 h-3.5" />,
+                  onSelect: () => onToggleManuallyUnread(conv.id),
+                },
+              ]
+            : []),
+          {
+            id: "toggle-pin",
+            label: isPinned ? "Unpin conversation" : "Pin to top",
+            icon: <Pin className="w-3.5 h-3.5" />,
+            onSelect: () => {
+              setPinnedIds((prev) => {
+                const next = togglePinnedConversationId(prev, conv.id);
+                savePinnedConversationIds(currentUserId, next);
+                return next;
+              });
+            },
+          },
+          {
+            id: "toggle-mute",
+            label: isMuted ? "Unmute" : "Mute",
+            icon: isMuted ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />,
+            onSelect: () => onToggleMuted(conv.id),
+          },
+          ...(conv.is_group && onOpenGroupSettings
+            ? [
+                {
+                  id: "group-settings",
+                  label: "Group Settings",
+                  icon: <Users className="w-3.5 h-3.5" />,
+                  onSelect: () => onOpenGroupSettings(conv.id),
+                },
+              ]
+            : []),
+          ...(conv.is_group && onLeaveGroup
+            ? [
+                {
+                  id: "leave-group",
+                  label: "Leave Group",
+                  danger: true,
+                  onSelect: () => onLeaveGroup(conv.id),
+                },
+              ]
+            : []),
+        ];
+        return (
+          <ContextMenu
+            x={menuState.x}
+            y={menuState.y}
+            items={items}
+            onClose={() => setMenuState(null)}
+            ariaLabel="Conversation actions"
+          />
+        );
+      })()}
     </div>
   );
 });

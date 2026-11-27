@@ -152,6 +152,13 @@ export function useRealtimeEvents({
             .catch(() => {});
         }
       }),
+      tauriClient.onReactionsChanged(({ conversation_id, message_id, reactions }) => {
+        if (conversation_id === selectedConversationIdRef.current) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === message_id ? { ...m, reactions } : m))
+          );
+        }
+      }),
     ]);
 
     unlisteners.then((fns) => {

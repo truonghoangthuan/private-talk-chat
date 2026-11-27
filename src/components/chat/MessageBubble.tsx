@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, Check, Copy, Pencil, Pin, PinOff, Reply, ShieldAlert, Trash2, X } from "lucide-react";
+import { AtSign, Check, Copy, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus, Trash2, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
+import { CURATED_REACTION_EMOJIS, QUICK_REACTION_EMOJIS } from "../../lib/reactions";
 import {
   formatFullMessageTimestamp,
   formatMessageTimestamp,
@@ -12,12 +13,14 @@ import {
   splitMessageTextIntoLinkSegments,
   splitTextForSearchHighlight,
 } from "../../lib/ui-polish";
+import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 import { MediaViewer } from "./MediaViewer";
 
 interface MessageBubbleProps {
   message: MessageDto;
   isOwn: boolean;
   isGroupedWithPrev?: boolean;
+  isGroupedWithNext?: boolean;
   isHighlighted?: boolean;
   /** Active in-conversation search query (issue #65); matches render with a `<mark>` highlight. */
   searchQuery?: string;
@@ -29,6 +32,7 @@ interface MessageBubbleProps {
   onRemove: (messageId: string) => Promise<void>;
   onReply: (message: MessageDto) => void;
   onTogglePin: (message: MessageDto) => Promise<void>;
+  onToggleReaction?: (messageId: string, emoji: string) => Promise<void>;
   onJumpToMessage?: (messageId: string) => void;
   /** Set by the parent (issue #98) when this message should immediately enter edit mode — e.g. via the composer's "ArrowUp to edit last message" shortcut. */
   isAutoEdit?: boolean;
@@ -40,6 +44,7 @@ export const MessageBubble = memo(function MessageBubble({
   message,
   isOwn,
   isGroupedWithPrev = false,
+  isGroupedWithNext = false,
   isHighlighted = false,
   searchQuery = "",
   currentUsername = "",
@@ -48,6 +53,7 @@ export const MessageBubble = memo(function MessageBubble({
   onRemove,
   onReply,
   onTogglePin,
+  onToggleReaction,
   onJumpToMessage,
   isAutoEdit = false,
   onAutoEditConsumed,
@@ -57,7 +63,11 @@ export const MessageBubble = memo(function MessageBubble({
   const [draftText, setDraftText] = useState(message.text || "");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [senderAvatarFailed, setSenderAvatarFailed] = useState(false);
   const [failedSeenAvatars, setFailedSeenAvatars] = useState<Set<string>>(() => new Set());
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [showAllReactions, setShowAllReactions] = useState(false);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const copyText = getMessageCopyText(message);
@@ -170,6 +180,14 @@ export const MessageBubble = memo(function MessageBubble({
   const spacingClass = isGroupedWithPrev ? "mt-1" : "mt-4 first:mt-0";
 
   const handleBubbleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+      if (message.status === "verified" && !message.is_removed && !message.pending && !editing) {
+        e.preventDefault();
+        const rect = e.currentTarget.getBoundingClientRect();
+        setMenuPos({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+        return;
+      }
+    }
     if (e.key !== "Escape") return;
     const action = resolveMessageBubbleEscapeAction(editing, confirmingRemove);
     if (action === "cancel_edit") {
@@ -213,23 +231,111 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
+  const menuItems: ContextMenuItem[] = [
+    ...(onToggleReaction
+      ? [
+          {
+            id: "react",
+            label: "Add reaction",
+            icon: <SmilePlus className="w-3.5 h-3.5" />,
+            onSelect: () => {
+              setShowAllReactions(false);
+              setReactionPickerOpen(true);
+            },
+          },
+        ]
+      : []),
+    {
+      id: "reply",
+      label: "Reply",
+      icon: <Reply className="w-3.5 h-3.5" />,
+      onSelect: () => onReply(message),
+    },
+    ...(copyText
+      ? [
+          {
+            id: "copy",
+            label: "Copy text",
+            icon: <Copy className="w-3.5 h-3.5" />,
+            onSelect: () => void handleCopy(),
+          },
+        ]
+      : []),
+    {
+      id: "pin",
+      label: message.is_pinned ? "Unpin message" : "Pin message",
+      icon: message.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />,
+      onSelect: () => void onTogglePin(message),
+    },
+    ...(isOwn && message.text
+      ? [
+          {
+            id: "edit",
+            label: "Edit message",
+            icon: <Pencil className="w-3.5 h-3.5" />,
+            onSelect: () => {
+              setDraftText(message.text || "");
+              setEditing(true);
+            },
+          },
+        ]
+      : []),
+    ...(isOwn
+      ? [
+          {
+            id: "remove",
+            label: "Remove message",
+            icon: <Trash2 className="w-3.5 h-3.5" />,
+            danger: true,
+            onSelect: () => setConfirmingRemove(true),
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div
       id={`msg-${message.id}`}
+      tabIndex={0}
       onKeyDown={handleBubbleKeyDown}
-      className={`${spacingClass} animate-message-in group flex flex-col ${isOwn ? "items-end" : "items-start"}`}
+      onContextMenu={(e) => {
+        if (editing || message.pending) return;
+        e.preventDefault();
+        setMenuPos({ x: e.clientX, y: e.clientY });
+      }}
+      className={`${spacingClass} animate-message-in group flex flex-col focus:outline-none ${isOwn ? "items-end" : "items-start"}`}
     >
       {!isOwn && !isGroupedWithPrev && (
-        <span className="mb-1 ml-1 text-xs font-medium text-[var(--text-muted)]">
+        <span className="mb-1 ml-9 text-xs font-medium text-[var(--text-muted)]">
           {message.sender_display_name}
         </span>
       )}
 
       <div className="flex items-end gap-1.5 max-w-[75%]">
+        {!isOwn && (
+          <div className="w-7 shrink-0 flex justify-center">
+            {!isGroupedWithNext &&
+              (message.sender_avatar_url && !senderAvatarFailed ? (
+                <img
+                  src={message.sender_avatar_url}
+                  alt=""
+                  onError={() => setSenderAvatarFailed(true)}
+                  className="w-7 h-7 rounded-full object-cover"
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center"
+                >
+                  {message.sender_display_name.slice(0, 2).toUpperCase()}
+                </div>
+              ))}
+          </div>
+        )}
         {isOwn && !editing && !message.pending && (
           <div
             className={`${
-              confirmingRemove ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+              confirmingRemove ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
             } flex items-center gap-1 transition-opacity mb-1`}
           >
             {confirmingRemove ? (
@@ -253,10 +359,26 @@ export const MessageBubble = memo(function MessageBubble({
               </>
             ) : (
               <>
+                {onToggleReaction && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAllReactions(false);
+                      setReactionPickerOpen((v) => !v);
+                    }}
+                    disabled={busy}
+                    aria-label="Add reaction"
+                    className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
+                    title="React"
+                  >
+                    <SmilePlus className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onReply(message)}
                   disabled={busy}
+                  aria-label="Reply to message"
                   className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   title="Reply"
                 >
@@ -267,6 +389,7 @@ export const MessageBubble = memo(function MessageBubble({
                     type="button"
                     onClick={() => void handleCopy()}
                     disabled={busy}
+                    aria-label="Copy message text"
                     className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     title={copied ? "Copied!" : "Copy text"}
                   >
@@ -281,7 +404,8 @@ export const MessageBubble = memo(function MessageBubble({
                   type="button"
                   onClick={() => void onTogglePin(message)}
                   disabled={busy}
-                  className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[#6366F1]"
+                  aria-label={message.is_pinned ? "Unpin message" : "Pin message"}
+                  className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
                   title={message.is_pinned ? "Unpin message" : "Pin message"}
                 >
                   {message.is_pinned ? (
@@ -298,6 +422,7 @@ export const MessageBubble = memo(function MessageBubble({
                       setEditing(true);
                     }}
                     disabled={busy}
+                    aria-label="Edit message"
                     className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     title="Edit message"
                   >
@@ -308,6 +433,7 @@ export const MessageBubble = memo(function MessageBubble({
                   type="button"
                   onClick={() => setConfirmingRemove(true)}
                   disabled={busy}
+                  aria-label="Remove message"
                   className="p-1 rounded-md hover:bg-[#EF4444]/15 text-[var(--text-muted)] hover:text-[#EF4444]"
                   title="Remove message"
                 >
@@ -321,13 +447,13 @@ export const MessageBubble = memo(function MessageBubble({
         <div
           className={`rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] border transition-shadow ${
             isOwn
-              ? "bg-[#6366F1] text-white border-[var(--border-hairline)]"
+              ? "bg-[var(--bg-bubble)] text-white border-[var(--border-hairline)]"
               : mentionsMe
               ? "bg-[#F59E0B]/10 text-[var(--text-primary)] border-[#F59E0B]/50"
               : "bg-[var(--bg-bubble-peer)] text-[var(--text-primary)] border-[var(--border-hairline)]"
           } ${message.pending ? "opacity-75" : ""} ${
             isHighlighted
-              ? "ring-2 ring-[#6366F1] ring-offset-2 ring-offset-[var(--bg-canvas)]"
+              ? "ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--bg-canvas)]"
               : ""
           }`}
         >
@@ -371,7 +497,7 @@ export const MessageBubble = memo(function MessageBubble({
                   className={`mb-2 w-full text-left px-2.5 py-1.5 rounded-lg border-l-2 text-xs transition-colors ${
                     isOwn
                       ? "bg-black/20 border-white/70 text-white/90 hover:bg-black/30"
-                      : "bg-[var(--bg-canvas)]/70 border-[#6366F1] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      : "bg-[var(--bg-canvas)]/70 border-[var(--accent-primary)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -395,7 +521,7 @@ export const MessageBubble = memo(function MessageBubble({
                 </button>
               )}
               {parsedTextSegments && (
-                <p className="whitespace-pre-wrap break-words">
+                <p className="whitespace-pre-wrap break-words select-text">
                   {parsedTextSegments.map((segment, i) =>
                     segment.kind === "link" ? (
                       <a
@@ -404,8 +530,8 @@ export const MessageBubble = memo(function MessageBubble({
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={(e) => e.stopPropagation()}
-                        className={`underline underline-offset-2 break-all ${
-                          isOwn ? "text-white hover:text-white/80" : "text-[#6366F1] hover:text-[#6366F1]/80"
+                        className={`underline underline-offset-2 [overflow-wrap:break-word] ${
+                          isOwn ? "text-white hover:text-white/80" : "text-[var(--accent-text)] hover:opacity-80"
                         }`}
                       >
                         {segment.text}
@@ -460,11 +586,27 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
 
         {!isOwn && (
-          <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-opacity mb-1">
+          <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center gap-1 transition-opacity mb-1">
+            {onToggleReaction && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAllReactions(false);
+                  setReactionPickerOpen((v) => !v);
+                }}
+                disabled={busy}
+                aria-label="Add reaction"
+                className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
+                title="React"
+              >
+                <SmilePlus className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onReply(message)}
               disabled={busy}
+              aria-label="Reply to message"
               className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               title="Reply"
             >
@@ -475,6 +617,7 @@ export const MessageBubble = memo(function MessageBubble({
                 type="button"
                 onClick={() => void handleCopy()}
                 disabled={busy}
+                aria-label="Copy message text"
                 className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 title={copied ? "Copied!" : "Copy text"}
               >
@@ -489,7 +632,8 @@ export const MessageBubble = memo(function MessageBubble({
               type="button"
               onClick={() => void onTogglePin(message)}
               disabled={busy}
-              className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[#6366F1]"
+              aria-label={message.is_pinned ? "Unpin message" : "Pin message"}
+              className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
               title={message.is_pinned ? "Unpin message" : "Pin message"}
             >
               {message.is_pinned ? (
@@ -502,65 +646,132 @@ export const MessageBubble = memo(function MessageBubble({
         )}
       </div>
 
-      <div className="mt-1 flex items-center gap-2 text-xs text-[var(--text-muted)]">
-        <span title={fullTimestamp}>{timestampDisplay}</span>
-        {message.pending && <span className="italic opacity-80">Sending...</span>}
-        {message.is_edited && <span className="italic">Edited</span>}
-        {message.is_pinned && (
-          <span className="inline-flex items-center gap-1 text-[#6366F1] font-medium">
-            <Pin className="w-3 h-3" />
-            Pinned
-          </span>
-        )}
-        {mentionsMe && (
-          <span className="inline-flex items-center gap-1 text-[#F59E0B] font-medium">
-            <AtSign className="w-3 h-3" />
-            Mentioned you
-          </span>
-        )}
+      {reactionPickerOpen && onToggleReaction && (
+        <div
+          className={`mt-1.5 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs ${
+            !isOwn ? "ml-9" : ""
+          }`}
+        >
+          {(showAllReactions ? CURATED_REACTION_EMOJIS : QUICK_REACTION_EMOJIS).map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => {
+                setReactionPickerOpen(false);
+                void onToggleReaction(message.id, emoji);
+              }}
+              aria-label={`React with ${emoji}`}
+              className="w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-sm transition-colors"
+            >
+              {emoji}
+            </button>
+          ))}
+          {!showAllReactions && (
+            <button
+              type="button"
+              onClick={() => setShowAllReactions(true)}
+              aria-label="More reactions"
+              className="px-2 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              More
+            </button>
+          )}
+        </div>
+      )}
 
-        {message.seen_by.length > 0 && (
-          <div
-            className="flex items-center -space-x-1.5 pl-1"
-            title={message.seen_by
-              .map(
-                (s) =>
-                  `Seen by ${s.display_name} • ${new Date(s.seen_at).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}`
-              )
-              .join("\n")}
-          >
-            {message.seen_by.slice(0, 5).map((s) =>
-              s.avatar_url && !failedSeenAvatars.has(s.avatar_url) ? (
-                <img
-                  key={s.user_id}
-                  src={s.avatar_url}
-                  alt={s.display_name}
-                  onError={() =>
-                    setFailedSeenAvatars((prev) => {
-                      const url = s.avatar_url!;
-                      if (prev.has(url)) return prev;
-                      const next = new Set(prev);
-                      next.add(url);
-                      return next;
-                    })
-                  }
-                  className="w-4 h-4 rounded-full object-cover ring-1 ring-[var(--bg-canvas)]"
-                />
-              ) : (
-                <span
-                  key={s.user_id}
-                  className="w-4 h-4 rounded-full bg-[#6366F1]/80 text-white text-[10px] font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
-                >
-                  {s.display_name.slice(0, 1).toUpperCase()}
-                </span>
-              )
-            )}
-          </div>
-        )}
-      </div>
+      {message.reactions.length > 0 && (
+        <div className={`mt-1.5 flex flex-wrap items-center gap-1 ${!isOwn ? "ml-9" : ""}`}>
+          {message.reactions.map((r) => (
+            <button
+              key={r.emoji}
+              type="button"
+              onClick={() => onToggleReaction && void onToggleReaction(message.id, r.emoji)}
+              aria-pressed={r.reacted_by_me}
+              aria-label={`${r.emoji} ${r.count}`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-colors ${
+                r.reacted_by_me
+                  ? "bg-[var(--accent-primary)]/18 border-[var(--accent-primary)]/60 text-[var(--accent-text)] font-medium"
+                  : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <span>{r.emoji}</span>
+              <span className="tabular-nums">{r.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {(!isGroupedWithNext || message.is_pinned || mentionsMe || message.seen_by.length > 0 || message.pending) && (
+        <div className={`mt-1 flex items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
+          {!isGroupedWithNext && <span title={fullTimestamp}>{timestampDisplay}</span>}
+          {message.pending && <span className="italic opacity-80">Sending...</span>}
+          {!isGroupedWithNext && message.is_edited && <span className="italic">Edited</span>}
+          {message.is_pinned && (
+            <span className="inline-flex items-center gap-1 text-[var(--accent-text)] font-medium">
+              <Pin className="w-3 h-3" />
+              Pinned
+            </span>
+          )}
+          {mentionsMe && (
+            <span className="inline-flex items-center gap-1 text-[#F59E0B] font-medium">
+              <AtSign className="w-3 h-3" />
+              Mentioned you
+            </span>
+          )}
+
+          {message.seen_by.length > 0 && (
+            <div
+              className="flex items-center -space-x-1.5 pl-1"
+              title={message.seen_by
+                .map(
+                  (s) =>
+                    `Seen by ${s.display_name} • ${new Date(s.seen_at).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}`
+                )
+                .join("\n")}
+            >
+              {message.seen_by.slice(0, 5).map((s) =>
+                s.avatar_url && !failedSeenAvatars.has(s.avatar_url) ? (
+                  <img
+                    key={s.user_id}
+                    src={s.avatar_url}
+                    alt={s.display_name}
+                    onError={() =>
+                      setFailedSeenAvatars((prev) => {
+                        const url = s.avatar_url!;
+                        if (prev.has(url)) return prev;
+                        const next = new Set(prev);
+                        next.add(url);
+                        return next;
+                      })
+                    }
+                    className="w-4 h-4 rounded-full object-cover ring-1 ring-[var(--bg-canvas)]"
+                  />
+                ) : (
+                  <span
+                    key={s.user_id}
+                    className="w-4 h-4 rounded-full bg-[var(--accent-primary)]/80 text-white text-[10px] font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
+                  >
+                    {s.display_name.slice(0, 1).toUpperCase()}
+                  </span>
+                )
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {menuPos && (
+        <ContextMenu
+          x={menuPos.x}
+          y={menuPos.y}
+          items={menuItems}
+          onClose={() => setMenuPos(null)}
+          ariaLabel="Message actions"
+        />
+      )}
     </div>
   );
 });

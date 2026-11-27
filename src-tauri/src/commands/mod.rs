@@ -23,6 +23,10 @@ use crate::platform::dpapi::{
     default_session_path, delete_session_at_path, save_session_to_path, DpapiProtectedSession,
 };
 use crate::platform::notifications::dispatch_message_notification;
+use crate::platform::preferences::{
+    default_preferences_path, load_preferences_from_path, save_preferences_to_path,
+    DesktopPreferences, NotificationPrivacyMode,
+};
 use crate::platform::taskbar::update_taskbar_unread_badge;
 use crate::state::media_cache::{DecryptedMediaCache, MediaDescriptorCache};
 use crate::state::{AvatarCache, ProfileCache};
@@ -135,6 +139,36 @@ pub struct MessageReplyPreviewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReactionSummaryDto {
+    pub emoji: String,
+    pub count: u32,
+    pub reacted_by_me: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRestoreStatus {
+    Unauthenticated,
+    Locked,
+    Unlocked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRestoreDto {
+    pub status: SessionRestoreStatus,
+    pub profile: Option<UserProfileDto>,
+    pub locked_username: Option<String>,
+    pub locked_display_name: Option<String>,
+    pub muted_conversation_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopPreferencesDto {
+    pub notification_privacy: NotificationPrivacyMode,
+    pub close_to_tray: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageDto {
     pub id: String,
     pub conversation_id: String,
@@ -156,6 +190,7 @@ pub struct MessageDto {
     pub removed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub seen_by: Vec<SeenReceiptDto>,
+    pub reactions: Vec<ReactionSummaryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,6 +214,11 @@ pub struct AppState {
     pub session_file_lock: Arc<Mutex<()>>,
     pub refresh_lock: tokio::sync::Mutex<()>,
     pub session_path: PathBuf,
+    pub preferences_path: PathBuf,
+    pub preferences: Mutex<DesktopPreferences>,
+    pub preferences_file_lock: Mutex<()>,
+    pub quitting: AtomicBool,
+    pub toast_conversations: Mutex<LruCache<i32, Uuid>>,
     pub supabase: SupabaseClient,
     pub media_cache: DecryptedMediaCache,
     pub media_descriptor_cache: MediaDescriptorCache,
@@ -194,11 +234,18 @@ pub struct AppState {
 
 impl AppState {
     pub fn from_env() -> Self {
+        let preferences_path = default_preferences_path(None);
+        let preferences = load_preferences_from_path(&preferences_path);
         Self {
             session: Arc::new(Mutex::new(None)),
             session_file_lock: Arc::new(Mutex::new(())),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_path: default_session_path(None),
+            preferences_path,
+            preferences: Mutex::new(preferences),
+            preferences_file_lock: Mutex::new(()),
+            quitting: AtomicBool::new(false),
+            toast_conversations: Mutex::new(LruCache::new(NonZeroUsize::new(64).expect("nonzero"))),
             supabase: SupabaseClient::new(SupabaseConfig::from_env()),
             media_cache: DecryptedMediaCache::new(),
             media_descriptor_cache: MediaDescriptorCache::new(),
@@ -214,11 +261,18 @@ impl AppState {
     }
 
     pub fn new_for_test(session_path: PathBuf, supabase: SupabaseClient) -> Self {
+        let preferences_path = session_path.with_file_name("preferences.json");
+        let preferences = load_preferences_from_path(&preferences_path);
         Self {
             session: Arc::new(Mutex::new(None)),
             session_file_lock: Arc::new(Mutex::new(())),
             refresh_lock: tokio::sync::Mutex::new(()),
             session_path,
+            preferences_path,
+            preferences: Mutex::new(preferences),
+            preferences_file_lock: Mutex::new(()),
+            quitting: AtomicBool::new(false),
+            toast_conversations: Mutex::new(LruCache::new(NonZeroUsize::new(64).expect("nonzero"))),
             supabase,
             media_cache: DecryptedMediaCache::new(),
             media_descriptor_cache: MediaDescriptorCache::new(),
@@ -280,6 +334,9 @@ impl AppState {
     /// under `refresh_lock` so single-use refresh tokens are never raced.
     pub async fn ensure_active_session(&self) -> Result<DpapiProtectedSession, AppError> {
         let sess = self.active_session()?;
+        if sess.is_locked {
+            return Err(AppError::new("SESSION_LOCKED", "Session is locked."));
+        }
         if !jwt_is_expiring(&sess.supabase_access_token, 60) {
             return Ok(sess);
         }
@@ -527,8 +584,89 @@ pub async fn compute_total_unread(
         .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
         .await?;
     Ok(counts
-        .values()
-        .fold(0u32, |acc, &v| acc.saturating_add(v)))
+        .iter()
+        .filter(|(cid, _)| !sess.muted_conversation_ids.contains(cid))
+        .map(|(_, &v)| v)
+        .fold(0u32, |acc, v| acc.saturating_add(v)))
+}
+
+pub fn preferences_get_core(state: &AppState) -> DesktopPreferencesDto {
+    let prefs = state.preferences.lock().expect("preferences mutex");
+    DesktopPreferencesDto {
+        notification_privacy: prefs.notification_privacy,
+        close_to_tray: prefs.close_to_tray,
+    }
+}
+
+#[tauri::command]
+pub fn preferences_get(state: tauri::State<'_, AppState>) -> Result<DesktopPreferencesDto, AppError> {
+    Ok(preferences_get_core(&state))
+}
+
+pub async fn preferences_update_core(
+    state: &AppState,
+    notification_privacy: Option<NotificationPrivacyMode>,
+    close_to_tray: Option<bool>,
+    muted_conversation_ids: Option<Vec<String>>,
+) -> Result<DesktopPreferencesDto, AppError> {
+    let updated_prefs = {
+        let _file_guard = state
+            .preferences_file_lock
+            .lock()
+            .expect("preferences file lock");
+        let mut prefs = state.preferences.lock().expect("preferences mutex");
+        if let Some(np) = notification_privacy {
+            prefs.notification_privacy = np;
+        }
+        if let Some(ctt) = close_to_tray {
+            prefs.close_to_tray = ctt;
+        }
+        save_preferences_to_path(&state.preferences_path, &prefs)
+            .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
+        prefs.clone()
+    };
+
+    if let Some(muted_raw) = muted_conversation_ids {
+        let mut parsed_muted = Vec::with_capacity(muted_raw.len());
+        for raw in muted_raw {
+            let cid = Uuid::parse_str(raw.trim())
+                .map_err(|_| AppError::new("INVALID_ID", "Invalid muted conversation ID"))?;
+            if !parsed_muted.contains(&cid) {
+                parsed_muted.push(cid);
+            }
+        }
+        if let Ok(sess) = state.active_session() {
+            state
+                .mutate_session_for_user(sess.user_id, move |cur| {
+                    cur.muted_conversation_ids = parsed_muted;
+                })
+                .await?;
+        }
+    }
+
+    Ok(DesktopPreferencesDto {
+        notification_privacy: updated_prefs.notification_privacy,
+        close_to_tray: updated_prefs.close_to_tray,
+    })
+}
+
+#[tauri::command]
+pub async fn preferences_update<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    notification_privacy: Option<NotificationPrivacyMode>,
+    close_to_tray: Option<bool>,
+    muted_conversation_ids: Option<Vec<String>>,
+) -> Result<DesktopPreferencesDto, AppError> {
+    let dto = preferences_update_core(
+        &state,
+        notification_privacy,
+        close_to_tray,
+        muted_conversation_ids,
+    )
+    .await?;
+    refresh_taskbar_badge(&app, &state).await;
+    Ok(dto)
 }
 
 pub async fn refresh_taskbar_badge<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
@@ -666,16 +804,35 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                 .and_then(|w| w.is_focused().ok())
                                                 .unwrap_or(false);
                                             if !is_focused {
-                                                let preview = dto
-                                                    .text
-                                                    .as_deref()
-                                                    .unwrap_or("Sent an encrypted attachment");
-                                                dispatch_message_notification(
-                                                    &app_clone,
-                                                    cid,
-                                                    &dto.sender_display_name,
-                                                    preview,
-                                                );
+                                                let (is_muted, is_locked) = st
+                                                    .active_session()
+                                                    .map(|s| {
+                                                        (
+                                                            s.muted_conversation_ids.contains(&cid),
+                                                            s.is_locked,
+                                                        )
+                                                    })
+                                                    .unwrap_or((false, false));
+                                                if !is_muted {
+                                                    let privacy = st
+                                                        .preferences
+                                                        .lock()
+                                                        .expect("preferences mutex")
+                                                        .notification_privacy;
+                                                    let preview = dto
+                                                        .text
+                                                        .as_deref()
+                                                        .unwrap_or("Sent an encrypted attachment");
+                                                    dispatch_message_notification(
+                                                        &app_clone,
+                                                        cid,
+                                                        &dto.sender_display_name,
+                                                        preview,
+                                                        privacy,
+                                                        is_locked,
+                                                        &st.toast_conversations,
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -768,6 +925,42 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                         }
                                     });
                                 }
+                            }
+                        }
+                        "message_reactions" => {
+                            let conv_id_opt = val
+                                .pointer("/payload/data/record/conversation_id")
+                                .or_else(|| val.pointer("/payload/data/old_record/conversation_id"))
+                                .and_then(|v| v.as_str())
+                                .and_then(|s| Uuid::parse_str(s).ok());
+                            let msg_id_opt = val
+                                .pointer("/payload/data/record/message_id")
+                                .or_else(|| val.pointer("/payload/data/old_record/message_id"))
+                                .and_then(|v| v.as_str())
+                                .and_then(|s| Uuid::parse_str(s).ok());
+                            if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
+                                tauri::async_runtime::spawn(async move {
+                                    let st = app_clone.state::<AppState>();
+                                    let Ok(sess) = st.active_session() else {
+                                        return;
+                                    };
+                                    if sess.is_locked {
+                                        return;
+                                    }
+                                    if let Ok(reactions) =
+                                        messages::hydrate_reactions_for_message(&st, &sess, cid, mid)
+                                            .await
+                                    {
+                                        let _ = app_clone.emit(
+                                            "realtime:reactions_changed",
+                                            serde_json::json!({
+                                                "conversation_id": cid.to_string(),
+                                                "message_id": mid.to_string(),
+                                                "reactions": reactions,
+                                            }),
+                                        );
+                                    }
+                                });
                             }
                         }
                         "conversations" | "conversation_members" => {

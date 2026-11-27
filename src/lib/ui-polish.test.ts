@@ -138,6 +138,7 @@ function makeMsg(overrides: Partial<MessageDto> = {}): MessageDto {
     removed_at: null,
     created_at: "2026-11-20T00:00:00Z",
     seen_by: [],
+    reactions: [],
     ...overrides,
   };
 }
@@ -1363,7 +1364,7 @@ describe("buildTimelineItems unread divider", () => {
     ];
     const items = buildTimelineItems(msgs, "m2");
     const kinds = items.map((i) => i.kind);
-    expect(kinds).toEqual(["message", "unread_divider", "message", "message"]);
+    expect(kinds).toEqual(["date_divider", "message", "unread_divider", "message", "message"]);
   });
 
   it("omits the divider entirely when the target id is null", () => {
@@ -3095,11 +3096,12 @@ describe("buildTimelineItems", () => {
     const m3 = makeMsg({ id: "m3", created_at: "2026-11-20T00:04:01.000Z" });
 
     const items = buildTimelineItems([m1, m2, m3]);
+    const msgItems = items.filter((i) => i.kind === "message");
 
-    expect(items).toHaveLength(3);
-    expect(items[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
-    expect(items[1]).toMatchObject({ kind: "message", isGroupedWithPrev: true });
-    expect(items[2]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+    expect(msgItems).toHaveLength(3);
+    expect(msgItems[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+    expect(msgItems[1]).toMatchObject({ kind: "message", isGroupedWithPrev: true });
+    expect(msgItems[2]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
   });
 
   it("emits zero epoch dividers and groups consecutive verified same-sender messages across epochs", () => {
@@ -3107,10 +3109,11 @@ describe("buildTimelineItems", () => {
     const m2 = makeMsg({ id: "m2", epoch: 2, created_at: "2026-11-20T00:00:10.000Z" });
 
     const items = buildTimelineItems([m1, m2]);
+    const msgItems = items.filter((i) => i.kind === "message");
 
-    expect(items).toHaveLength(2);
-    expect(items[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
-    expect(items[1]).toMatchObject({ kind: "message", isGroupedWithPrev: true });
+    expect(msgItems).toHaveLength(2);
+    expect(msgItems[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
+    expect(msgItems[1]).toMatchObject({ kind: "message", isGroupedWithPrev: true });
   });
 
   it("never groups verification_failed or removed messages", () => {
@@ -3131,8 +3134,9 @@ describe("buildTimelineItems", () => {
     });
 
     const items = buildTimelineItems([m1, mFailed, mAfterFailed, mRemoved]);
+    const msgItems = items.filter((i) => i.kind === "message");
 
-    expect(items.every((item) => item.kind === "message" && !item.isGroupedWithPrev)).toBe(true);
+    expect(msgItems.every((item) => item.kind === "message" && !item.isGroupedWithPrev)).toBe(true);
   });
 });
 
@@ -3188,5 +3192,33 @@ describe("getTimelineScrollBehavior", () => {
     expect(getTimelineScrollBehavior(0, 50)).toBe("auto");
     expect(getTimelineScrollBehavior(50, 51)).toBe("smooth");
     expect(getTimelineScrollBehavior(0, 0)).toBe("smooth");
+  });
+});
+
+describe("buildTimelineItems date dividers & burst grouping", () => {
+  it("inserts calendar date dividers and anchors isGroupedWithNext at burst end", () => {
+    const refNow = new Date("2026-11-26T18:00:00");
+    const items = buildTimelineItems(
+      [
+        makeMsg({ id: "m1", created_at: "2026-11-25T10:00:00" }),
+        makeMsg({ id: "m2", created_at: "2026-11-26T10:00:00" }),
+        makeMsg({ id: "m3", created_at: "2026-11-26T10:01:00" }),
+      ],
+      null,
+      refNow
+    );
+    expect(items.map((i) => i.kind)).toEqual([
+      "date_divider",
+      "message",
+      "date_divider",
+      "message",
+      "message",
+    ]);
+    expect((items[0] as { label: string }).label).toBe("Yesterday");
+    expect((items[2] as { label: string }).label).toBe("Today");
+    expect((items[3] as { isGroupedWithPrev: boolean; isGroupedWithNext: boolean }).isGroupedWithPrev).toBe(false);
+    expect((items[3] as { isGroupedWithPrev: boolean; isGroupedWithNext: boolean }).isGroupedWithNext).toBe(true);
+    expect((items[4] as { isGroupedWithPrev: boolean; isGroupedWithNext: boolean }).isGroupedWithPrev).toBe(true);
+    expect((items[4] as { isGroupedWithPrev: boolean; isGroupedWithNext: boolean }).isGroupedWithNext).toBe(false);
   });
 });

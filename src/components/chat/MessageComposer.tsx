@@ -489,17 +489,17 @@ export function MessageComposer({
       className="relative px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
     >
       {isDragOver && (
-        <div className="animate-fade-in absolute inset-1 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#6366F1] bg-[var(--bg-surface)]/95 text-xs font-medium text-[#6366F1] pointer-events-none">
+        <div className="animate-fade-in absolute inset-1 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-surface)]/95 text-xs font-medium text-[var(--accent-text)] pointer-events-none">
           <Paperclip className="w-3.5 h-3.5" />
           Drop to attach an image, GIF, or video
         </div>
       )}
       {replyingTo && (
-        <div className="animate-slide-up-fade mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#6366F1]/10 border-l-2 border-[#6366F1] text-xs">
+        <div className="animate-slide-up-fade mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[var(--accent-primary)]/10 border-l-2 border-[var(--accent-primary)] text-xs">
           <div className="flex items-center gap-2 min-w-0">
-            <Reply className="w-3.5 h-3.5 text-[#6366F1] shrink-0" />
+            <Reply className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
             <div className="min-w-0">
-              <span className="font-medium text-[#6366F1]">
+              <span className="font-medium text-[var(--accent-text)]">
                 Replying to {replyingTo.sender_display_name}
               </span>
               <p className="truncate text-[var(--text-muted)]">
@@ -529,8 +529,8 @@ export function MessageComposer({
       )}
 
       {attachmentName && (
-        <div className="animate-slide-up-fade mb-2 inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 rounded-lg bg-[#6366F1]/15 text-xs text-[#6366F1]">
-          <span className="w-8 h-8 rounded-md bg-[#6366F1]/20 flex items-center justify-center shrink-0">
+        <div className="animate-slide-up-fade mb-2 inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)]/15 text-xs text-[var(--accent-text)]">
+          <span className="w-8 h-8 rounded-md bg-[var(--accent-primary)]/20 flex items-center justify-center shrink-0">
             {attachmentPreviewKind === "video" ? (
               <Film className="w-4 h-4" />
             ) : attachmentPreviewKind === "image" ? (
@@ -568,11 +568,11 @@ export function MessageComposer({
                 onMouseEnter={() => setMentionActiveIndex(index)}
                 className={`w-full flex items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
                   index === mentionActiveIndex
-                    ? "bg-[#6366F1]/10 text-[#6366F1]"
+                    ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
                     : "hover:bg-[var(--bg-hover)]"
                 }`}
               >
-                <span className="w-6 h-6 rounded-full bg-[#6366F1]/20 flex items-center justify-center text-[10px] font-semibold text-[#6366F1] shrink-0">
+                <span className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/20 flex items-center justify-center text-[10px] font-semibold text-[var(--accent-text)] shrink-0">
                   {member.display_name.charAt(0).toUpperCase()}
                 </span>
                 <span className="truncate font-medium">{member.display_name}</span>
@@ -590,8 +590,8 @@ export function MessageComposer({
             onClick={() => setShowEmojiPicker((v) => !v)}
             className={`p-2.5 rounded-xl hover:bg-[var(--bg-hover)] transition-colors ${
               showEmojiPicker
-                ? "text-[#6366F1] bg-[#6366F1]/10"
-                : "text-[var(--text-muted)] hover:text-[#6366F1]"
+                ? "text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
+                : "text-[var(--text-muted)] hover:text-[var(--accent-text)]"
             }`}
             aria-label="Insert emoji"
             aria-expanded={showEmojiPicker}
@@ -622,7 +622,7 @@ export function MessageComposer({
         <button
           type="button"
           onClick={() => void handlePickAttachment()}
-          className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[#6366F1] active:scale-95 transition-all duration-150"
+          className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)] active:scale-95 transition-all duration-150"
           aria-label="Attach image, GIF, or video (up to 50 MB)"
           title="Attach image, GIF, or video (up to 50 MB)"
         >
@@ -634,8 +634,8 @@ export function MessageComposer({
           onClick={toggleSendShortcut}
           className={`p-2.5 rounded-xl hover:bg-[var(--bg-hover)] transition-colors ${
             sendShortcut === "ctrl_enter"
-              ? "text-[#6366F1] bg-[#6366F1]/10"
-              : "text-[var(--text-muted)] hover:text-[#6366F1]"
+              ? "text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
+              : "text-[var(--text-muted)] hover:text-[var(--accent-text)]"
           }`}
           aria-label="Require Ctrl or Command plus Enter to send"
           aria-pressed={sendShortcut === "ctrl_enter"}
@@ -660,13 +660,13 @@ export function MessageComposer({
           onKeyDown={handleKeyDown}
           aria-label="Write an encrypted message"
           placeholder="Write an encrypted message..."
-          className="flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[#6366F1]"
+          className="flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
         />
 
         <button
           type="submit"
           disabled={sending || (!text.trim() && !hasAttachment)}
-          className="p-2.5 rounded-xl bg-[#6366F1] text-white hover:bg-[#6366F1]/90 active:scale-95 disabled:opacity-40 transition-all duration-150"
+          className="p-2.5 rounded-xl bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary)]/90 active:scale-95 disabled:opacity-40 transition-all duration-150"
           aria-label="Send encrypted message"
           title="Send encrypted message"
         >

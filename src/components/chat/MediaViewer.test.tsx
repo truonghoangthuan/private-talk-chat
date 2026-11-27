@@ -41,3 +41,16 @@ it("names the viewer controls and includes the current zoom in the reset action"
     expect(markup).toContain(`aria-label="${name}"`);
   }
 });
+
+it("renders user-facing alert when save or copy action fails", () => {
+  initialState
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(1)
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce("Copy failed: Clipboard unavailable");
+  const markup = renderImageAttachment();
+  expect(markup).toContain('role="alert"');
+  expect(markup).toContain("Copy failed: Clipboard unavailable");
+});

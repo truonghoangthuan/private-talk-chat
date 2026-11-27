@@ -1,31 +1,35 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #F8FAFC;
+  --bg-canvas: #F4F7FB;
   --bg-surface: #FFFFFF;
-  --bg-bubble: #EEF2FF;
-  --bg-bubble-peer: #F1F5F9;
+  --bg-surface-elevated: #F8FAFC;
+  --bg-bubble: #0A66C2;
+  --bg-bubble-peer: #EDF2F7;
   --bg-hover: rgba(15, 23, 42, 0.06);
   --bg-hover-strong: rgba(15, 23, 42, 0.10);
   --text-primary: #0F172A;
   --text-muted: #475569;
   --border-hairline: rgba(15, 23, 42, 0.08);
-  --accent-primary: #6366F1;
+  --accent-primary: #0A66C2;
+  --accent-text: #0369A1;
   --status-online: #10B981;
   --status-alert: #EF4444;
 }
 
 .dark {
-  --bg-canvas: #0B0D12;
-  --bg-surface: #12161F;
-  --bg-bubble: #1A202C;
-  --bg-bubble-peer: #151924;
+  --bg-canvas: #090D14;
+  --bg-surface: #101722;
+  --bg-surface-elevated: #162030;
+  --bg-bubble: #0B5CAD;
+  --bg-bubble-peer: #141D2B;
   --bg-hover: rgba(255, 255, 255, 0.06);
   --bg-hover-strong: rgba(255, 255, 255, 0.10);
   --text-primary: #F8FAFC;
   --text-muted: #94A3B8;
-  --border-hairline: rgba(255, 255, 255, 0.07);
-  --accent-primary: #6366F1;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --accent-primary: #0A66C2;
+  --accent-text: #4DA3FF;
   --status-online: #10B981;
   --status-alert: #EF4444;
 }

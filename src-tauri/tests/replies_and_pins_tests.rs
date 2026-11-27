@@ -664,6 +664,10 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
         x25519_private_key: id_keys.x25519_private,
         ed25519_private_key: id_keys.ed25519_private,
         cached_epoch_keys,
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,

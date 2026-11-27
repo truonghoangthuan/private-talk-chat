@@ -107,3 +107,4 @@ Subscribed by the Rust Realtime manager upon login:
 3. `public.conversations` & `public.conversation_members` (`INSERT`, `UPDATE`, `DELETE`): Updates group name, member roster, host status, and triggers key rotation fetch.
 4. `public.contacts` (`INSERT`): Adds new mutual contact in real time when another user adds the current user by username.
 5. `public.pinned_messages` (`INSERT`, `DELETE`): Emits `realtime:pins_changed` and refreshes message pin state for the affected conversation.
+6. `public.message_reactions` (`*`): Emits `realtime:reactions_changed` with re-hydrated verified `ReactionSummaryDto[]` when the session is unlocked (Migration `0006_reactions_and_bulk_read.sql`, alongside `public.mark_all_conversations_read()` RPC and reaction cleanup in `public.remove_sent_message()`).

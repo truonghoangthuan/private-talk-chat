@@ -78,6 +78,10 @@ fn sample_session(user_id: Uuid, access_token: String, refresh_token: String) ->
         x25519_private_key: [7u8; 32],
         ed25519_private_key: [9u8; 32],
         cached_epoch_keys: HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     }
 }
 

@@ -15,3 +15,9 @@ it("allows shortcut rows and oversized key badges to wrap", () => {
   expect(markup).toMatch(/<kbd class="[^"]*\bmax-w-full\b[^"]*\bwrap-anywhere\b/);
   expect(markup).not.toMatch(/<kbd class="[^"]*\bwhitespace-nowrap\b/);
 });
+
+it("documents the Ctrl/Cmd + L Quick Lock shortcut", () => {
+  const markup = renderToStaticMarkup(<KeyboardShortcutsModal onClose={() => {}} />);
+  expect(markup).toContain("Ctrl/Cmd + L");
+  expect(markup).toContain("Quick Lock");
+});

@@ -32,6 +32,7 @@ interface MessageTimelineProps {
   onRemoveMessage: (messageId: string) => Promise<void>;
   onReplyMessage: (message: MessageDto) => void;
   onTogglePinMessage: (message: MessageDto) => Promise<void>;
+  onToggleReaction?: (messageId: string, emoji: string) => Promise<void>;
   onJumpToMessage: (messageId: string) => void;
   /** Forwarded to bubbles (issue #98) so the composer's "ArrowUp to edit last message" shortcut can open the right one in edit mode. */
   autoEditMessageId?: string | null;
@@ -45,7 +46,7 @@ export function NewMessageJumpButton({ count, onClick }: { count: number; onClic
       type="button"
       onClick={onClick}
       aria-label={`${label}, jump to latest`}
-      className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#6366F1] text-white text-xs font-medium shadow-lg hover:bg-[#6366F1]/90 active:scale-95 transition-all duration-150"
+      className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--accent-primary)] text-white text-xs font-medium shadow-lg hover:bg-[var(--accent-primary)]/90 active:scale-95 transition-all duration-150"
     >
       <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
       {label}
@@ -68,6 +69,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onRemoveMessage,
   onReplyMessage,
   onTogglePinMessage,
+  onToggleReaction,
   onJumpToMessage,
   autoEditMessageId = null,
   onAutoEditConsumed,
@@ -193,7 +195,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   type="button"
                   onClick={handleLoadEarlierClick}
                   disabled={loadingEarlier}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[#6366F1]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)] disabled:opacity-60 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)] disabled:opacity-60 transition-colors"
                 >
                   {loadingEarlier ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -205,36 +207,49 @@ export const MessageTimeline = memo(function MessageTimeline({
               </div>
             )}
             {timelineItems.map((item) =>
-            item.kind === "unread_divider" ? (
-              <div
-                key={item.id}
-                className="my-4 first:mt-0 flex items-center gap-3 text-xs font-semibold text-[#6366F1]"
-              >
-                <div className="flex-1 h-px bg-[#6366F1]/40" />
-                <span className="px-2.5 py-0.5 rounded-full bg-[#6366F1]/10 border border-[#6366F1]/40">
-                  New messages
-                </span>
-                <div className="flex-1 h-px bg-[#6366F1]/40" />
-              </div>
-            ) : (
-              <MessageBubble
-                key={item.message.id}
-                message={item.message}
-                isOwn={item.message.sender_id === currentUserId}
-                isGroupedWithPrev={item.isGroupedWithPrev}
-                isHighlighted={highlightedMessageId === item.message.id}
-                searchQuery={searchQuery}
-                currentUsername={currentUsername}
-                use24Hour={use24Hour}
-                onEdit={onEditMessage}
-                onRemove={onRemoveMessage}
-                onReply={onReplyMessage}
-                onTogglePin={onTogglePinMessage}
-                onJumpToMessage={onJumpToMessage}
-                isAutoEdit={autoEditMessageId === item.message.id}
-                onAutoEditConsumed={onAutoEditConsumed}
-              />
-            )
+              item.kind === "date_divider" ? (
+                <div
+                  key={item.id}
+                  className="my-4 first:mt-0 flex items-center gap-3 text-[11px] font-medium text-[var(--text-muted)]"
+                >
+                  <div className="flex-1 h-px bg-[var(--border-hairline)]" />
+                  <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+                    {item.label}
+                  </span>
+                  <div className="flex-1 h-px bg-[var(--border-hairline)]" />
+                </div>
+              ) : item.kind === "unread_divider" ? (
+                <div
+                  key={item.id}
+                  className="my-4 first:mt-0 flex items-center gap-3 text-xs font-semibold text-[var(--accent-text)]"
+                >
+                  <div className="flex-1 h-px bg-[var(--accent-primary)]/40" />
+                  <span className="px-2.5 py-0.5 rounded-full bg-[var(--accent-primary)]/10 border border-[var(--accent-primary)]/40">
+                    New messages
+                  </span>
+                  <div className="flex-1 h-px bg-[var(--accent-primary)]/40" />
+                </div>
+              ) : (
+                <MessageBubble
+                  key={item.message.id}
+                  message={item.message}
+                  isOwn={item.message.sender_id === currentUserId}
+                  isGroupedWithPrev={item.isGroupedWithPrev}
+                  isGroupedWithNext={item.isGroupedWithNext}
+                  isHighlighted={highlightedMessageId === item.message.id}
+                  searchQuery={searchQuery}
+                  currentUsername={currentUsername}
+                  use24Hour={use24Hour}
+                  onEdit={onEditMessage}
+                  onRemove={onRemoveMessage}
+                  onReply={onReplyMessage}
+                  onTogglePin={onTogglePinMessage}
+                  onToggleReaction={onToggleReaction}
+                  onJumpToMessage={onJumpToMessage}
+                  isAutoEdit={autoEditMessageId === item.message.id}
+                  onAutoEditConsumed={onAutoEditConsumed}
+                />
+              )
             )}
           </>
         )}
@@ -251,7 +266,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onClick={jumpToLatest}
           title="Scroll to bottom"
           aria-label="Scroll to bottom"
-          className="animate-slide-up-fade absolute bottom-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] shadow-lg hover:text-[#6366F1] hover:border-[#6366F1]/40 active:scale-95 transition-all duration-150"
+          className="animate-slide-up-fade absolute bottom-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] shadow-lg hover:text-[var(--accent-text)] hover:border-[var(--accent-primary)]/40 active:scale-95 transition-all duration-150"
         >
           <ArrowDown className="w-4 h-4" />
         </button>

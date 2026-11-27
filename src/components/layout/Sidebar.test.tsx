@@ -50,3 +50,9 @@ it("marks only the open conversation button as current", () => {
 it.each([null, "not-listed"])("marks no row as current when selection is %s", (selection) => {
   expect(renderSidebar(2, selection)).not.toContain("aria-current");
 });
+
+it("renders timestamps on active rows and keeps idle previews full-width without inline action buttons", () => {
+  const markup = renderSidebar(1);
+  expect(markup).toContain("Jan 1");
+  expect(markup).toContain("opacity-0 pointer-events-none");
+});

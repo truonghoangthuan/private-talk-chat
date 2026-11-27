@@ -21,7 +21,8 @@ use crate::supabase::{ProfileKeyBackupRow, ProfileRow, SupabaseError};
 
 use super::{
     connect_realtime_for_session, profile_to_dto, refresh_taskbar_badge, validate_display_name,
-    validate_username, AppError, AppState, UserProfileDto,
+    validate_username, AppError, AppState, SessionRestoreDto, SessionRestoreStatus,
+    UserProfileDto,
 };
 
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024; // 5 MB (5,242,880 bytes)
@@ -126,7 +127,7 @@ pub async fn auth_register_core(
     };
     let backup = ProfileKeyBackupRow {
         id: tokens.user_id,
-        wrapped_priv_keys,
+        wrapped_priv_keys: wrapped_priv_keys.clone(),
         kdf_salt: kdf_salt.to_vec(),
         updated_at: now,
     };
@@ -150,6 +151,10 @@ pub async fn auth_register_core(
         x25519_private_key: keys.x25519_private,
         ed25519_private_key: keys.ed25519_private,
         cached_epoch_keys: HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: Some(wrapped_priv_keys),
+        kdf_salt: Some(kdf_salt.to_vec()),
+        muted_conversation_ids: Vec::new(),
     };
 
     let session_path = state.session_path.clone();
@@ -199,8 +204,8 @@ pub async fn auth_login_core(
         .await?;
 
     let pw_unwrap = args.password.clone();
-    let wrapped_bytes = backup.wrapped_priv_keys;
-    let salt_bytes = backup.kdf_salt;
+    let wrapped_bytes = backup.wrapped_priv_keys.clone();
+    let salt_bytes = backup.kdf_salt.clone();
     let keys = tokio::task::spawn_blocking(move || {
         let wrapping_key = derive_key_wrapping_key(&pw_unwrap, &salt_bytes)
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
@@ -220,6 +225,10 @@ pub async fn auth_login_core(
         x25519_private_key: keys.x25519_private,
         ed25519_private_key: keys.ed25519_private,
         cached_epoch_keys: HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: Some(backup.wrapped_priv_keys),
+        kdf_salt: Some(backup.kdf_salt),
+        muted_conversation_ids: Vec::new(),
     };
 
     let session_path = state.session_path.clone();
@@ -278,9 +287,9 @@ fn cached_profile_dto(restored: &DpapiProtectedSession) -> UserProfileDto {
     }
 }
 
-pub async fn auth_restore_session_core(
+pub async fn auth_restore_session_state_core(
     state: &AppState,
-) -> Result<Option<UserProfileDto>, AppError> {
+) -> Result<SessionRestoreDto, AppError> {
     let session_path = state.session_path.clone();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let loaded = tokio::task::spawn_blocking(move || {
@@ -299,8 +308,34 @@ pub async fn auth_restore_session_core(
 
     let mut restored = match loaded {
         Some(s) => s,
-        None => return Ok(None),
+        None => {
+            return Ok(SessionRestoreDto {
+                status: SessionRestoreStatus::Unauthenticated,
+                profile: None,
+                locked_username: None,
+                locked_display_name: None,
+                muted_conversation_ids: Vec::new(),
+            })
+        }
     };
+
+    if restored.is_locked {
+        let dto = SessionRestoreDto {
+            status: SessionRestoreStatus::Locked,
+            profile: None,
+            locked_username: Some(restored.username.clone()),
+            locked_display_name: Some(restored.display_name.clone()),
+            muted_conversation_ids: Vec::new(),
+        };
+        *state.session.lock().expect("session mutex") = Some(restored);
+        return Ok(dto);
+    }
+
+    let muted_ids: Vec<String> = restored
+        .muted_conversation_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect();
 
     if jwt_is_expiring(&restored.supabase_access_token, 60) {
         if let Err(SupabaseError::AuthRejected(_)) =
@@ -315,7 +350,13 @@ pub async fn auth_restore_session_core(
                 let _ = delete_session_at_path(&session_path);
             })
             .await;
-            return Ok(None);
+            return Ok(SessionRestoreDto {
+                status: SessionRestoreStatus::Unauthenticated,
+                profile: None,
+                locked_username: None,
+                locked_display_name: None,
+                muted_conversation_ids: Vec::new(),
+            });
         }
     }
 
@@ -343,12 +384,24 @@ pub async fn auth_restore_session_core(
                             let _ = delete_session_at_path(&session_path);
                         })
                         .await;
-                        return Ok(None);
+                        return Ok(SessionRestoreDto {
+                            status: SessionRestoreStatus::Unauthenticated,
+                            profile: None,
+                            locked_username: None,
+                            locked_display_name: None,
+                            muted_conversation_ids: Vec::new(),
+                        });
                     }
                     Err(_) => {
                         let dto = cached_profile_dto(&restored);
                         *state.session.lock().expect("session mutex") = Some(restored);
-                        return Ok(Some(dto));
+                        return Ok(SessionRestoreDto {
+                            status: SessionRestoreStatus::Unlocked,
+                            profile: Some(dto),
+                            locked_username: None,
+                            locked_display_name: None,
+                            muted_conversation_ids: muted_ids,
+                        });
                     }
                 },
                 Err(SupabaseError::AuthRejected(_)) => {
@@ -361,24 +414,58 @@ pub async fn auth_restore_session_core(
                         let _ = delete_session_at_path(&session_path);
                     })
                     .await;
-                    return Ok(None);
+                    return Ok(SessionRestoreDto {
+                        status: SessionRestoreStatus::Unauthenticated,
+                        profile: None,
+                        locked_username: None,
+                        locked_display_name: None,
+                        muted_conversation_ids: Vec::new(),
+                    });
                 }
                 Err(_) => {
                     let dto = cached_profile_dto(&restored);
                     *state.session.lock().expect("session mutex") = Some(restored);
-                    return Ok(Some(dto));
+                    return Ok(SessionRestoreDto {
+                        status: SessionRestoreStatus::Unlocked,
+                        profile: Some(dto),
+                        locked_username: None,
+                        locked_display_name: None,
+                        muted_conversation_ids: muted_ids,
+                    });
                 }
             }
         }
         Err(_) => {
             let dto = cached_profile_dto(&restored);
             *state.session.lock().expect("session mutex") = Some(restored);
-            return Ok(Some(dto));
+            return Ok(SessionRestoreDto {
+                status: SessionRestoreStatus::Unlocked,
+                profile: Some(dto),
+                locked_username: None,
+                locked_display_name: None,
+                muted_conversation_ids: muted_ids,
+            });
         }
     };
 
     *state.session.lock().expect("session mutex") = Some(restored);
-    Ok(Some(profile_to_dto(&profile)))
+    Ok(SessionRestoreDto {
+        status: SessionRestoreStatus::Unlocked,
+        profile: Some(profile_to_dto(&profile)),
+        locked_username: None,
+        locked_display_name: None,
+        muted_conversation_ids: muted_ids,
+    })
+}
+
+pub async fn auth_restore_session_core(
+    state: &AppState,
+) -> Result<Option<UserProfileDto>, AppError> {
+    let restored = auth_restore_session_state_core(state).await?;
+    Ok(match restored.status {
+        SessionRestoreStatus::Unlocked => restored.profile,
+        SessionRestoreStatus::Locked | SessionRestoreStatus::Unauthenticated => None,
+    })
 }
 
 pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
@@ -529,13 +616,19 @@ pub async fn auth_login<R: Runtime>(
 pub async fn auth_restore_session<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
-) -> Result<Option<UserProfileDto>, AppError> {
-    let dto = auth_restore_session_core(&state).await?;
-    if dto.is_some() {
-        if let Ok(sess) = state.active_session() {
-            connect_realtime_for_session(&app, &state, &sess);
-            refresh_taskbar_badge(&app, &state).await;
+) -> Result<SessionRestoreDto, AppError> {
+    let dto = auth_restore_session_state_core(&state).await?;
+    match dto.status {
+        SessionRestoreStatus::Unlocked => {
+            if let Ok(sess) = state.active_session() {
+                connect_realtime_for_session(&app, &state, &sess);
+                refresh_taskbar_badge(&app, &state).await;
+            }
         }
+        SessionRestoreStatus::Locked => {
+            update_taskbar_unread_badge(&app, 0);
+        }
+        SessionRestoreStatus::Unauthenticated => {}
     }
     Ok(dto)
 }
@@ -564,4 +657,196 @@ pub async fn profile_update(
         },
     )
     .await
+}
+
+pub async fn avatar_preview_file_core(
+    state: &AppState,
+    file_path_str: &str,
+) -> Result<String, AppError> {
+    let _sess = state.ensure_active_session().await?;
+    let file_path = Path::new(file_path_str);
+    let meta = fs::metadata(file_path)
+        .map_err(|_| AppError::new("IO_ERROR", "Unable to read selected avatar file."))?;
+    if meta.len() as usize > MAX_AVATAR_BYTES {
+        return Err(AppError::new(
+            "FILE_TOO_LARGE",
+            "Avatar image exceeds the 5 MB limit.",
+        ));
+    }
+    let bytes = fs::read(file_path)
+        .map_err(|_| AppError::new("IO_ERROR", "Unable to read avatar file."))?;
+    if bytes.len() > MAX_AVATAR_BYTES {
+        return Err(AppError::new(
+            "FILE_TOO_LARGE",
+            "Avatar image exceeds the 5 MB limit.",
+        ));
+    }
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return Err(AppError::new(
+            "UNSUPPORTED_MEDIA",
+            "Avatar must be a valid PNG, JPEG, or WEBP image.",
+        ));
+    };
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)))
+}
+
+#[tauri::command]
+pub async fn avatar_preview_file(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<String, AppError> {
+    avatar_preview_file_core(&state, &file_path).await
+}
+
+pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDto, AppError> {
+    state.media_cache.clear();
+    state.media_descriptor_cache.clear();
+    state.profile_cache.clear();
+    state.avatar_cache.clear();
+
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let session_arc = std::sync::Arc::clone(&state.session);
+    let session_path = state.session_path.clone();
+
+    let (username, display_name) = tokio::task::spawn_blocking(move || {
+        use zeroize::Zeroize;
+        let _file_guard = file_lock.lock().expect("session file lock");
+        let snapshot = {
+            let mut guard = session_arc.lock().expect("session mutex");
+            let cur = guard
+                .as_mut()
+                .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+            cur.x25519_private_key.zeroize();
+            cur.ed25519_private_key.zeroize();
+            for key in cur.cached_epoch_keys.values_mut() {
+                key.zeroize();
+            }
+            cur.cached_epoch_keys.clear();
+            cur.is_locked = true;
+            cur.clone()
+        };
+        save_session_to_path(&session_path, &snapshot)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to seal locked DPAPI session"))?;
+        Ok::<_, AppError>((snapshot.username.clone(), snapshot.display_name.clone()))
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Lock task failed"))??;
+
+    Ok(SessionRestoreDto {
+        status: SessionRestoreStatus::Locked,
+        profile: None,
+        locked_username: Some(username),
+        locked_display_name: Some(display_name),
+        muted_conversation_ids: Vec::new(),
+    })
+}
+
+pub async fn auth_unlock_session_core(
+    state: &AppState,
+    password: &str,
+) -> Result<SessionRestoreDto, AppError> {
+    if password.is_empty() {
+        return Err(AppError::new("INVALID_CREDENTIALS", "Password is required."));
+    }
+
+    let current = state.active_session()?;
+    let (Some(wrapped), Some(salt)) = (
+        current.wrapped_priv_keys.clone(),
+        current.kdf_salt.clone(),
+    ) else {
+        // Legacy pre-009 DPAPI session without local wrapped_priv_keys: verify via auth_login_core.
+        let profile = auth_login_core(
+            state,
+            LoginArgs {
+                username: current.username.clone(),
+                password: password.to_string(),
+            },
+        )
+        .await?;
+        let muted = current
+            .muted_conversation_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        return Ok(SessionRestoreDto {
+            status: SessionRestoreStatus::Unlocked,
+            profile: Some(profile),
+            locked_username: None,
+            locked_display_name: None,
+            muted_conversation_ids: muted,
+        });
+    };
+
+    let pw = password.to_string();
+    let keys = tokio::task::spawn_blocking(move || {
+        let wrapping_key = derive_key_wrapping_key(&pw, &salt)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+        unwrap_private_key_bundle(&wrapped, &wrapping_key)
+            .map_err(|_| AppError::new("INVALID_CREDENTIALS", "Incorrect password."))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "Unlock KDF task failed"))??;
+
+    let updated = state
+        .mutate_session_for_user(current.user_id, move |cur| {
+            cur.x25519_private_key = keys.x25519_private;
+            cur.ed25519_private_key = keys.ed25519_private;
+            cur.is_locked = false;
+        })
+        .await?
+        .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+
+    let muted_ids: Vec<String> = updated
+        .muted_conversation_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let dto = cached_profile_dto(&updated);
+    let profile_dto = match state
+        .supabase
+        .get_profile(&updated.supabase_access_token, updated.user_id)
+        .await
+    {
+        Ok(p) => profile_to_dto(&p),
+        Err(_) => dto,
+    };
+
+    Ok(SessionRestoreDto {
+        status: SessionRestoreStatus::Unlocked,
+        profile: Some(profile_dto),
+        locked_username: None,
+        locked_display_name: None,
+        muted_conversation_ids: muted_ids,
+    })
+}
+
+#[tauri::command]
+pub async fn auth_lock_session<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<SessionRestoreDto, AppError> {
+    let dto = auth_lock_session_core(&state).await?;
+    update_taskbar_unread_badge(&app, 0);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn auth_unlock_session<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<SessionRestoreDto, AppError> {
+    let dto = auth_unlock_session_core(&state, &password).await?;
+    if let Ok(sess) = state.active_session() {
+        connect_realtime_for_session(&app, &state, &sess);
+        refresh_taskbar_badge(&app, &state).await;
+    }
+    Ok(dto)
 }

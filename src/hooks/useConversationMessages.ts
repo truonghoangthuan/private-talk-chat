@@ -299,6 +299,21 @@ export function useConversationMessages({
   const handleCancelReply = useCallback(() => setReplyingTo(null), []);
   const handleAutoEditConsumed = useCallback(() => setAutoEditMessageId(null), []);
 
+  const handleToggleReaction = useCallback(
+    async (messageId: string, emoji: string) => {
+      if (!selectedConversationId) return;
+      const updatedReactions = await tauriClient.messageToggleReaction(
+        selectedConversationId,
+        messageId,
+        emoji
+      );
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, reactions: updatedReactions } : m))
+      );
+    },
+    [selectedConversationId]
+  );
+
   const resetOnLogout = useCallback(() => {
     cancelPendingScroll();
     setMessages([]);
@@ -331,6 +346,7 @@ export function useConversationMessages({
     handleRemoveMessage,
     handleTogglePinMessage,
     handleUnpinMessage,
+    handleToggleReaction,
     handleCancelReply,
     handleAutoEditConsumed,
     resetOnLogout,

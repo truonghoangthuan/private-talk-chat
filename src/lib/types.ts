@@ -73,6 +73,29 @@ export interface MessageReplyPreviewDto {
   is_edited: boolean;
 }
 
+export interface ReactionSummaryDto {
+  emoji: string;
+  count: number;
+  reacted_by_me: boolean;
+}
+
+export type SessionRestoreStatus = "unauthenticated" | "locked" | "unlocked";
+
+export interface SessionRestoreDto {
+  status: SessionRestoreStatus;
+  profile: UserProfileDto | null;
+  locked_username: string | null;
+  locked_display_name: string | null;
+  muted_conversation_ids: string[];
+}
+
+export type NotificationPrivacyMode = "sealed" | "sender_only" | "full_preview";
+
+export interface DesktopPreferencesDto {
+  notification_privacy: NotificationPrivacyMode;
+  close_to_tray: boolean;
+}
+
 export interface MessageDto {
   id: string;
   conversation_id: string;
@@ -94,6 +117,7 @@ export interface MessageDto {
   removed_at: string | null;
   created_at: string;
   seen_by: SeenReceiptDto[];
+  reactions: ReactionSummaryDto[];
   /** Client-only optimistic placeholder flag; never serialized over IPC. */
   pending?: boolean;
 }

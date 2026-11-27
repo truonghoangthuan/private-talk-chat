@@ -50,7 +50,7 @@ it("explicitly names the cancel reply button in the reply preview", () => {
         epoch: 1, status: "verified", text: "Hello", attachment: null, reply_to: null,
         is_pinned: false, pinned_at: null, pinned_by_display_name: null,
         is_edited: false, edited_at: null, is_removed: false, removed_at: null,
-        created_at: "2026-11-23T00:00:00Z", seen_by: [],
+        created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [],
       }}
       onCancelReply={() => {}}
       onSend={async () => {}}

@@ -1041,3 +1041,22 @@ pub async fn conversation_leave_group(
 ) -> Result<(), AppError> {
     conversation_leave_group_core(&state, &conversation_id).await
 }
+
+pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let count = state
+        .supabase
+        .rpc_mark_all_conversations_read(&sess.supabase_access_token, sess.user_id)
+        .await?;
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn conversation_mark_all_read<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<u32, AppError> {
+    let count = conversation_mark_all_read_core(&state).await?;
+    crate::platform::taskbar::update_taskbar_unread_badge(&app, 0);
+    Ok(count)
+}

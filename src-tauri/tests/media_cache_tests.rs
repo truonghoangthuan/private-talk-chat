@@ -188,6 +188,10 @@ async fn avatar_protocol_fails_closed_when_signed_out_or_malformed() {
         x25519_private_key: [1u8; 32],
         ed25519_private_key: [2u8; 32],
         cached_epoch_keys: HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
     });
     assert_eq!(
         handle_media_protocol(&state, &format!("/avatar/{uid}/evil.svg")).status().as_u16(),

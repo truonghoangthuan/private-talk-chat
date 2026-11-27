@@ -14,7 +14,7 @@ function pin(id: string, name: string): PinnedMessageDto {
       epoch: 1, status: "verified", text: "Example pin", attachment: null, reply_to: null,
       is_pinned: true, pinned_at: timestamp, pinned_by_display_name: name,
       is_edited: false, edited_at: null, is_removed: false, removed_at: null,
-      created_at: timestamp, seen_by: [],
+      created_at: timestamp, seen_by: [], reactions: [],
     },
   };
 }
@@ -42,4 +42,9 @@ it("renders a live result count alongside the pinned-message filter", () => {
 
   expect(markup).toContain('aria-label="Filter pinned messages"');
   expect(markup).toMatch(/<[^>]+role="status"[^>]*>2 pinned messages<\//);
+});
+
+it("allows substring text selection on pinned message content", () => {
+  const markup = renderPins([pin("1", "Alex")]);
+  expect(markup).toContain("select-text");
 });
