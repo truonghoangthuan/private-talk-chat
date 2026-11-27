@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use private_talk_lib::commands::auth::{auth_login_core, auth_register_core, LoginArgs, RegisterArgs};
-use private_talk_lib::commands::contacts::contact_add_by_username_core;
+use private_talk_lib::commands::contacts::{
+    contact_add_by_username_core, contact_respond_request_core,
+};
 use private_talk_lib::commands::conversations::{
     conversation_create_group_core, conversation_remove_group_member_core,
 };
@@ -254,8 +256,11 @@ async fn reactions_enforce_removal_cascade_and_epoch_rotation() {
     .await
     .unwrap();
 
+    let alice_r_id = alice_state.active_session().unwrap().user_id.to_string();
     contact_add_by_username_core(&alice_state, "bob_r").await.unwrap();
+    contact_respond_request_core(&bob_state, &alice_r_id, true).await.unwrap();
     contact_add_by_username_core(&alice_state, "carol_r").await.unwrap();
+    contact_respond_request_core(&carol_state, &alice_r_id, true).await.unwrap();
 
     let group = conversation_create_group_core(
         &alice_state,

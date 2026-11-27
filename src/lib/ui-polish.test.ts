@@ -38,6 +38,7 @@ import {
   loadRecentEmojis,
   loadManuallyUnreadConversationIds,
   loadMutedConversationIds,
+  reconcileMutedConversationIds,
   loadThemePreference,
   loadClockFormatPreference,
   QUICK_EMOJIS,
@@ -3220,5 +3221,46 @@ describe("buildTimelineItems date dividers & burst grouping", () => {
     expect((items[3] as { isGroupedWithPrev: boolean; isGroupedWithNext: boolean }).isGroupedWithNext).toBe(true);
     expect((items[4] as { isGroupedWithPrev: boolean; isGroupedWithNext: boolean }).isGroupedWithPrev).toBe(true);
     expect((items[4] as { isGroupedWithPrev: boolean; isGroupedWithNext: boolean }).isGroupedWithNext).toBe(false);
+  });
+});
+
+describe("reconcileMutedConversationIds", () => {
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    (globalThis as { localStorage?: Storage }).localStorage = {
+      get length() {
+        return store.size;
+      },
+      clear: () => store.clear(),
+      getItem: (k: string) => store.get(k) ?? null,
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+  });
+
+  afterEach(() => {
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+  });
+
+  it("persists non-empty Rust muted list to localStorage without redundant sync", () => {
+    const res = reconcileMutedConversationIds("u1", ["c1", "c2"]);
+    expect(res).toEqual({ mutedIds: ["c1", "c2"], needsRustSync: false });
+    expect(loadMutedConversationIds("u1")).toEqual(["c1", "c2"]);
+  });
+
+  it("falls back to localStorage and flags Rust sync when Rust muted list is empty", () => {
+    saveMutedConversationIds("u1", ["c3"]);
+    const res = reconcileMutedConversationIds("u1", []);
+    expect(res).toEqual({ mutedIds: ["c3"], needsRustSync: true });
+  });
+
+  it("returns empty with no sync needed when both Rust and localStorage are empty", () => {
+    const res = reconcileMutedConversationIds("u1", []);
+    expect(res).toEqual({ mutedIds: [], needsRustSync: false });
   });
 });

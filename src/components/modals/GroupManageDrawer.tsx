@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { Crown, LogOut, Search, UserMinus, UserPlus, X } from "lucide-react";
+import { extractErrorMessage } from "../../lib/tauri-client";
 import type { ContactDto, ConversationDto } from "../../lib/types";
 import {
   areAllVisibleContactsSelected,
@@ -44,6 +45,16 @@ export function GroupManageDrawer({
   const titleId = useId();
 
   useEffect(() => {
+    setGroupName(mode === "manage" && conversation?.name ? conversation.name : "");
+    setSelectedContactIds([]);
+    setError(null);
+    setBusy(false);
+    setConfirmingRemoveUserId(null);
+    setConfirmingLeave(false);
+    setContactQuery("");
+  }, [conversation?.id, conversation?.name, mode]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -66,6 +77,7 @@ export function GroupManageDrawer({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
     const trimmed = groupName.trim();
     if (trimmed.length < 1 || trimmed.length > 80) {
@@ -77,7 +89,7 @@ export function GroupManageDrawer({
       await onCreateGroup(trimmed, selectedContactIds);
       onClose();
     } catch (err) {
-      setError(String((err as { message?: string }).message || err));
+      setError(extractErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -85,7 +97,7 @@ export function GroupManageDrawer({
 
   const handleRename = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!conversation) return;
+    if (!conversation || busy) return;
     setError(null);
     const trimmed = groupName.trim();
     if (trimmed.length < 1 || trimmed.length > 80) {
@@ -96,7 +108,7 @@ export function GroupManageDrawer({
     try {
       await onRenameGroup(conversation.id, trimmed);
     } catch (err) {
-      setError(String((err as { message?: string }).message || err));
+      setError(extractErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -274,10 +286,14 @@ export function GroupManageDrawer({
                             <button
                               type="button"
                               onClick={async () => {
+                                if (busy) return;
+                                setError(null);
                                 setBusy(true);
                                 try {
                                   await onRemoveMember(conversation.id, m.user_id);
                                   setConfirmingRemoveUserId(null);
+                                } catch (err) {
+                                  setError(extractErrorMessage(err));
                                 } finally {
                                   setBusy(false);
                                 }
@@ -341,7 +357,18 @@ export function GroupManageDrawer({
                         </span>
                         <button
                           type="button"
-                          onClick={() => onAddMember(conversation.id, c.id)}
+                          onClick={async () => {
+                            if (busy) return;
+                            setError(null);
+                            setBusy(true);
+                            try {
+                              await onAddMember(conversation.id, c.id);
+                            } catch (err) {
+                              setError(extractErrorMessage(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
                           disabled={busy}
                           className="px-2 py-1 rounded-lg bg-[var(--accent-primary)]/15 hover:bg-[var(--bg-hover)] text-[var(--accent-text)] text-xs font-medium flex items-center gap-1"
                         >
@@ -364,11 +391,15 @@ export function GroupManageDrawer({
                   <button
                     type="button"
                     onClick={async () => {
+                      if (busy) return;
+                      setError(null);
                       setBusy(true);
                       try {
                         await onLeaveGroup(conversation.id);
                         setConfirmingLeave(false);
                         onClose();
+                      } catch (err) {
+                        setError(extractErrorMessage(err));
                       } finally {
                         setBusy(false);
                       }

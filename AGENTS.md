@@ -71,3 +71,9 @@ Notes:
   1. Add/update SQL in `supabase/migrations/` and matching client queries in `src-tauri/src/supabase/`.
   2. Keep `LocalLoopbackStore` behavior in `src-tauri/src/supabase/` consistent so offline/test flows stay accurate.
   3. Update `specs/001-private-talk-chat/contracts/supabase-schema-and-realtime.md`.
+
+## Windows Shell & PR Hygiene
+
+- **Code Search in `pwsh`**: `rg` is not on PATH; use `Get-ChildItem -Path <dir> -Recurse -Include <exts> | Select-String -Pattern "<regex>"`.
+- **GitHub CLI in `pwsh`**: Quote `'@me'` (or pass the explicit login from `gh auth status`) so `pwsh` does not treat `@me` as a splatting operator, and pipe PR bodies via single-quoted here-string (`@' ... '@ | gh pr create --body-file -`).
+- **Selective Staging**: Stage explicit feature paths rather than `git add -A` so untracked local agent/extension files and `__pycache__/` are not committed.

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useId } from "react";
 import { Keyboard, X } from "lucide-react";
 import { KEYBOARD_SHORTCUTS } from "../../lib/ui-polish";
 
@@ -13,6 +13,8 @@ interface KeyboardShortcutsModalProps {
  * were only discoverable by accident. Client-side only, no Tauri IPC.
  */
 export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps) {
+  const titleId = useId();
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -27,16 +29,21 @@ export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps)
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className="flex max-h-full w-full max-w-md flex-col rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between mb-5">
-          <h2 className="text-base font-semibold inline-flex items-center gap-2">
+          <h2 id={titleId} className="text-base font-semibold inline-flex items-center gap-2">
             <Keyboard className="w-4 h-4 text-[var(--accent-text)]" />
             Keyboard Shortcuts
           </h2>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close keyboard shortcuts"
             className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
             title="Close"
           >

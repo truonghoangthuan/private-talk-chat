@@ -20,9 +20,9 @@ use crate::supabase::auth::jwt_is_expiring;
 use crate::supabase::{ProfileKeyBackupRow, ProfileRow, SupabaseError};
 
 use super::{
-    connect_realtime_for_session, profile_to_dto, refresh_taskbar_badge, validate_display_name,
-    validate_username, AppError, AppState, SessionRestoreDto, SessionRestoreStatus,
-    UserProfileDto,
+    connect_realtime_for_session, profile_to_dto, refresh_taskbar_badge, resolve_avatar_url,
+    validate_display_name, validate_username, AppError, AppState, SessionRestoreDto,
+    SessionRestoreStatus, UserProfileDto,
 };
 
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024; // 5 MB (5,242,880 bytes)
@@ -279,7 +279,7 @@ fn cached_profile_dto(restored: &DpapiProtectedSession) -> UserProfileDto {
         id: restored.user_id.to_string(),
         username: restored.username.clone(),
         display_name: restored.display_name.clone(),
-        avatar_url: None,
+        avatar_url: resolve_avatar_url(&restored.avatar_path),
         identity_fingerprint: compute_identity_fingerprint(
             &keys.x25519_public,
             &keys.ed25519_public,
@@ -627,6 +627,9 @@ pub async fn auth_restore_session<R: Runtime>(
         }
         SessionRestoreStatus::Locked => {
             update_taskbar_unread_badge(&app, 0);
+            if let Ok(sess) = state.active_session() {
+                connect_realtime_for_session(&app, &state, &sess);
+            }
         }
         SessionRestoreStatus::Unauthenticated => {}
     }
@@ -794,7 +797,7 @@ pub async fn auth_unlock_session_core(
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "Unlock KDF task failed"))??;
 
-    let updated = state
+    let mut updated = state
         .mutate_session_for_user(current.user_id, move |cur| {
             cur.x25519_private_key = keys.x25519_private;
             cur.ed25519_private_key = keys.ed25519_private;
@@ -802,6 +805,34 @@ pub async fn auth_unlock_session_core(
         })
         .await?
         .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+
+    let clear_session_fail_closed = || async {
+        state.realtime.disconnect();
+        let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+        let session_arc = std::sync::Arc::clone(&state.session);
+        let session_path = state.session_path.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _file_guard = file_lock.lock().expect("session file lock");
+            *session_arc.lock().expect("session mutex") = None;
+            let _ = delete_session_at_path(&session_path);
+        })
+        .await;
+    };
+
+    if jwt_is_expiring(&updated.supabase_access_token, 60) {
+        match try_refresh_restored_session(state, &mut updated).await {
+            Ok(()) => {
+                *state.session.lock().expect("session mutex") = Some(updated.clone());
+            }
+            Err(SupabaseError::AuthRejected(_)) => {
+                clear_session_fail_closed().await;
+                return Err(AppError::from(SupabaseError::AuthRejected(
+                    "session refresh rejected",
+                )));
+            }
+            Err(_) => {}
+        }
+    }
 
     let muted_ids: Vec<String> = updated
         .muted_conversation_ids
@@ -815,6 +846,34 @@ pub async fn auth_unlock_session_core(
         .await
     {
         Ok(p) => profile_to_dto(&p),
+        Err(SupabaseError::AuthRejected(_)) => {
+            match try_refresh_restored_session(state, &mut updated).await {
+                Ok(()) => {
+                    *state.session.lock().expect("session mutex") = Some(updated.clone());
+                    match state
+                        .supabase
+                        .get_profile(&updated.supabase_access_token, updated.user_id)
+                        .await
+                    {
+                        Ok(p) => profile_to_dto(&p),
+                        Err(SupabaseError::AuthRejected(_)) => {
+                            clear_session_fail_closed().await;
+                            return Err(AppError::from(SupabaseError::AuthRejected(
+                                "session refresh rejected",
+                            )));
+                        }
+                        Err(_) => dto,
+                    }
+                }
+                Err(SupabaseError::AuthRejected(_)) => {
+                    clear_session_fail_closed().await;
+                    return Err(AppError::from(SupabaseError::AuthRejected(
+                        "session refresh rejected",
+                    )));
+                }
+                Err(_) => dto,
+            }
+        }
         Err(_) => dto,
     };
 

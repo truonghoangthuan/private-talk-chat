@@ -93,6 +93,7 @@ export function QuickSwitcherModal({
           }
         }}
         role="dialog"
+        aria-modal="true"
         aria-label="Jump to conversation"
       >
         <div className="relative shrink-0 border-b border-[var(--border-hairline)]">

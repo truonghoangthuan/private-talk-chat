@@ -1,5 +1,7 @@
 use private_talk_lib::commands::auth::{auth_login_core, auth_register_core, LoginArgs, RegisterArgs};
-use private_talk_lib::commands::contacts::contact_add_by_username_core;
+use private_talk_lib::commands::contacts::{
+    contact_add_by_username_core, contact_respond_request_core,
+};
 use private_talk_lib::commands::conversations::{
     conversation_create_group_core, conversation_remove_group_member_core,
     conversation_start_direct_core, ensure_epoch_key,
@@ -60,6 +62,9 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
     contact_add_by_username_core(&alice_state, &bob.username)
         .await
         .expect("alice adds bob");
+    contact_respond_request_core(&bob_state, &alice.id, true)
+        .await
+        .expect("bob accepts");
 
     let conv = conversation_start_direct_core(&alice_state, &bob.id)
         .await
@@ -293,6 +298,10 @@ async fn pins_shared_authorization_ordering_and_auto_unpin_on_remove() {
     contact_add_by_username_core(&host_state, &member.username)
         .await
         .unwrap();
+    let host_pin_id = host_state.active_session().unwrap().user_id.to_string();
+    contact_respond_request_core(&member_state, &host_pin_id, true)
+        .await
+        .unwrap();
 
     let group = conversation_create_group_core(&host_state, "Pin Group", vec![member.id.clone()])
         .await
@@ -410,6 +419,10 @@ async fn edit_tampered_message_and_missing_media_path_fail_closed() {
     .await
     .unwrap();
     contact_add_by_username_core(&alice_state, &bob.username)
+        .await
+        .unwrap();
+    let alice_fc_id = alice_state.active_session().unwrap().user_id.to_string();
+    contact_respond_request_core(&bob_state, &alice_fc_id, true)
         .await
         .unwrap();
     let conv = conversation_start_direct_core(&alice_state, &bob.id)

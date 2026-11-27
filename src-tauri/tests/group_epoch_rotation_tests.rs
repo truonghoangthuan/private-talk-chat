@@ -2,7 +2,9 @@ use private_talk_lib::commands::auth::{
     auth_login_core, auth_register_core, auth_restore_session_core, profile_update_core,
     LoginArgs, ProfileUpdateArgs, RegisterArgs,
 };
-use private_talk_lib::commands::contacts::contact_add_by_username_core;
+use private_talk_lib::commands::contacts::{
+    contact_add_by_username_core, contact_respond_request_core,
+};
 use private_talk_lib::commands::conversations::{
     conversation_add_group_member_core, conversation_create_group_core,
     conversation_leave_group_core, conversation_remove_group_member_core,
@@ -66,9 +68,15 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
     contact_add_by_username_core(&alice_state, "BOB")
         .await
         .expect("alice adds bob");
+    contact_respond_request_core(&bob_state, &alice.id, true)
+        .await
+        .expect("bob accepts");
     contact_add_by_username_core(&alice_state, "CHARLIE")
         .await
         .expect("alice adds charlie");
+    contact_respond_request_core(&charlie_state, &alice.id, true)
+        .await
+        .expect("charlie accepts");
 
     // Alice creates group in epoch 1 with Bob
     let group = conversation_create_group_core(&alice_state, "Project Vault", vec![bob.id.clone()])
@@ -324,10 +332,17 @@ async fn concurrent_post_leave_senders_converge_on_single_epoch() {
     .await
     .unwrap();
 
+    let alice_race_id = alice_state.active_session().unwrap().user_id.to_string();
     contact_add_by_username_core(&alice_state, "bob_race")
         .await
         .unwrap();
+    contact_respond_request_core(&bob_state, &alice_race_id, true)
+        .await
+        .unwrap();
     contact_add_by_username_core(&alice_state, "charlie_race")
+        .await
+        .unwrap();
+    contact_respond_request_core(&charlie_state, &alice_race_id, true)
         .await
         .unwrap();
 
@@ -438,6 +453,10 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
     contact_add_by_username_core(&alice_state, "BOB_D")
         .await
         .expect("mutual contact");
+    let alice_d_id = alice_state.active_session().unwrap().user_id.to_string();
+    contact_respond_request_core(&bob_state, &alice_d_id, true)
+        .await
+        .expect("accept");
     let conv1 = conversation_start_direct_core(&alice_state, &bob.id)
         .await
         .expect("start direct");
@@ -553,6 +572,10 @@ async fn leaving_group_immediately_evicts_media_bytes_and_descriptors_and_fails_
     contact_add_by_username_core(&host_state, "member_ev")
         .await
         .unwrap();
+    let host_ev_id = host_state.active_session().unwrap().user_id.to_string();
+    contact_respond_request_core(&member_state, &host_ev_id, true)
+        .await
+        .unwrap();
     let group = conversation_create_group_core(&host_state, "Evict Group", vec![member.id.clone()])
         .await
         .unwrap();
@@ -628,6 +651,10 @@ async fn pasted_image_attachment_encrypts_valid_images_and_fails_closed_on_inval
     .await
     .unwrap();
     contact_add_by_username_core(&alice_state, "bob_paste")
+        .await
+        .unwrap();
+    let alice_paste_id = alice_state.active_session().unwrap().user_id.to_string();
+    contact_respond_request_core(&bob_state, &alice_paste_id, true)
         .await
         .unwrap();
     let conv = conversation_start_direct_core(&alice_state, &bob.id)

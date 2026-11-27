@@ -461,29 +461,12 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
                 let first_line = raw.lines().next().unwrap_or("").to_string();
                 recorded_req.lock().unwrap().push(raw);
 
-                let resp_body = if first_line.starts_with("GET /rest/v1/messages") {
-                    serde_json::json!([
-                        {
-                            "id": m1, "conversation_id": cid, "sender_id": peer_id, "epoch": 1,
-                            "nonce": null, "ciphertext": null, "signature": null, "media_object_path": null,
-                            "is_edited": false, "edited_at": null, "is_removed": false, "removed_at": null,
-                            "created_at": "2026-01-01T00:00:00Z"
-                        },
-                        {
-                            "id": m2, "conversation_id": cid, "sender_id": peer_id, "epoch": 1,
-                            "nonce": null, "ciphertext": null, "signature": null, "media_object_path": null,
-                            "is_edited": false, "edited_at": null, "is_removed": false, "removed_at": null,
-                            "created_at": "2026-01-01T00:00:01Z"
-                        }
-                    ]).to_string()
-                } else if first_line.starts_with("GET /rest/v1/message_reads") {
+                let resp_body = if first_line.starts_with("POST /rest/v1/rpc/mark_conversation_read_up_to") {
                     if read_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                        serde_json::json!([{ "message_id": m1 }, { "message_id": m2 }]).to_string()
+                        "0".to_string()
                     } else {
-                        serde_json::json!([{ "message_id": m1 }]).to_string()
+                        "1".to_string()
                     }
-                } else if first_line.starts_with("POST /rest/v1/message_reads") {
-                    "[]".to_string()
                 } else {
                     "[]".to_string()
                 };
@@ -525,27 +508,20 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
         muted_conversation_ids: Vec::new(),
     });
 
-    // Pass 1: m1 already read, m2 unread -> returns Ok(true), sends Prefer: resolution=ignore-duplicates for m2 only
+    // Pass 1: RPC returns 1 -> returns Ok(true) with 0 message downloads
     let inserted = message_mark_seen_core(&state, &cid.to_string(), &m2.to_string())
         .await
         .expect("mark seen first pass");
     assert!(inserted, "expected Ok(true) when new read was inserted");
     {
         let reqs = recorded_raw.lock().unwrap();
-        let post = reqs
-            .iter()
-            .find(|r| r.starts_with("POST /rest/v1/message_reads"))
-            .expect("POST message_reads");
-        let lower = post.to_ascii_lowercase();
-        assert!(
-            lower.contains("prefer: resolution=ignore-duplicates"),
-            "expected ignore-duplicates Prefer header, got:\n{post}"
-        );
-        assert!(!post.contains(&m1.to_string()), "already-read m1 must be skipped");
-        assert!(post.contains(&m2.to_string()), "unread m2 must be included");
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].starts_with("POST /rest/v1/rpc/mark_conversation_read_up_to"));
+        assert!(reqs[0].contains(&cid.to_string()));
+        assert!(reqs[0].contains(&m2.to_string()));
     }
 
-    // Pass 2: all messages already read -> returns Ok(false) and skips POST /rest/v1/message_reads
+    // Pass 2: RPC returns 0 -> returns Ok(false)
     recorded_raw.lock().unwrap().clear();
     already_read_m2.store(true, std::sync::atomic::Ordering::SeqCst);
     let inserted_again = message_mark_seen_core(&state, &cid.to_string(), &m2.to_string())
@@ -554,10 +530,7 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
     assert!(!inserted_again, "expected Ok(false) when zero new reads exist");
     {
         let reqs = recorded_raw.lock().unwrap();
-        assert!(
-            !reqs.iter().any(|r| r.starts_with("POST /rest/v1/message_reads")),
-            "must not POST message_reads when everything is already read"
-        );
+        assert_eq!(reqs.len(), 1);
     }
 }
 
@@ -686,7 +659,7 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
                 .to_string(),
             );
         }
-        if line.starts_with("GET /rest/v1/messages?") {
+        if line.starts_with("POST /rest/v1/rpc/get_latest_messages_for_user") {
             return (200, "[]".to_string());
         }
         (404, "[]".to_string())

@@ -16,6 +16,36 @@ export interface ContactDto {
   is_online: boolean;
 }
 
+export type ContactRequestStatus = "pending" | "accepted";
+
+export interface ContactRequestResultDto {
+  status: ContactRequestStatus;
+  contact: ContactDto;
+}
+
+export interface ContactRequestDto {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+  direction: "incoming" | "outgoing";
+  created_at: string;
+}
+
+export interface BlockedUserDto {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+  blocked_at: string;
+}
+
+export interface ContactRequestsOverviewDto {
+  incoming: ContactRequestDto[];
+  outgoing: ContactRequestDto[];
+  blocked: BlockedUserDto[];
+}
+
 export interface ConversationMemberDto {
   user_id: string;
   username: string;

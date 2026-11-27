@@ -21,7 +21,7 @@ use crate::platform::dpapi::{epoch_cache_key, DpapiProtectedSession};
 use crate::state::media_cache::{MediaCacheEntry, MediaDescriptor};
 use crate::supabase::postgrest::WrappedKeyRpcItem;
 use crate::supabase::{
-    ConversationRow, MessageReactionRow, MessageReadRow, MessageRow, PinnedMessageRow,
+    ConversationRow, MessageReactionRow, MessageRow, PinnedMessageRow,
 };
 
 use super::conversations::ensure_epoch_key;
@@ -103,12 +103,15 @@ async fn ensure_group_rekeyed_for_send(
     let next_epoch = expected_epoch + 1;
     let new_epoch_key = generate_epoch_key();
 
+    let member_ids: Vec<Uuid> = members.iter().map(|m| m.user_id).collect();
+    let profiles_map =
+        super::get_profiles_cached(state, &sess.supabase_access_token, &member_ids).await?;
     let mut wrapped_items = Vec::with_capacity(members.len());
     for m in &members {
-        let prof = state
-            .supabase
-            .get_profile(&sess.supabase_access_token, m.user_id)
-            .await?;
+        let prof = match profiles_map.get(&m.user_id) {
+            Some(p) => p.clone(),
+            None => get_profile_cached(state, &sess.supabase_access_token, m.user_id).await?,
+        };
         let rec_pub = to_fixed_32(&prof.public_enc_key)?;
         let bundle = wrap_epoch_key_for_recipient(
             conv.id,
@@ -1726,52 +1729,11 @@ pub async fn message_mark_seen_core(
     let target_mid = Uuid::parse_str(up_to_message_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid message ID"))?;
 
-    let msgs = state
+    let inserted = state
         .supabase
-        .list_messages(&sess.supabase_access_token, cid, 100, None)
+        .rpc_mark_conversation_read_up_to(&sess.supabase_access_token, sess.user_id, cid, target_mid)
         .await?;
-    let Some(target_msg) = msgs.iter().find(|m| m.id == target_mid) else {
-        return Ok(false);
-    };
-    let cutoff = target_msg.created_at;
-    let candidate_ids: Vec<Uuid> = msgs
-        .into_iter()
-        .filter(|m| m.sender_id != sess.user_id && !m.is_removed && m.created_at <= cutoff)
-        .map(|m| m.id)
-        .collect();
-    if candidate_ids.is_empty() {
-        return Ok(false);
-    }
-
-    let already_read = state
-        .supabase
-        .list_user_read_message_ids(
-            &sess.supabase_access_token,
-            cid,
-            sess.user_id,
-            &candidate_ids,
-        )
-        .await?;
-    let now = Utc::now();
-    let reads: Vec<MessageReadRow> = candidate_ids
-        .into_iter()
-        .filter(|id| !already_read.contains(id))
-        .map(|id| MessageReadRow {
-            conversation_id: cid,
-            message_id: id,
-            user_id: sess.user_id,
-            seen_at: now,
-        })
-        .collect();
-    if reads.is_empty() {
-        return Ok(false);
-    }
-
-    state
-        .supabase
-        .upsert_message_reads(&sess.supabase_access_token, &reads)
-        .await?;
-    Ok(true)
+    Ok(inserted > 0)
 }
 
 #[tauri::command]

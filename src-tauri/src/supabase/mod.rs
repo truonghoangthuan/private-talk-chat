@@ -175,6 +175,20 @@ pub struct MessageReactionRow {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactRequestRow {
+    pub requester_id: Uuid,
+    pub recipient_id: Uuid,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockedUserRow {
+    pub blocker_id: Uuid,
+    pub blocked_id: Uuid,
+    pub created_at: DateTime<Utc>,
+}
+
 /// In-memory store backing local/offline mode and integration tests when no live Supabase URL is configured.
 #[derive(Default)]
 pub struct LocalLoopbackStore {
@@ -182,6 +196,8 @@ pub struct LocalLoopbackStore {
     pub profiles: HashMap<Uuid, ProfileRow>,
     pub profile_key_backups: HashMap<Uuid, ProfileKeyBackupRow>,
     pub contacts: HashMap<Uuid, Vec<Uuid>>,
+    pub contact_requests: Vec<ContactRequestRow>,
+    pub blocked_users: Vec<BlockedUserRow>,
     pub conversations: HashMap<Uuid, ConversationRow>,
     pub members: Vec<ConversationMemberRow>,
     pub member_keys: Vec<ConversationMemberKeyRow>,

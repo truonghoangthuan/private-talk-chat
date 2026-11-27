@@ -3,6 +3,7 @@ import { AtSign, Check, Copy, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus
 import type { MessageDto } from "../../lib/types";
 import { CURATED_REACTION_EMOJIS, QUICK_REACTION_EMOJIS } from "../../lib/reactions";
 import {
+  formatClockTime,
   formatFullMessageTimestamp,
   formatMessageTimestamp,
   getMessageCopyText,
@@ -69,6 +70,31 @@ export const MessageBubble = memo(function MessageBubble({
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [showAllReactions, setShowAllReactions] = useState(false);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const reactionPickerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!reactionPickerOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        reactionPickerRef.current &&
+        !reactionPickerRef.current.contains(e.target as Node)
+      ) {
+        setReactionPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setReactionPickerOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [reactionPickerOpen]);
 
   const copyText = getMessageCopyText(message);
 
@@ -303,7 +329,7 @@ export const MessageBubble = memo(function MessageBubble({
         e.preventDefault();
         setMenuPos({ x: e.clientX, y: e.clientY });
       }}
-      className={`${spacingClass} animate-message-in group flex flex-col focus:outline-none ${isOwn ? "items-end" : "items-start"}`}
+      className={`relative ${spacingClass} timeline-message-row animate-message-in group flex flex-col focus:outline-none ${isOwn ? "items-end" : "items-start"}`}
     >
       {!isOwn && !isGroupedWithPrev && (
         <span className="mb-1 ml-9 text-xs font-medium text-[var(--text-muted)]">
@@ -648,8 +674,9 @@ export const MessageBubble = memo(function MessageBubble({
 
       {reactionPickerOpen && onToggleReaction && (
         <div
-          className={`mt-1.5 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs ${
-            !isOwn ? "ml-9" : ""
+          ref={reactionPickerRef}
+          className={`absolute bottom-full mb-1.5 z-30 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs ${
+            isOwn ? "right-0" : "left-9"
           }`}
         >
           {(showAllReactions ? CURATED_REACTION_EMOJIS : QUICK_REACTION_EMOJIS).map((emoji) => (
@@ -701,11 +728,11 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
       )}
 
-      {(!isGroupedWithNext || message.is_pinned || mentionsMe || message.seen_by.length > 0 || message.pending) && (
+      {(!isGroupedWithNext || message.is_edited || message.is_pinned || mentionsMe || message.seen_by.length > 0 || message.pending) && (
         <div className={`mt-1 flex items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
           {!isGroupedWithNext && <span title={fullTimestamp}>{timestampDisplay}</span>}
           {message.pending && <span className="italic opacity-80">Sending...</span>}
-          {!isGroupedWithNext && message.is_edited && <span className="italic">Edited</span>}
+          {message.is_edited && <span className="italic">Edited</span>}
           {message.is_pinned && (
             <span className="inline-flex items-center gap-1 text-[var(--accent-text)] font-medium">
               <Pin className="w-3 h-3" />
@@ -725,10 +752,7 @@ export const MessageBubble = memo(function MessageBubble({
               title={message.seen_by
                 .map(
                   (s) =>
-                    `Seen by ${s.display_name} • ${new Date(s.seen_at).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}`
+                    `Seen by ${s.display_name} • ${formatClockTime(s.seen_at, use24Hour)}`
                 )
                 .join("\n")}
             >
