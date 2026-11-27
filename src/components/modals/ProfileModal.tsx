@@ -14,7 +14,9 @@ import {
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type {
+  BlockedUserDto,
   DesktopPreferencesDto,
+  IdleLockMinutes,
   NotificationPrivacyMode,
   UpdateStatusDto,
   UserProfileDto,
@@ -41,7 +43,12 @@ interface ProfileModalProps {
   onUpdateDesktopPreferences?: (patch: {
     notificationPrivacy?: NotificationPrivacyMode;
     closeToTray?: boolean;
+    lockOnWindowsLock?: boolean;
+    idleLockMinutes?: IdleLockMinutes;
+    notificationSoundEnabled?: boolean;
   }) => Promise<void>;
+  blockedUsers?: BlockedUserDto[];
+  onUnblockUser?: (targetUserId: string) => Promise<void>;
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
   onLogout?: () => void;
@@ -60,6 +67,8 @@ export function ProfileModal({
   onResetZoom,
   desktopPreferences,
   onUpdateDesktopPreferences,
+  blockedUsers = [],
+  onUnblockUser,
   onCheckUpdate,
   onInstallUpdate,
   onLogout,
@@ -73,21 +82,41 @@ export function ProfileModal({
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [recStatus, setRecStatus] = useState<{ has_recovery_key: boolean; updated_at: string | null } | null>(null);
+  const [recPw, setRecPw] = useState("");
+  const [generatedRecKey, setGeneratedRecKey] = useState<string | null>(null);
+  const [recSavedChecked, setRecSavedChecked] = useState(false);
+  const [recBusy, setRecBusy] = useState(false);
+  const [recMsg, setRecMsg] = useState<string | null>(null);
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false);
+
+  useEffect(() => {
+    tauriClient
+      .authRecoveryKeyStatus()
+      .then(setRecStatus)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     setAvatarFailed(false);
   }, [user.avatar_url]);
 
+  const recoverySavePending = Boolean(generatedRecKey && !recSavedChecked);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !recoverySavePending) {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, recoverySavePending]);
 
   const handlePickAvatar = async () => {
     setError(null);
@@ -145,7 +174,9 @@ export function ProfileModal({
   return (
     <div
       className="animate-fade-in fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={() => {
+        if (!recoverySavePending) onClose();
+      }}
     >
       <div
         role="dialog"
@@ -158,9 +189,12 @@ export function ProfileModal({
           <h2 id={titleId} className="text-base font-semibold">Profile &amp; Settings</h2>
           <button
             type="button"
-            onClick={onClose}
+            disabled={recoverySavePending}
+            onClick={() => {
+              if (!recoverySavePending) onClose();
+            }}
             aria-label="Close settings"
-            className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+            className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -379,8 +413,292 @@ export function ProfileModal({
                 />
               </button>
             </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold">Lock when Windows locks</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Auto-lock vault on Win+L, user switch, or sleep
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Lock when Windows locks"
+                aria-checked={desktopPreferences.lock_on_windows_lock}
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    lockOnWindowsLock: !desktopPreferences.lock_on_windows_lock,
+                  })
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                  desktopPreferences.lock_on_windows_lock
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    desktopPreferences.lock_on_windows_lock ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold">Auto-lock after inactivity</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Quick-Lock vault after idle period
+                </p>
+              </div>
+              <select
+                aria-label="Auto-lock after inactivity"
+                value={desktopPreferences.idle_lock_minutes}
+                onChange={(e) =>
+                  void onUpdateDesktopPreferences({
+                    idleLockMinutes: Number(e.target.value) as IdleLockMinutes,
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              >
+                <option value={0}>Off</option>
+                <option value={5}>5 min</option>
+                <option value={15}>15 min</option>
+                <option value={30}>30 min</option>
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold">Notification sounds</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Play subtle chime on qualifying alerts
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Notification sounds"
+                aria-checked={desktopPreferences.notification_sound_enabled}
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    notificationSoundEnabled: !desktopPreferences.notification_sound_enabled,
+                  })
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                  desktopPreferences.notification_sound_enabled
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    desktopPreferences.notification_sound_enabled ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         )}
+
+        {blockedUsers.length > 0 && onUnblockUser && (
+          <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Blocked Users ({blockedUsers.length})
+            </div>
+            <div className="max-h-32 overflow-y-auto space-y-1.5">
+              {blockedUsers.map((b) => (
+                <div
+                  key={b.user_id}
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium truncate">{b.display_name}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">@{b.username}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      void onUnblockUser(b.user_id).catch((err) =>
+                        setError(extractErrorMessage(err))
+                      );
+                    }}
+                    className="px-2 py-1 rounded-md border border-[var(--border-hairline)] text-[11px] font-medium hover:bg-[var(--bg-hover)] shrink-0"
+                  >
+                    Unblock
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Password &amp; Offline Recovery
+          </div>
+
+          <div className="space-y-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
+            <div className="text-xs font-semibold">Change Password</div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="password"
+                value={curPw}
+                onChange={(e) => setCurPw(e.target.value)}
+                placeholder="Current password"
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+              <input
+                type="password"
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                placeholder="New password (8+ chars)"
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {pwMsg ?? "Re-wraps your identity keys locally."}
+              </span>
+              <button
+                type="button"
+                disabled={pwBusy || !curPw || newPw.length < 8}
+                onClick={async () => {
+                  setPwBusy(true);
+                  setPwMsg(null);
+                  try {
+                    await tauriClient.authChangePassword(curPw, newPw);
+                    setCurPw("");
+                    setNewPw("");
+                    setPwMsg("Password updated.");
+                  } catch (err) {
+                    setPwMsg(extractErrorMessage(err));
+                  } finally {
+                    setPwBusy(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium disabled:opacity-40"
+              >
+                {pwBusy ? "Updating..." : "Update"}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold">Offline Recovery Key</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+                {recStatus?.has_recovery_key ? "Configured" : "Not configured"}
+              </span>
+            </div>
+            {generatedRecKey ? (
+              <div className="space-y-2">
+                <div className="p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-mono text-xs select-all break-all">
+                  {generatedRecKey}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                    <input
+                      type="checkbox"
+                      checked={recSavedChecked}
+                      onChange={(e) => setRecSavedChecked(e.target.checked)}
+                    />
+                    I have saved this key offline
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard.writeText(generatedRecKey)}
+                      className="px-2 py-1 rounded border border-[var(--border-hairline)] text-[11px] hover:bg-[var(--bg-hover)]"
+                    >
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="px-2 py-1 rounded border border-[var(--border-hairline)] text-[11px] hover:bg-[var(--bg-hover)]"
+                    >
+                      Print
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!recSavedChecked}
+                      onClick={() => {
+                        setGeneratedRecKey(null);
+                        setRecSavedChecked(false);
+                      }}
+                      className="px-2 py-1 rounded bg-[var(--accent-primary)] text-white text-[11px] disabled:opacity-40"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    value={recPw}
+                    onChange={(e) => setRecPw(e.target.value)}
+                    placeholder="Current password to generate"
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={recBusy || !recPw}
+                    onClick={async () => {
+                      if (recStatus?.has_recovery_key && !confirmRegenerate) {
+                        setConfirmRegenerate(true);
+                        return;
+                      }
+                      setRecBusy(true);
+                      setRecMsg(null);
+                      try {
+                        const res = await tauriClient.authGenerateRecoveryKey(recPw);
+                        setRecPw("");
+                        setConfirmRegenerate(false);
+                        setGeneratedRecKey(res.recovery_key);
+                        setRecSavedChecked(false);
+                        setRecStatus({ has_recovery_key: true, updated_at: res.updated_at });
+                      } catch (err) {
+                        setRecMsg(extractErrorMessage(err));
+                      } finally {
+                        setRecBusy(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-40 shrink-0"
+                  >
+                    {recBusy
+                      ? "Generating..."
+                      : confirmRegenerate
+                      ? "Confirm Regenerate"
+                      : recStatus?.has_recovery_key
+                      ? "Regenerate"
+                      : "Generate"}
+                  </button>
+                  {confirmRegenerate && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRegenerate(false)}
+                      className="px-2 py-1.5 rounded-lg border border-[var(--border-hairline)] text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+                {confirmRegenerate && (
+                  <p className="text-[11px] text-[#F59E0B]">
+                    Generating a new recovery key will permanently invalidate your previous key.
+                  </p>
+                )}
+                {recMsg && <p className="text-[11px] text-[#EF4444]">{recMsg}</p>}
+              </div>
+            )}
+          </div>
+        </div>
 
         <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">

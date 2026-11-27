@@ -491,7 +491,7 @@ export function MessageComposer({
       {isDragOver && (
         <div className="animate-fade-in absolute inset-1 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-surface)]/95 text-xs font-medium text-[var(--accent-text)] pointer-events-none">
           <Paperclip className="w-3.5 h-3.5" />
-          Drop to attach an image, GIF, or video
+          Drop to attach a file (up to 50 MB)
         </div>
       )}
       {replyingTo && (
@@ -623,8 +623,8 @@ export function MessageComposer({
           type="button"
           onClick={() => void handlePickAttachment()}
           className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)] active:scale-95 transition-all duration-150"
-          aria-label="Attach image, GIF, or video (up to 50 MB)"
-          title="Attach image, GIF, or video (up to 50 MB)"
+          aria-label="Attach file (up to 50 MB)"
+          title="Attach file (up to 50 MB)"
         >
           <Paperclip className="w-4 h-4" />
         </button>

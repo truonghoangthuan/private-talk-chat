@@ -1,0 +1,156 @@
+use tauri::{AppHandle, Manager, Runtime};
+
+/// Pure cross-platform helper determining whether the vault should auto-lock for inactivity.
+pub fn should_idle_lock(idle_ms: u64, timeout_minutes: u32, is_unlocked: bool) -> bool {
+    if !is_unlocked || timeout_minutes == 0 {
+        return false;
+    }
+    let threshold_ms = u64::from(timeout_minutes).saturating_mul(60_000);
+    idle_ms >= threshold_ms
+}
+
+#[cfg(windows)]
+pub fn system_idle_duration_ms() -> u64 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+    let mut lii = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    unsafe {
+        if GetLastInputInfo(&mut lii).as_bool() {
+            let now = GetTickCount();
+            return u64::from(now.wrapping_sub(lii.dwTime));
+        }
+    }
+    0
+}
+
+#[cfg(not(windows))]
+pub fn system_idle_duration_ms() -> u64 {
+    0
+}
+
+#[cfg(windows)]
+pub fn apply_window_frame_attributes<R: Runtime>(window: &tauri::WebviewWindow<R>, dark: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMWCP_ROUND,
+    };
+
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0);
+    unsafe {
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &round as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&round) as u32,
+        );
+        let dark_val: i32 = if dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_val as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&dark_val) as u32,
+        );
+        // Best-effort Mica backdrop on Windows 11 (gracefully ignored on Windows 10).
+        let backdrop = DWMSBT_MAINWINDOW;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_window_frame_attributes<R: Runtime>(_window: &tauri::WebviewWindow<R>, _dark: bool) {}
+
+#[cfg(windows)]
+pub fn register_session_lock_listener<R: Runtime>(app: &AppHandle<R>) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::RemoteDesktop::{
+        WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC, PBT_APMSUSPEND,
+        WM_NCDESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDPROC, WTS_CONSOLE_DISCONNECT,
+        WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+    };
+
+    struct SubclassState<R: Runtime> {
+        app: AppHandle<R>,
+        prev_proc: WNDPROC,
+    }
+
+    static SUBCLASS_PTR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    unsafe extern "system" fn session_lock_wndproc<R: Runtime>(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let ptr = SUBCLASS_PTR.load(std::sync::atomic::Ordering::Acquire);
+        let prev_proc = if ptr != 0 {
+            let state = &*(ptr as *const SubclassState<R>);
+            let should_lock = match msg {
+                WM_WTSSESSION_CHANGE => matches!(
+                    wparam.0 as u32,
+                    WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT
+                ),
+                WM_POWERBROADCAST => wparam.0 as u32 == PBT_APMSUSPEND,
+                _ => false,
+            };
+            if should_lock {
+                crate::trigger_os_auto_lock(&state.app);
+            }
+            let prev = state.prev_proc;
+            if msg == WM_NCDESTROY {
+                let swapped = SUBCLASS_PTR.swap(0, std::sync::atomic::Ordering::AcqRel);
+                if swapped != 0 {
+                    let _ = Box::from_raw(swapped as *mut SubclassState<R>);
+                }
+            }
+            prev
+        } else {
+            None
+        };
+        CallWindowProcW(prev_proc, hwnd, msg, wparam, lparam)
+    }
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0);
+
+    unsafe {
+        if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() {
+            let prev_raw = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+            let prev_proc: WNDPROC = if prev_raw != 0 {
+                Some(std::mem::transmute::<isize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(prev_raw))
+            } else {
+                None
+            };
+            let boxed = Box::into_raw(Box::new(SubclassState {
+                app: app.clone(),
+                prev_proc,
+            }));
+            SUBCLASS_PTR.store(boxed as usize, std::sync::atomic::Ordering::Release);
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, session_lock_wndproc::<R> as *const () as isize);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn register_session_lock_listener<R: Runtime>(_app: &AppHandle<R>) {}

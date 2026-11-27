@@ -17,6 +17,8 @@ function renderImageAttachment() {
         mime_type: "image/png",
         file_name: "Example.png",
         size_bytes: 1024,
+        kind: "image",
+        is_executable: false,
         media_url: "/example.png",
       }}
     />,

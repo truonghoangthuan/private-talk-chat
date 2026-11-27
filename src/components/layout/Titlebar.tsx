@@ -1,0 +1,109 @@
+import { useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Copy, Minus, Search, Square, X } from "lucide-react";
+import appIcon from "../../assets/app-icon.png";
+
+interface TitlebarProps {
+  unlocked: boolean;
+  onOpenSearch?: () => void;
+}
+
+export function Titlebar({ unlocked, onOpenSearch }: TitlebarProps) {
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    try {
+      const win = getCurrentWindow();
+      void win.isMaximized().then((m) => {
+        if (active) setMaximized(m);
+      });
+      void win
+        .onResized(async () => {
+          const m = await win.isMaximized().catch(() => false);
+          if (active) setMaximized(m);
+        })
+        .then((fn) => {
+          unlisten = fn;
+        });
+    } catch {
+      // Non-Tauri browser preview fallback.
+    }
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleToggleMaximize = async () => {
+    try {
+      const win = getCurrentWindow();
+      await win.toggleMaximize();
+      setMaximized(await win.isMaximized());
+    } catch {
+      // Ignore outside Tauri runtime.
+    }
+  };
+
+  return (
+    <header
+      data-tauri-drag-region
+      onDoubleClick={() => void handleToggleMaximize()}
+      className="h-8 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] text-[var(--text-primary)] z-50"
+    >
+      <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
+        <img src={appIcon} alt="" className="w-4 h-4 rounded-sm pointer-events-none" />
+        <span data-tauri-drag-region className="text-xs font-semibold tracking-tight truncate">
+          Bloop
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1">
+        {unlocked && onOpenSearch && (
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            title="Quick Switcher & Global Search (Ctrl+K)"
+            aria-label="Global Search"
+            className="h-6 px-2 mr-1 rounded-md inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <Search className="w-3 h-3" />
+            <span className="hidden sm:inline">Search</span>
+            <kbd className="text-[10px] opacity-70 font-mono">Ctrl+K</kbd>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void getCurrentWindow().minimize().catch(() => {})}
+          aria-label="Minimize"
+          title="Minimize"
+          className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+        >
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleToggleMaximize()}
+          aria-label={maximized ? "Restore" : "Maximize"}
+          title={maximized ? "Restore" : "Maximize"}
+          className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+        >
+          {maximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void getCurrentWindow().close().catch(() => {})}
+          aria-label="Close"
+          title="Close"
+          className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[#EF4444] hover:text-white transition-colors"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </header>
+  );
+}

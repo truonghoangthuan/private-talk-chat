@@ -79,6 +79,8 @@ fn windows_dpapi_session_roundtrip_and_tamper_rejection() {
         wrapped_priv_keys: None,
         kdf_salt: None,
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
     };
 
     save_session_to_path(&session_path, &original).expect("dpapi save");

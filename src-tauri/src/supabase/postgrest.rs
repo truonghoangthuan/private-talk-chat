@@ -83,6 +83,12 @@ impl TryFrom<RemoteProfileKeyBackupDto> for ProfileKeyBackupRow {
             wrapped_priv_keys: pg_bytea_to_vec(&value.wrapped_priv_keys)?,
             kdf_salt: pg_bytea_to_vec(&value.kdf_salt)?,
             updated_at: value.updated_at,
+            recovery_wrapped_priv_keys: None,
+            recovery_kdf_salt: None,
+            recovery_auth_hash: None,
+            recovery_updated_at: None,
+            recovery_failed_attempts: 0,
+            recovery_locked_until: None,
         })
     }
 }
@@ -271,6 +277,314 @@ impl SupabaseClient {
             .get(&user_id)
             .cloned()
             .ok_or(SupabaseError::NotFound("key backup"))
+    }
+
+    pub async fn update_profile_key_backup(
+        &self,
+        access_token: &str,
+        user_id: Uuid,
+        wrapped_priv_keys: &[u8],
+        kdf_salt: &[u8],
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let body = serde_json::json!({
+                "wrapped_priv_keys": vec_to_pg_bytea(wrapped_priv_keys),
+                "kdf_salt": vec_to_pg_bytea(kdf_salt),
+                "updated_at": Utc::now(),
+            });
+            let resp = self
+                .http
+                .patch(format!(
+                    "{}/rest/v1/profile_key_backups?id=eq.{}",
+                    cfg.url, user_id
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected("session expired"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let row = store
+            .profile_key_backups
+            .get_mut(&user_id)
+            .ok_or(SupabaseError::NotFound("key backup"))?;
+        row.wrapped_priv_keys = wrapped_priv_keys.to_vec();
+        row.kdf_salt = kdf_salt.to_vec();
+        row.updated_at = Utc::now();
+        Ok(())
+    }
+
+    pub async fn rpc_set_recovery_key_backup(
+        &self,
+        access_token: &str,
+        user_id: Uuid,
+        recovery_wrapped_priv_keys: &[u8],
+        recovery_kdf_salt: &[u8],
+        recovery_auth_token: &str,
+    ) -> Result<chrono::DateTime<Utc>, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/set_recovery_key_backup", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_recovery_wrapped_priv_keys": vec_to_pg_bytea(recovery_wrapped_priv_keys),
+                    "p_recovery_kdf_salt": vec_to_pg_bytea(recovery_kdf_salt),
+                    "p_recovery_auth_token": recovery_auth_token,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected("session expired"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let ts: chrono::DateTime<Utc> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(ts);
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let row = store
+            .profile_key_backups
+            .get_mut(&user_id)
+            .ok_or(SupabaseError::NotFound("key backup"))?;
+        let now = Utc::now();
+        row.recovery_wrapped_priv_keys = Some(recovery_wrapped_priv_keys.to_vec());
+        row.recovery_kdf_salt = Some(recovery_kdf_salt.to_vec());
+        row.recovery_auth_hash = Some(recovery_auth_token.to_string());
+        row.recovery_updated_at = Some(now);
+        row.recovery_failed_attempts = 0;
+        row.recovery_locked_until = None;
+        Ok(now)
+    }
+
+    pub async fn rpc_get_recovery_key_status(
+        &self,
+        access_token: &str,
+        user_id: Uuid,
+    ) -> Result<(bool, Option<chrono::DateTime<Utc>>), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            #[derive(Deserialize)]
+            struct StatusRow {
+                has_recovery_key: bool,
+                updated_at: Option<chrono::DateTime<Utc>>,
+            }
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/get_recovery_key_status", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected("session expired"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let mut rows: Vec<StatusRow> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(rows
+                .pop()
+                .map(|r| (r.has_recovery_key, r.updated_at))
+                .unwrap_or((false, None)));
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(store
+            .profile_key_backups
+            .get(&user_id)
+            .map(|r| {
+                (
+                    r.recovery_auth_hash.is_some() && r.recovery_wrapped_priv_keys.is_some(),
+                    r.recovery_updated_at,
+                )
+            })
+            .unwrap_or((false, None)))
+    }
+
+    pub async fn rpc_fetch_recovery_backup(
+        &self,
+        username: &str,
+        recovery_auth_token: &str,
+    ) -> Result<(Uuid, Vec<u8>, Vec<u8>), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            #[derive(Deserialize)]
+            struct FetchRow {
+                user_id: Uuid,
+                recovery_wrapped_priv_keys: String,
+                recovery_kdf_salt: String,
+            }
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/fetch_recovery_backup", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(&cfg.anon_key)
+                .json(&serde_json::json!({
+                    "p_username": username,
+                    "p_recovery_auth_token": recovery_auth_token,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                if text.contains("RECOVERY_RATE_LIMITED") {
+                    return Err(SupabaseError::Forbidden("recovery rate limited"));
+                }
+                return Err(SupabaseError::AuthRejected("invalid recovery key"));
+            }
+            let mut rows: Vec<FetchRow> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let row = rows
+                .pop()
+                .ok_or(SupabaseError::AuthRejected("invalid recovery key"))?;
+            return Ok((
+                row.user_id,
+                pg_bytea_to_vec(&row.recovery_wrapped_priv_keys)?,
+                pg_bytea_to_vec(&row.recovery_kdf_salt)?,
+            ));
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let norm = username.trim().to_ascii_lowercase();
+        let Some(target_id) = store
+            .profiles
+            .values()
+            .find(|p| p.username.trim().to_ascii_lowercase() == norm)
+            .map(|p| p.id)
+        else {
+            return Err(SupabaseError::AuthRejected("invalid recovery key"));
+        };
+        let Some(row) = store.profile_key_backups.get_mut(&target_id) else {
+            return Err(SupabaseError::AuthRejected("invalid recovery key"));
+        };
+        if row
+            .recovery_locked_until
+            .is_some_and(|until| until > Utc::now())
+        {
+            return Err(SupabaseError::Forbidden("recovery rate limited"));
+        }
+        let (Some(hash), Some(wrapped), Some(salt)) = (
+            row.recovery_auth_hash.clone(),
+            row.recovery_wrapped_priv_keys.clone(),
+            row.recovery_kdf_salt.clone(),
+        ) else {
+            return Err(SupabaseError::AuthRejected("invalid recovery key"));
+        };
+        if &hash != recovery_auth_token {
+            row.recovery_failed_attempts += 1;
+            if row.recovery_failed_attempts >= 5 {
+                row.recovery_locked_until = Some(Utc::now() + chrono::Duration::minutes(15));
+            }
+            return Err(SupabaseError::AuthRejected("invalid recovery key"));
+        }
+        Ok((target_id, wrapped.clone(), salt.clone()))
+    }
+
+    pub async fn rpc_complete_account_recovery(
+        &self,
+        username: &str,
+        recovery_auth_token: &str,
+        new_auth_password: &str,
+        new_wrapped_priv_keys: &[u8],
+        new_kdf_salt: &[u8],
+    ) -> Result<Uuid, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/complete_account_recovery", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(&cfg.anon_key)
+                .json(&serde_json::json!({
+                    "p_username": username,
+                    "p_recovery_auth_token": recovery_auth_token,
+                    "p_new_auth_password": new_auth_password,
+                    "p_new_wrapped_priv_keys": vec_to_pg_bytea(new_wrapped_priv_keys),
+                    "p_new_kdf_salt": vec_to_pg_bytea(new_kdf_salt),
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                if text.contains("RECOVERY_RATE_LIMITED") {
+                    return Err(SupabaseError::Forbidden("recovery rate limited"));
+                }
+                return Err(SupabaseError::AuthRejected("invalid recovery key"));
+            }
+            let uid: Uuid = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(uid);
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let norm = username.trim().to_ascii_lowercase();
+        let Some(target_id) = store
+            .profiles
+            .values()
+            .find(|p| p.username.trim().to_ascii_lowercase() == norm)
+            .map(|p| p.id)
+        else {
+            return Err(SupabaseError::AuthRejected("invalid recovery key"));
+        };
+        {
+            let Some(row) = store.profile_key_backups.get_mut(&target_id) else {
+                return Err(SupabaseError::AuthRejected("invalid recovery key"));
+            };
+            if row
+                .recovery_locked_until
+                .is_some_and(|until| until > Utc::now())
+            {
+                return Err(SupabaseError::Forbidden("recovery rate limited"));
+            }
+            if row.recovery_auth_hash.as_deref() != Some(recovery_auth_token) {
+                row.recovery_failed_attempts += 1;
+                if row.recovery_failed_attempts >= 5 {
+                    row.recovery_locked_until = Some(Utc::now() + chrono::Duration::minutes(15));
+                }
+                return Err(SupabaseError::AuthRejected("invalid recovery key"));
+            }
+            row.wrapped_priv_keys = new_wrapped_priv_keys.to_vec();
+            row.kdf_salt = new_kdf_salt.to_vec();
+            row.recovery_failed_attempts = 0;
+            row.recovery_locked_until = None;
+            row.updated_at = Utc::now();
+        }
+        store
+            .auth_passwords
+            .insert(norm, (target_id, new_auth_password.to_string()));
+        Ok(target_id)
     }
 
     pub async fn get_profile(
@@ -539,6 +853,51 @@ impl SupabaseClient {
             if !entry_b.contains(&caller_id) {
                 entry_b.push(caller_id);
             }
+        }
+        Ok(())
+    }
+
+    pub async fn rpc_cancel_contact_request(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        recipient_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/cancel_contact_request", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_recipient_id": recipient_id,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if text.contains("REQUEST_NOT_FOUND") || status == 404 {
+                    return Err(SupabaseError::NotFound("contact request not found"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let before = store.contact_requests.len();
+        store
+            .contact_requests
+            .retain(|r| !(r.requester_id == caller_id && r.recipient_id == recipient_id));
+        if store.contact_requests.len() == before {
+            return Err(SupabaseError::NotFound("contact request not found"));
         }
         Ok(())
     }
@@ -1562,6 +1921,114 @@ impl SupabaseClient {
             msgs = msgs.split_off(msgs.len() - clamped_limit as usize);
         }
         Ok(msgs)
+    }
+
+    pub async fn list_messages_around(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        target_message_id: Uuid,
+        window: u32,
+    ) -> Result<Vec<MessageRow>, SupabaseError> {
+        let clamped = window.clamp(10, 100);
+        let half_before = (clamped / 2).max(1);
+        let half_after = (clamped - half_before).max(1);
+
+        let target = self.get_message(access_token, target_message_id).await?;
+        if target.conversation_id != conversation_id {
+            return Err(SupabaseError::NotFound("message not in conversation"));
+        }
+
+        if let Some(cfg) = &self.config {
+            let target_ts = target
+                .created_at
+                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+            let conv_filter = format!("eq.{conversation_id}");
+            let before_params: Vec<(&str, String)> = vec![
+                ("conversation_id", conv_filter.clone()),
+                ("created_at", format!("lte.{target_ts}")),
+                ("order", "created_at.desc".to_string()),
+                ("limit", half_before.to_string()),
+            ];
+            let after_params: Vec<(&str, String)> = vec![
+                ("conversation_id", conv_filter),
+                ("created_at", format!("gt.{target_ts}")),
+                ("order", "created_at.asc".to_string()),
+                ("limit", half_after.to_string()),
+            ];
+            let (before_resp, after_resp) = tokio::try_join!(
+                async {
+                    self.http
+                        .get(format!("{}/rest/v1/messages", cfg.url))
+                        .query(&before_params)
+                        .header("apikey", &cfg.anon_key)
+                        .bearer_auth(access_token)
+                        .send()
+                        .await
+                        .map_err(|_| SupabaseError::NetworkError)
+                },
+                async {
+                    self.http
+                        .get(format!("{}/rest/v1/messages", cfg.url))
+                        .query(&after_params)
+                        .header("apikey", &cfg.anon_key)
+                        .bearer_auth(access_token)
+                        .send()
+                        .await
+                        .map_err(|_| SupabaseError::NetworkError)
+                }
+            )?;
+            if !before_resp.status().is_success() || !after_resp.status().is_success() {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let before_dtos: Vec<RemoteMessageDto> = before_resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let after_dtos: Vec<RemoteMessageDto> = after_resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+
+            let mut out: Vec<MessageRow> = before_dtos
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?;
+            out.reverse();
+            for dto in after_dtos {
+                let row: MessageRow = dto.try_into()?;
+                if !out.iter().any(|r| r.id == row.id) {
+                    out.push(row);
+                }
+            }
+            return Ok(out);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let mut before: Vec<MessageRow> = store
+            .messages
+            .iter()
+            .filter(|m| m.conversation_id == conversation_id && m.created_at <= target.created_at)
+            .cloned()
+            .collect();
+        before.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        if before.len() > half_before as usize {
+            before = before.split_off(before.len() - half_before as usize);
+        }
+        let mut after: Vec<MessageRow> = store
+            .messages
+            .iter()
+            .filter(|m| m.conversation_id == conversation_id && m.created_at > target.created_at)
+            .cloned()
+            .collect();
+        after.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        after.truncate(half_after as usize);
+        for row in after {
+            if !before.iter().any(|r| r.id == row.id) {
+                before.push(row);
+            }
+        }
+        Ok(before)
     }
 
     pub async fn rpc_get_latest_messages_for_user(

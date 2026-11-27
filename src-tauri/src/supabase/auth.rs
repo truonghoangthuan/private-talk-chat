@@ -256,4 +256,43 @@ impl SupabaseClient {
             refresh_token: format!("local-refresh-{user_id}"),
         })
     }
+
+    pub async fn auth_update_password(
+        &self,
+        access_token: &str,
+        user_id: Uuid,
+        new_derived_auth_password: &str,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let url = format!("{}/auth/v1/user", cfg.url);
+            let resp = self
+                .http
+                .put(&url)
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({ "password": new_derived_auth_password }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                if status == 401 || status == 403 {
+                    return Err(SupabaseError::AuthRejected("session expired"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let Some((_, entry)) = store
+            .auth_passwords
+            .iter_mut()
+            .find(|(_, (uid, _))| *uid == user_id)
+        else {
+            return Err(SupabaseError::NotFound("account not found"));
+        };
+        entry.1 = new_derived_auth_password.to_string();
+        Ok(())
+    }
 }

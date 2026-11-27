@@ -1,4 +1,4 @@
-import type { ContactDto, ConversationDto, MessageDto } from "./types";
+import type { ContactDto, ConversationAlertMode, ConversationDto, MessageDto } from "./types";
 
 export interface ConversationPreviewLabel {
   text: string;
@@ -220,16 +220,34 @@ export function getNextUnreadConversationId(
   return null;
 }
 
+function messageMentionsUsername(
+  text: string | null | undefined,
+  username: string | undefined
+): boolean {
+  if (!text || !username) return false;
+  const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^A-Za-z0-9_])@${escaped}(?:$|[^A-Za-z0-9_])`, "i").test(text);
+}
+
 export function shouldShowMessageNotificationToast(
   message: MessageDto,
   currentUserId: string,
   selectedConversationId: string | null,
-  mutedConversationIds: string[]
+  mutedConversationIds: string[],
+  alertMode?: ConversationAlertMode,
+  currentUsername?: string
 ): boolean {
   if (message.sender_id === currentUserId) return false;
   if (message.is_removed || message.status !== "verified") return false;
   if (message.conversation_id === selectedConversationId) return false;
-  if (mutedConversationIds.includes(message.conversation_id)) return false;
+  if (alertMode === "muted" || mutedConversationIds.includes(message.conversation_id)) {
+    return false;
+  }
+  if (alertMode === "mentions_only") {
+    const isDirectReply = message.reply_to?.sender_id === currentUserId;
+    const isMention = messageMentionsUsername(message.text, currentUsername);
+    return isDirectReply || isMention;
+  }
   return true;
 }
 

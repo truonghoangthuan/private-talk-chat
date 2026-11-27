@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { tauriClient } from "../lib/tauri-client";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { extractErrorCode, tauriClient } from "../lib/tauri-client";
 import type {
   ConversationDto,
   MessageDto,
+  OutboxItemDto,
   PastedAttachmentInput,
   PinnedMessageDto,
   UserProfileDto,
@@ -47,15 +48,19 @@ export function useConversationMessages({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [autoEditMessageId, setAutoEditMessageId] = useState<string | null>(null);
   const [unreadDividerMessageId, setUnreadDividerMessageId] = useState<string | null>(null);
+  const [outboxItems, setOutboxItems] = useState<OutboxItemDto[]>([]);
 
   const selectedConvRef = useRef<string | null>(selectedConversationId);
   selectedConvRef.current = selectedConversationId;
+  const messagesRef = useRef<MessageDto[]>(messages);
+  messagesRef.current = messages;
   const replyingToRef = useRef<MessageDto | null>(replyingTo);
   replyingToRef.current = replyingTo;
 
   const scrollRafRef = useRef<number | null>(null);
   const scrollDelayTimerRef = useRef<number | null>(null);
   const highlightClearTimerRef = useRef<number | null>(null);
+  const pendingJumpRef = useRef<{ conversationId: string; messageId: string } | null>(null);
 
   const cancelPendingScroll = useCallback(() => {
     if (scrollRafRef.current !== null) {
@@ -75,6 +80,40 @@ export function useConversationMessages({
   useEffect(() => cancelPendingScroll, [cancelPendingScroll]);
 
   useEffect(() => {
+    if (!user) {
+      setOutboxItems([]);
+      return;
+    }
+    let active = true;
+    tauriClient
+      .outboxList()
+      .then((items) => {
+        if (active) setOutboxItems(items);
+      })
+      .catch(() => {});
+    const p1 = tauriClient
+      .onOutboxUpdated(({ items }) => {
+        if (active) setOutboxItems(items);
+      })
+      .catch(() => null);
+    const p2 = tauriClient
+      .onOutboxDelivered(({ client_id, message }) => {
+        if (!active) return;
+        setOutboxItems((prev) => prev.filter((item) => item.client_id !== client_id));
+        if (selectedConvRef.current === message.conversation_id) {
+          setMessages((prev) => upsertMessageWithReplySync(prev, message));
+        }
+        onMessageCommitted(message);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+      p1.then((fn) => fn?.());
+      p2.then((fn) => fn?.());
+    };
+  }, [user, onMessageCommitted]);
+
+  useEffect(() => {
     setReplyingTo(null);
     onResetConversationUi();
     setHighlightedMessageId(null);
@@ -90,14 +129,27 @@ export function useConversationMessages({
     tauriClient.realtimeSetActiveConversation(selectedConversationId).catch(() => {});
     const unreadSnapshot =
       conversationsRef.current.find((c) => c.id === selectedConversationId)?.unread_count ?? 0;
+    const pendingJump =
+      pendingJumpRef.current?.conversationId === selectedConversationId
+        ? pendingJumpRef.current
+        : null;
+    if (pendingJump) {
+      pendingJumpRef.current = null;
+    }
     let cancelled = false;
-    tauriClient
-      .messageLoadInitial(selectedConversationId, 50)
-      .then(({ messages: list, pinned_messages: pins }) => {
+    Promise.all([
+      tauriClient.messageLoadInitial(selectedConversationId, 50),
+      pendingJump
+        ? tauriClient.messageListAround(selectedConversationId, pendingJump.messageId, 50).catch(() => [])
+        : Promise.resolve(null),
+    ])
+      .then(([{ messages: list, pinned_messages: pins }, around]) => {
         if (cancelled) return;
-        setMessages(list);
+        const resolved = around && around.length > 0 ? around : list;
+        messagesRef.current = resolved;
+        setMessages(resolved);
         setPinnedMessages(pins);
-        setHasMoreHistory(hasMoreOlderMessages(list.length, 50));
+        setHasMoreHistory(around && around.length > 0 ? true : hasMoreOlderMessages(list.length, 50));
         setUnreadDividerMessageId(findUnreadDividerMessageId(list, unreadSnapshot, user.id));
         const lastIncoming = [...list]
           .reverse()
@@ -111,6 +163,9 @@ export function useConversationMessages({
             .catch(() => {});
         } else if (unreadSnapshot > 0) {
           onClearConversationUnread(selectedConversationId);
+        }
+        if (pendingJump) {
+          void scrollToMessage(pendingJump.messageId);
         }
       })
       .catch(() => {
@@ -132,7 +187,19 @@ export function useConversationMessages({
   ]);
 
   const scrollToMessage = useCallback(
-    (messageId: string) => {
+    async (messageId: string) => {
+      const cid = selectedConvRef.current;
+      if (cid && !messagesRef.current.some((m) => m.id === messageId)) {
+        try {
+          const around = await tauriClient.messageListAround(cid, messageId, 50);
+          if (selectedConvRef.current === cid && around.length > 0) {
+            setMessages(around);
+            setHasMoreHistory(true);
+          }
+        } catch {
+          // Fall through to best-effort DOM scroll.
+        }
+      }
       cancelPendingScroll();
       scrollRafRef.current = requestAnimationFrame(() => {
         scrollRafRef.current = null;
@@ -187,6 +254,21 @@ export function useConversationMessages({
       const convId = selectedConversationId;
       const replyTarget = replyingToRef.current;
 
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        const queued = await tauriClient.outboxEnqueue(
+          convId,
+          text,
+          attachmentPath,
+          replyTarget?.id,
+          pastedAttachment
+        );
+        setReplyingTo(null);
+        setOutboxItems((prev) =>
+          prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
+        );
+        return;
+      }
+
       if (!attachmentPath && !pastedAttachment && text) {
         const conv = conversationsRef.current.find((c) => c.id === convId);
         const optimistic = createOptimisticMessage({
@@ -205,6 +287,21 @@ export function useConversationMessages({
           }
           onMessageCommitted(sent);
         } catch (err) {
+          if (extractErrorCode(err) === "NETWORK_ERROR") {
+            if (selectedConvRef.current === convId) {
+              setMessages((prev) => removeOptimisticMessage(prev, optimistic.id));
+            }
+            const queued = await tauriClient.outboxEnqueue(
+              convId,
+              text,
+              undefined,
+              replyTarget?.id
+            );
+            setOutboxItems((prev) =>
+              prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
+            );
+            return;
+          }
           if (selectedConvRef.current === convId) {
             setMessages((prev) => removeOptimisticMessage(prev, optimistic.id));
             setReplyingTo((cur) => cur ?? replyTarget);
@@ -216,18 +313,36 @@ export function useConversationMessages({
         return;
       }
 
-      const sent = await tauriClient.messageSend(
-        convId,
-        text,
-        attachmentPath,
-        replyTarget?.id,
-        pastedAttachment
-      );
-      setReplyingTo(null);
-      if (selectedConvRef.current === convId) {
-        setMessages((prev) => upsertMessageWithReplySync(prev, sent));
+      try {
+        const sent = await tauriClient.messageSend(
+          convId,
+          text,
+          attachmentPath,
+          replyTarget?.id,
+          pastedAttachment
+        );
+        setReplyingTo(null);
+        if (selectedConvRef.current === convId) {
+          setMessages((prev) => upsertMessageWithReplySync(prev, sent));
+        }
+        onMessageCommitted(sent);
+      } catch (err) {
+        if (extractErrorCode(err) === "NETWORK_ERROR") {
+          const queued = await tauriClient.outboxEnqueue(
+            convId,
+            text,
+            attachmentPath,
+            replyTarget?.id,
+            pastedAttachment
+          );
+          setReplyingTo(null);
+          setOutboxItems((prev) =>
+            prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
+          );
+          return;
+        }
+        throw err;
       }
-      onMessageCommitted(sent);
     },
     [user, selectedConversationId, conversationsRef, onMessageCommitted, onRestoreDraft]
   );
@@ -314,6 +429,7 @@ export function useConversationMessages({
   const resetOnLogout = useCallback(() => {
     cancelPendingScroll();
     setMessages([]);
+    setOutboxItems([]);
     setPinnedMessages([]);
     setReplyingTo(null);
     setHasMoreHistory(false);
@@ -323,8 +439,58 @@ export function useConversationMessages({
     setAutoEditMessageId(null);
   }, [cancelPendingScroll]);
 
+  const mergedMessages = useMemo(() => {
+    if (!user || !selectedConversationId) return messages;
+    const convOutbox = outboxItems.filter((item) => item.conversation_id === selectedConversationId);
+    if (convOutbox.length === 0) return messages;
+    const existingIds = new Set(messages.map((m) => m.id));
+    const extras: MessageDto[] = convOutbox
+      .filter((item) => !existingIds.has(item.client_id))
+      .map((item) => ({
+        id: item.client_id,
+        conversation_id: item.conversation_id,
+        sender_id: user.id,
+        sender_username: user.username,
+        sender_display_name: user.display_name,
+        sender_avatar_url: user.avatar_url,
+        epoch: 1,
+        status: "verified",
+        text: item.text,
+        attachment: item.attachment_file_name
+          ? {
+              mime_type: "application/octet-stream",
+              file_name: item.attachment_file_name,
+              size_bytes: 0,
+              kind: "file",
+              is_executable: false,
+              media_url: null,
+            }
+          : null,
+        reply_to: null,
+        is_forwarded: false,
+        is_pinned: false,
+        pinned_at: null,
+        pinned_by_display_name: null,
+        is_edited: false,
+        edited_at: null,
+        is_removed: false,
+        removed_at: null,
+        created_at: item.created_at,
+        seen_by: [],
+        reactions: [],
+        pending: item.status !== "failed",
+        outboxStatus: item.status,
+        outboxError: item.error_message,
+      }));
+    return extras.length > 0 ? [...messages, ...extras] : messages;
+  }, [messages, outboxItems, user, selectedConversationId]);
+
+  const scheduleJumpToMessage = useCallback((conversationId: string, messageId: string) => {
+    pendingJumpRef.current = { conversationId, messageId };
+  }, []);
+
   return {
-    messages,
+    messages: mergedMessages,
     setMessages,
     pinnedMessages,
     setPinnedMessages,
@@ -336,6 +502,7 @@ export function useConversationMessages({
     autoEditMessageId,
     unreadDividerMessageId,
     scrollToMessage,
+    scheduleJumpToMessage,
     handleEditLastMessage,
     handleLoadEarlierMessages,
     handleSendMessage,

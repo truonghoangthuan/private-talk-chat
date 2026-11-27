@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, History, Loader2 } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Copy, Forward, History, Loader2, Trash2, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import {
   buildTimelineItems,
@@ -37,6 +37,9 @@ interface MessageTimelineProps {
   /** Forwarded to bubbles (issue #98) so the composer's "ArrowUp to edit last message" shortcut can open the right one in edit mode. */
   autoEditMessageId?: string | null;
   onAutoEditConsumed?: () => void;
+  onRetryOutbox?: (clientId: string) => void;
+  onCancelOutbox?: (clientId: string) => void;
+  onForwardMessages?: (messageIds: string[]) => void;
 }
 
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
@@ -73,7 +76,46 @@ export const MessageTimeline = memo(function MessageTimeline({
   onJumpToMessage,
   autoEditMessageId = null,
   onAutoEditConsumed,
+  onRetryOutbox,
+  onCancelOutbox,
+  onForwardMessages,
 }: MessageTimelineProps) {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  const selectionMode = selectedIds.length > 0;
+
+  const toggleSelect = useCallback((messageId: string) => {
+    setConfirmBulkRemove(false);
+    setSelectedIds((prev) =>
+      prev.includes(messageId) ? prev.filter((id) => id !== messageId) : [...prev, messageId]
+    );
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds([]);
+    setConfirmBulkRemove(false);
+  }, []);
+
+  useEffect(() => {
+    if (!selectionMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        clearSelection();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectionMode, clearSelection]);
+
+  const selectedMessages = useMemo(
+    () => messages.filter((m) => selectedIds.includes(m.id) && m.status === "verified" && !m.is_removed),
+    [messages, selectedIds]
+  );
+  const allSelectedOwn =
+    selectedMessages.length > 0 &&
+    selectedMessages.every((m) => m.sender_id === currentUserId);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const wasNearBottomRef = useRef(true);
@@ -248,6 +290,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                   onJumpToMessage={onJumpToMessage}
                   isAutoEdit={autoEditMessageId === item.message.id}
                   onAutoEditConsumed={onAutoEditConsumed}
+                  onRetryOutbox={onRetryOutbox}
+                  onCancelOutbox={onCancelOutbox}
+                  selectionMode={selectionMode}
+                  isSelected={selectedIds.includes(item.message.id)}
+                  onToggleSelect={toggleSelect}
+                  onForwardMessage={
+                    onForwardMessages ? (msg) => onForwardMessages([msg.id]) : undefined
+                  }
                 />
               )
             )}
@@ -270,6 +320,85 @@ export const MessageTimeline = memo(function MessageTimeline({
         >
           <ArrowDown className="w-4 h-4" />
         </button>
+      )}
+
+      {selectionMode && (
+        <div className="animate-slide-up-fade px-4 py-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold">
+            {selectedMessages.length} selected
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={async () => {
+                const text = selectedMessages
+                  .map((m) => m.text)
+                  .filter(Boolean)
+                  .join("\n\n");
+                if (text) {
+                  await navigator.clipboard.writeText(text).catch(() => {});
+                }
+                clearSelection();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] font-medium"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copy
+            </button>
+            {onForwardMessages && (
+              <button
+                type="button"
+                disabled={selectedMessages.length === 0 || selectedMessages.length > 50}
+                onClick={() => {
+                  onForwardMessages(selectedMessages.map((m) => m.id));
+                  clearSelection();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)] text-white hover:opacity-90 font-medium disabled:opacity-40"
+              >
+                <Forward className="w-3.5 h-3.5" />
+                Forward
+              </button>
+            )}
+            {allSelectedOwn && !confirmBulkRemove && (
+              <button
+                type="button"
+                onClick={() => setConfirmBulkRemove(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Remove
+              </button>
+            )}
+            {allSelectedOwn && confirmBulkRemove && (
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={async () => {
+                  setBulkBusy(true);
+                  try {
+                    for (const m of selectedMessages) {
+                      await onRemoveMessage(m.id);
+                    }
+                    clearSelection();
+                  } finally {
+                    setBulkBusy(false);
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#EF4444] text-white font-semibold hover:opacity-90 disabled:opacity-50"
+              >
+                {bulkBusy ? "Removing..." : `Confirm Remove (${selectedMessages.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={clearSelection}
+              aria-label="Cancel selection"
+              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

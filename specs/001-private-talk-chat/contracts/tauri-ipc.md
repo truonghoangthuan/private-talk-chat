@@ -22,7 +22,7 @@
 |---------|-----------|-------------|----------|
 | `auth_register` | `{ username: string, password: string, display_name: string }` | `Result<UserProfileDto, AppError>` | Generates `kdf_salt`, derives split credentials (`Argon2id` + `HKDF`), generates `X25519` & `Ed25519` keypairs, wraps private keys, registers user in Supabase, persists session in Windows DPAPI. |
 | `auth_login` | `{ username: string, password: string }` | `Result<UserProfileDto, AppError>` | Derives split credentials, authenticates with Supabase, downloads & unwraps private keys (failing closed on tamper), caches in Windows DPAPI, connects Realtime WebSocket. |
-| `auth_restore_session` | `{}` | `Result<Option<UserProfileDto>, AppError>` | Unprotects `%LOCALAPPDATA%\PrivateTalk\session.dpapi` via Windows DPAPI and restores active session. |
+| `auth_restore_session` | `{}` | `Result<SessionRestoreDto, AppError>` | Unprotects `%LOCALAPPDATA%\PrivateTalk\session.dpapi` via Windows DPAPI and restores active or locked session. |
 | `auth_logout` | `{}` | `Result<(), AppError>` | Zeroizes all in-memory keys and media cache, deletes `session.dpapi`, disconnects Realtime, clears taskbar badge. |
 | `profile_update` | `{ display_name?: string, avatar_file_path?: string }` | `Result<UserProfileDto, AppError>` | Validates avatar (`<= 5 MB`, `PNG/JPG/WEBP`), uploads to `avatars` bucket, updates `profiles.display_name` & `avatar_path`. |
 
@@ -33,7 +33,7 @@
 | `contact_add_by_username` | `{ username: string }` | `Result<ContactRequestResultDto, AppError>` | Exact case-insensitive lookup via `send_contact_request` RPC; creates pending request or reconciles simultaneous mutual requests into `accepted` (rejects blocked users). |
 | `contact_list` | `{}` | `Result<Vec<ContactDto>, AppError>` | Returns accepted mutual contacts enriched with live online status (`is_online`). |
 | `contact_list_requests` | `{}` | `Result<ContactRequestsOverviewDto, AppError>` | Returns `{ incoming, outgoing, blocked }` contact requests and blocked users. |
-| `contact_respond_request` | `{ requesterId: string, accept: bool }` | `Result<ContactDto \| null, AppError>` | Accepts or declines an incoming contact request and emits `realtime:contact_added`. |
+| `contact_respond_request` | `{ requesterId: string, accept: bool }` | `Result<(), AppError>` | Accepts or declines an incoming contact request and emits `realtime:contact_added`. |
 | `contact_remove` | `{ contactUserId: string }` | `Result<(), AppError>` | Removes an accepted mutual contact and emits `realtime:contact_added`. |
 | `contact_block` | `{ targetUserId: string }` | `Result<(), AppError>` | Blocks a user fail-closed, severing contact/requests without altering existing group epochs, and emits `realtime:contact_added`. |
 | `contact_unblock` | `{ targetUserId: string }` | `Result<(), AppError>` | Removes an active block without auto-re-adding the user as a contact. |
@@ -120,3 +120,15 @@
 - **`contact_unblock`**: `{ targetUserId }` — removes block without auto-re-adding contact.
 - **`auth_unlock_session` / `auth_restore_session`**: Refreshes expiring/401 JWTs under `refresh_lock` (offline fallback preserves `avatar_url`; revoked refresh clears session fail-closed) and connects Realtime in locked mode for sealed notifications (`"New encrypted message"`).
 - **`message_mark_seen`**: Uses single-RPC `mark_conversation_read_up_to` without downloading message ciphertexts.
+
+
+## 011 Vault Messaging Expansion & Desktop Security Suite
+
+- **General Encrypted Files**: `MediaAttachmentDto` adds `kind: "image" | "video" | "file"`, `is_executable: boolean`, and `media_url: string | null` (`null` for `file`); `privatetalk-media://` returns HTTP `415 Unsupported Media Type` for non-media MIME types.
+- **Auto-Lock & Desktop Preferences**: `DesktopPreferencesDto` adds `lock_on_windows_lock`, `idle_lock_minutes` (`0 | 5 | 15 | 30`), and `notification_sound_enabled`. `SessionRestoreDto` adds `conversation_alert_modes` (`all | mentions_only | muted`).
+- **Contact Requests**: Adds `contact_cancel_request(recipientId)`.
+- **Encrypted Search**: Adds `search_messages(query, conversationId?, limit?)` (`SESSION_LOCKED` when locked; RAM-only `SearchIndex`) and `message_list_around(conversationId, targetMessageId, window?)`.
+- **Offline Outbox**: Adds `outbox_list(conversationId?)`, `outbox_enqueue(...)`, `outbox_flush()`, `outbox_retry(clientId)`, `outbox_cancel(clientId)`, plus `outbox:updated` and `outbox:delivered` events.
+- **Forwarding**: `MessageDto` adds `is_forwarded`; adds `message_forward(sourceConversationId, messageIds, targetConversationId)` (max 50, fail-closed).
+- **Password & Recovery**: Adds `auth_change_password(currentPassword, newPassword)`, `auth_recovery_key_status()`, `auth_generate_recovery_key(currentPassword)`, and `auth_recover_account(username, recoveryKey, newPassword)`.
+- **Titlebar & Sounds**: Adds `window_set_theme(dark)` and `notification:play_sound` event.

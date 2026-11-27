@@ -27,8 +27,9 @@ use crate::supabase::{
 use super::conversations::ensure_epoch_key;
 use super::{
     get_profile_cached, get_profiles_cached, refresh_taskbar_badge, resolve_avatar_url,
-    AppError, AppState, InitialConversationLoadDto, MediaAttachmentDto, MessageDto,
-    MessageReplyPreviewDto, PinnedMessageDto, ReactionSummaryDto, SeenReceiptDto,
+    AppError, AppState, AttachmentKind, InitialConversationLoadDto, MediaAttachmentDto,
+    MessageDto, MessageReplyPreviewDto, PinnedMessageDto, ReactionSummaryDto, SearchResultsDto,
+    SeenReceiptDto,
 };
 
 const MAX_CHAT_MEDIA_BYTES: usize = 50 * 1024 * 1024; // 50 MB (52,428,800 bytes)
@@ -57,23 +58,102 @@ fn detect_pasted_image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-fn detect_chat_media_mime(path: &Path) -> Result<&'static str, AppError> {
+pub fn is_inline_media_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "video/mp4" | "video/webm"
+    )
+}
+
+pub fn classify_attachment_kind(mime: &str) -> AttachmentKind {
+    match mime {
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" => AttachmentKind::Image,
+        "video/mp4" | "video/webm" => AttachmentKind::Video,
+        _ => AttachmentKind::File,
+    }
+}
+
+pub fn is_executable_filename(file_name: &str) -> bool {
+    let trimmed = file_name.trim().trim_end_matches('.');
+    let ext = Path::new(trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "msi"
+            | "vbs"
+            | "scr"
+            | "com"
+            | "pif"
+            | "lnk"
+            | "hta"
+            | "jar"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "reg"
+    )
+}
+
+pub fn detect_attachment_mime(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "png" => Ok("image/png"),
-        "jpg" | "jpeg" => Ok("image/jpeg"),
-        "webp" => Ok("image/webp"),
-        "gif" => Ok("image/gif"),
-        "mp4" => Ok("video/mp4"),
-        "webm" => Ok("video/webm"),
-        _ => Err(AppError::new(
-            "UNSUPPORTED_MEDIA",
-            "Allowed formats: PNG, JPG, WEBP, GIF, MP4, WEBM.",
-        )),
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        "txt" | "log" | "md" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "toml" | "yaml"
+        | "yml" | "sql" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn build_attachment_dto(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    att_meta: &AttachmentMetadata,
+) -> MediaAttachmentDto {
+    let kind = classify_attachment_kind(&att_meta.mime_type);
+    let media_url = if kind == AttachmentKind::File {
+        None
+    } else {
+        Some(super::media_protocol_url(&format!(
+            "/{conversation_id}/{message_id}"
+        )))
+    };
+    MediaAttachmentDto {
+        mime_type: att_meta.mime_type.clone(),
+        file_name: att_meta.file_name.clone(),
+        size_bytes: att_meta.size_bytes,
+        kind,
+        is_executable: is_executable_filename(&att_meta.file_name),
+        media_url,
     }
 }
 
@@ -400,6 +480,7 @@ async fn decrypt_message_row_with_context(
             text: None,
             attachment: None,
             reply_to: None,
+            is_forwarded: false,
             is_pinned: false,
             pinned_at: None,
             pinned_by_display_name: None,
@@ -488,12 +569,7 @@ async fn decrypt_message_row_with_context(
             },
         );
 
-        attachment_dto = Some(MediaAttachmentDto {
-            mime_type: att_meta.mime_type.clone(),
-            file_name: att_meta.file_name.clone(),
-            size_bytes: att_meta.size_bytes,
-            media_url: super::media_protocol_url(&format!("/{}/{}", row.conversation_id, row.id)),
-        });
+        attachment_dto = Some(build_attachment_dto(row.conversation_id, row.id, att_meta));
     }
 
     let (is_pinned, pinned_at, pinned_by_display_name) = match pinned_map.get(&row.id) {
@@ -501,7 +577,7 @@ async fn decrypt_message_row_with_context(
         None => (false, None, None),
     };
 
-    Ok(MessageDto {
+    let dto = MessageDto {
         id: row.id.to_string(),
         conversation_id: row.conversation_id.to_string(),
         sender_id: row.sender_id.to_string(),
@@ -513,6 +589,7 @@ async fn decrypt_message_row_with_context(
         text: envelope.text,
         attachment: attachment_dto,
         reply_to,
+        is_forwarded: envelope.is_forwarded,
         is_pinned,
         pinned_at,
         pinned_by_display_name,
@@ -523,7 +600,9 @@ async fn decrypt_message_row_with_context(
         created_at: row.created_at,
         seen_by,
         reactions: Vec::new(),
-    })
+    };
+    state.search_index.upsert_dto(&dto);
+    Ok(dto)
 }
 
 fn failed_message_dto(
@@ -545,6 +624,7 @@ fn failed_message_dto(
         text: None,
         attachment: None,
         reply_to: None,
+        is_forwarded: false,
         is_pinned: false,
         pinned_at: None,
         pinned_by_display_name: None,
@@ -893,6 +973,7 @@ async fn hydrate_messages_batched(
                 text: None,
                 attachment: None,
                 reply_to: None,
+                is_forwarded: false,
                 is_pinned: false,
                 pinned_at: None,
                 pinned_by_display_name: None,
@@ -983,12 +1064,7 @@ async fn hydrate_messages_batched(
                     attachment: att_meta.clone(),
                 },
             );
-            attachment_dto = Some(MediaAttachmentDto {
-                mime_type: att_meta.mime_type.clone(),
-                file_name: att_meta.file_name.clone(),
-                size_bytes: att_meta.size_bytes,
-                media_url: super::media_protocol_url(&format!("/{}/{}", row.conversation_id, row.id)),
-            });
+            attachment_dto = Some(build_attachment_dto(row.conversation_id, row.id, att_meta));
         }
 
         let (is_pinned, pinned_at, pinned_by_display_name) = match pinned_map.get(&row.id) {
@@ -1008,6 +1084,7 @@ async fn hydrate_messages_batched(
             text: envelope.text,
             attachment: attachment_dto,
             reply_to,
+            is_forwarded: envelope.is_forwarded,
             is_pinned,
             pinned_at,
             pinned_by_display_name,
@@ -1021,6 +1098,7 @@ async fn hydrate_messages_batched(
         });
     }
 
+    state.search_index.upsert_dtos(&out);
     Ok(out)
 }
 
@@ -1363,17 +1441,29 @@ pub async fn message_send_core(
                 let path = Path::new(&path_str);
                 let meta = fs::metadata(path)
                     .map_err(|_| AppError::new("IO_ERROR", "Unable to read attachment file."))?;
+                if meta.len() == 0 {
+                    return Err(AppError::new(
+                        "INVALID_ATTACHMENT",
+                        "Attachment file cannot be empty.",
+                    ));
+                }
                 if meta.len() as usize > MAX_CHAT_MEDIA_BYTES {
                     return Err(AppError::new(
                         "FILE_TOO_LARGE",
                         "Attachment exceeds the 50 MB limit.",
                     ));
                 }
-                let mime_type = detect_chat_media_mime(path)?;
+                let mime_type = detect_attachment_mime(path);
                 let raw_bytes = Zeroizing::new(
                     fs::read(path)
                         .map_err(|_| AppError::new("IO_ERROR", "Unable to read attachment file."))?,
                 );
+                if raw_bytes.is_empty() {
+                    return Err(AppError::new(
+                        "INVALID_ATTACHMENT",
+                        "Attachment file cannot be empty.",
+                    ));
+                }
                 if raw_bytes.len() > MAX_CHAT_MEDIA_BYTES {
                     return Err(AppError::new(
                         "FILE_TOO_LARGE",
@@ -1383,12 +1473,12 @@ pub async fn message_send_core(
                 let enc_media =
                     encrypt_media_attachment(cid, msg_id, active_epoch, &epoch_key, &raw_bytes)
                         .map_err(|_| AppError::new("CRYPTO_ERROR", "Media encryption failed"))?;
-                let file_name = path
+                let raw_name = path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("attachment")
-                    .to_string();
-                Ok::<_, AppError>((mime_type, file_name, meta.len(), raw_bytes, enc_media))
+                    .unwrap_or("attachment");
+                let file_name = sanitize_download_filename(raw_name);
+                Ok::<_, AppError>((mime_type, file_name, raw_bytes.len() as u64, raw_bytes, enc_media))
             })
             .await
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??,
@@ -1487,6 +1577,7 @@ pub async fn message_send_core(
         text: trimmed_text.clone(),
         attachment: attachment_meta.clone(),
         reply_to_message_id: reply_uuid,
+        is_forwarded: false,
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -1537,12 +1628,7 @@ pub async fn message_send_core(
                 attachment: att_meta.clone(),
             },
         );
-        Some(MediaAttachmentDto {
-            mime_type: att_meta.mime_type,
-            file_name: att_meta.file_name,
-            size_bytes: att_meta.size_bytes,
-            media_url: super::media_protocol_url(&format!("/{cid}/{msg_id}")),
-        })
+        Some(build_attachment_dto(cid, msg_id, &att_meta))
     } else {
         None
     };
@@ -1558,7 +1644,7 @@ pub async fn message_send_core(
     };
     let sender_avatar_url = resolve_avatar_url(&sender_avatar_path);
 
-    Ok(MessageDto {
+    let dto = MessageDto {
         id: inserted.id.to_string(),
         conversation_id: inserted.conversation_id.to_string(),
         sender_id: inserted.sender_id.to_string(),
@@ -1570,6 +1656,7 @@ pub async fn message_send_core(
         text: trimmed_text,
         attachment: attachment_dto,
         reply_to: reply_preview,
+        is_forwarded: false,
         is_pinned: false,
         pinned_at: None,
         pinned_by_display_name: None,
@@ -1580,7 +1667,9 @@ pub async fn message_send_core(
         created_at: inserted.created_at,
         seen_by: Vec::new(),
         reactions: Vec::new(),
-    })
+    };
+    state.search_index.upsert_dto(&dto);
+    Ok(dto)
 }
 
 pub async fn message_edit_core(
@@ -1649,6 +1738,7 @@ pub async fn message_edit_core(
         text: Some(trimmed),
         attachment: existing_envelope.attachment,
         reply_to_message_id: existing_envelope.reply_to_message_id,
+        is_forwarded: existing_envelope.is_forwarded,
     };
     let enc = encrypt_and_sign_message(
         existing.conversation_id,
@@ -1711,6 +1801,7 @@ pub async fn message_remove_core(
 
     state.media_cache.remove(existing.conversation_id, mid);
     state.media_descriptor_cache.remove(existing.conversation_id, mid);
+    state.search_index.remove_message(existing.conversation_id, mid);
     let wiped = state
         .supabase
         .get_message(&sess.supabase_access_token, mid)
@@ -1753,6 +1844,512 @@ pub async fn message_list(
     before: Option<String>,
 ) -> Result<Vec<MessageDto>, AppError> {
     message_list_core(&state, &conversation_id, limit, before).await
+}
+
+pub async fn message_list_around_core(
+    state: &AppState,
+    conversation_id: &str,
+    target_message_id: &str,
+    window: u32,
+) -> Result<Vec<MessageDto>, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let target_mid = Uuid::parse_str(target_message_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid target message ID"))?;
+
+    let (rows, pins) = tokio::try_join!(
+        state
+            .supabase
+            .list_messages_around(&sess.supabase_access_token, cid, target_mid, window),
+        async {
+            Ok::<_, crate::supabase::SupabaseError>(
+                state
+                    .supabase
+                    .list_pinned_messages(&sess.supabase_access_token, sess.user_id, cid)
+                    .await
+                    .unwrap_or_default(),
+            )
+        }
+    )?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut user_ids: HashSet<Uuid> = rows.iter().map(|r| r.sender_id).collect();
+    for p in &pins {
+        user_ids.insert(p.pinned_by);
+    }
+    let user_vec: Vec<Uuid> = user_ids.into_iter().collect();
+    let msg_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let needed_epochs: Vec<i32> = rows
+        .iter()
+        .filter(|r| !r.is_removed)
+        .map(|r| r.epoch)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+
+    let (profiles, seen_map, epoch_keys) = tokio::try_join!(
+        get_profiles_cached(state, &sess.supabase_access_token, &user_vec),
+        build_seen_map_for_messages(state, &sess.supabase_access_token, cid, &msg_ids),
+        preload_conversation_epochs(state, &sess, cid, &needed_epochs),
+    )?;
+
+    let mut pinned_map = HashMap::with_capacity(pins.len());
+    for pin in &pins {
+        let name = profiles
+            .get(&pin.pinned_by)
+            .map(|p| p.display_name.clone())
+            .unwrap_or_else(|| "Member".to_string());
+        pinned_map.insert(pin.message_id, (pin.clone(), name));
+    }
+
+    hydrate_messages_batched(
+        state,
+        &sess,
+        cid,
+        rows,
+        &pinned_map,
+        profiles,
+        seen_map,
+        epoch_keys,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn message_list_around(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    target_message_id: String,
+    window: Option<u32>,
+) -> Result<Vec<MessageDto>, AppError> {
+    message_list_around_core(
+        &state,
+        &conversation_id,
+        &target_message_id,
+        window.unwrap_or(50),
+    )
+    .await
+}
+
+pub async fn search_messages_core(
+    state: &AppState,
+    query: &str,
+    conversation_id: Option<&str>,
+    limit: usize,
+) -> Result<SearchResultsDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let trimmed = query.trim();
+    let target_cid = match conversation_id {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            Uuid::parse_str(raw.trim())
+                .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?,
+        ),
+        _ => None,
+    };
+    if trimmed.is_empty() {
+        return Ok(SearchResultsDto {
+            hits: Vec::new(),
+            total_matches: 0,
+            synced_conversations: 0,
+        });
+    }
+
+    let conv_ids: Vec<Uuid> = match target_cid {
+        Some(cid) => vec![cid],
+        None => state
+            .supabase
+            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+            .await?
+            .into_iter()
+            .map(|c| c.id)
+            .collect(),
+    };
+
+    let mut synced_conversations = 0usize;
+    for cid in &conv_ids {
+        if !state.search_index.is_fully_synced(*cid) {
+            loop {
+                let before = state.search_index.oldest_synced_at(*cid);
+                let rows = state
+                    .supabase
+                    .list_messages(&sess.supabase_access_token, *cid, 100, before)
+                    .await?;
+                let reached_end = rows.len() < 100;
+                let oldest = rows.iter().map(|r| r.created_at).min();
+                if !rows.is_empty() {
+                    let user_ids: Vec<Uuid> = rows
+                        .iter()
+                        .map(|r| r.sender_id)
+                        .collect::<HashSet<_>>()
+                        .into_iter()
+                        .collect();
+                    let needed_epochs: Vec<i32> = rows
+                        .iter()
+                        .filter(|r| !r.is_removed)
+                        .map(|r| r.epoch)
+                        .collect::<HashSet<_>>()
+                        .into_iter()
+                        .collect();
+                    let (profiles, epoch_keys) = tokio::try_join!(
+                        get_profiles_cached(state, &sess.supabase_access_token, &user_ids),
+                        preload_conversation_epochs(state, &sess, *cid, &needed_epochs),
+                    )?;
+                    let _ = hydrate_messages_batched(
+                        state,
+                        &sess,
+                        *cid,
+                        rows,
+                        &HashMap::new(),
+                        profiles,
+                        HashMap::new(),
+                        epoch_keys,
+                    )
+                    .await?;
+                }
+                state.search_index.mark_page_synced(*cid, oldest, reached_end);
+                if reached_end {
+                    break;
+                }
+            }
+        }
+        synced_conversations += 1;
+    }
+
+    let clamped_limit = limit.clamp(1, 200);
+    let (hits, total_matches) = state.search_index.search(trimmed, target_cid, clamped_limit);
+    Ok(SearchResultsDto {
+        hits,
+        total_matches,
+        synced_conversations,
+    })
+}
+
+#[tauri::command]
+pub async fn search_messages(
+    state: State<'_, AppState>,
+    query: String,
+    conversation_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<SearchResultsDto, AppError> {
+    search_messages_core(
+        &state,
+        &query,
+        conversation_id.as_deref(),
+        limit.unwrap_or(50),
+    )
+    .await
+}
+
+pub async fn message_forward_core(
+    state: &AppState,
+    source_conversation_id: &str,
+    message_ids: &[String],
+    target_conversation_id: &str,
+) -> Result<Vec<MessageDto>, AppError> {
+    if message_ids.is_empty() {
+        return Err(AppError::new(
+            "INVALID_BATCH",
+            "Select at least one message to forward.",
+        ));
+    }
+    if message_ids.len() > 50 {
+        return Err(AppError::new(
+            "BATCH_TOO_LARGE",
+            "Cannot forward more than 50 messages at once.",
+        ));
+    }
+
+    let sess = state.ensure_active_session().await?;
+    let source_cid = Uuid::parse_str(source_conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid source conversation ID"))?;
+    let target_cid = Uuid::parse_str(target_conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid target conversation ID"))?;
+
+    let mut msg_uuids = Vec::with_capacity(message_ids.len());
+    let mut seen = HashSet::new();
+    for raw in message_ids {
+        let mid = Uuid::parse_str(raw.trim())
+            .map_err(|_| AppError::new("INVALID_ID", "Invalid message ID"))?;
+        if seen.insert(mid) {
+            msg_uuids.push(mid);
+        }
+    }
+
+    // Verify caller membership in both source and target conversations.
+    let (src_members, tgt_members, target_conv, rows) = tokio::try_join!(
+        state
+            .supabase
+            .list_conversation_members(&sess.supabase_access_token, source_cid),
+        state
+            .supabase
+            .list_conversation_members(&sess.supabase_access_token, target_cid),
+        state
+            .supabase
+            .get_conversation_by_id(&sess.supabase_access_token, target_cid),
+        state
+            .supabase
+            .get_messages_by_ids(&sess.supabase_access_token, &msg_uuids),
+    )?;
+
+    if !src_members.iter().any(|m| m.user_id == sess.user_id)
+        || !tgt_members.iter().any(|m| m.user_id == sess.user_id)
+    {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "You must be a member of both source and target conversations.",
+        ));
+    }
+
+    let mut row_map: HashMap<Uuid, MessageRow> = HashMap::with_capacity(rows.len());
+    for r in rows {
+        if r.conversation_id == source_cid {
+            row_map.insert(r.id, r);
+        }
+    }
+
+    let mut ordered_rows = Vec::with_capacity(msg_uuids.len());
+    for mid in &msg_uuids {
+        let row = row_map
+            .remove(mid)
+            .ok_or_else(|| AppError::new("NOT_FOUND", "Message not found in source conversation."))?;
+        if row.is_removed {
+            return Err(AppError::new(
+                "MESSAGE_REMOVED",
+                "Removed messages cannot be forwarded.",
+            ));
+        }
+        ordered_rows.push(row);
+    }
+
+    // Pass 1 (fail-closed): decrypt and verify ALL selected messages + attachments before sending any.
+    let sender_ids: Vec<Uuid> = ordered_rows
+        .iter()
+        .map(|r| r.sender_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let needed_epochs: Vec<i32> = ordered_rows
+        .iter()
+        .map(|r| r.epoch)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let (profiles, epoch_keys) = tokio::try_join!(
+        get_profiles_cached(state, &sess.supabase_access_token, &sender_ids),
+        preload_conversation_epochs(state, &sess, source_cid, &needed_epochs),
+    )?;
+
+    struct VerifiedForwardItem {
+        text: Option<String>,
+        attachment: Option<(AttachmentMetadata, Zeroizing<Vec<u8>>)>,
+    }
+
+    let mut verified_items = Vec::with_capacity(ordered_rows.len());
+    for row in &ordered_rows {
+        let (Some(n), Some(c), Some(s)) = (&row.nonce, &row.ciphertext, &row.signature) else {
+            return Err(AppError::new(
+                "VERIFICATION_FAILED",
+                "Cannot forward an unverified message.",
+            ));
+        };
+        let ep_key = epoch_keys.get(&row.epoch).ok_or_else(|| {
+            AppError::new("VERIFICATION_FAILED", "Missing epoch key for forwarded message.")
+        })?;
+        let sender_prof = profiles.get(&row.sender_id).ok_or_else(|| {
+            AppError::new("VERIFICATION_FAILED", "Missing sender profile.")
+        })?;
+        let sender_pub = to_fixed_32(&sender_prof.public_sign_key)?;
+        let env = verify_and_decrypt_message(
+            source_cid,
+            row.id,
+            row.epoch,
+            ep_key,
+            &sender_pub,
+            n,
+            c,
+            s,
+        )
+        .map_err(|_| {
+            AppError::new(
+                "VERIFICATION_FAILED",
+                "Cannot forward a message that fails integrity verification.",
+            )
+        })?;
+
+        let verified_att = if let Some(att_meta) = env.attachment {
+            let (entry, _) = load_verified_media_bytes(state, source_cid, row.id).await?;
+            Some((att_meta, entry.bytes))
+        } else {
+            None
+        };
+
+        verified_items.push(VerifiedForwardItem {
+            text: env.text,
+            attachment: verified_att,
+        });
+    }
+
+    // Pass 2: re-encrypt under target conversation's active epoch key with is_forwarded = true.
+    let (target_epoch, target_epoch_key) =
+        ensure_group_rekeyed_for_send(state, &sess, &target_conv).await?;
+
+    let cached_prof = state.profile_cache.get(sess.user_id);
+    let (sender_username, sender_display_name, sender_avatar_path) = match cached_prof {
+        Some(p) => (p.username, p.display_name, p.avatar_path),
+        None => (
+            sess.username.clone(),
+            sess.display_name.clone(),
+            sess.avatar_path.clone(),
+        ),
+    };
+    let sender_avatar_url = resolve_avatar_url(&sender_avatar_path);
+
+    let mut out_dtos = Vec::with_capacity(verified_items.len());
+    for item in verified_items {
+        let new_mid = Uuid::new_v4();
+        let mut new_att_meta: Option<AttachmentMetadata> = None;
+        let mut new_media_path: Option<String> = None;
+
+        if let Some((orig_meta, raw_bytes)) = item.attachment {
+            let enc_media = encrypt_media_attachment(
+                target_cid,
+                new_mid,
+                target_epoch,
+                &target_epoch_key,
+                &raw_bytes,
+            )
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Forwarded media encryption failed"))?;
+            let obj_path = format!("{target_cid}/{new_mid}.enc");
+            state
+                .supabase
+                .upload_storage_object(
+                    &sess.supabase_access_token,
+                    "chat-media",
+                    &obj_path,
+                    "application/octet-stream",
+                    enc_media.ciphertext,
+                )
+                .await?;
+            state.media_cache.insert(
+                target_cid,
+                new_mid,
+                orig_meta.mime_type.clone(),
+                raw_bytes,
+            );
+            new_att_meta = Some(AttachmentMetadata {
+                mime_type: orig_meta.mime_type,
+                file_name: sanitize_download_filename(&orig_meta.file_name),
+                size_bytes: orig_meta.size_bytes,
+                media_nonce: B64.encode(enc_media.media_nonce),
+                media_sha256: B64.encode(enc_media.media_sha256),
+            });
+            new_media_path = Some(obj_path);
+        }
+
+        let env = EncryptedMessageEnvelope {
+            text: item.text.clone(),
+            attachment: new_att_meta.clone(),
+            reply_to_message_id: None,
+            is_forwarded: true,
+        };
+        let enc_msg = encrypt_and_sign_message(
+            target_cid,
+            new_mid,
+            target_epoch,
+            &target_epoch_key,
+            &sess.ed25519_private_key,
+            &env,
+        )
+        .map_err(|_| AppError::new("CRYPTO_ERROR", "Forwarded message encryption failed"))?;
+
+        let row = MessageRow {
+            id: new_mid,
+            conversation_id: target_cid,
+            sender_id: sess.user_id,
+            epoch: target_epoch,
+            nonce: Some(enc_msg.nonce.to_vec()),
+            ciphertext: Some(enc_msg.ciphertext),
+            signature: Some(enc_msg.signature.to_vec()),
+            media_object_path: new_media_path.clone(),
+            is_edited: false,
+            edited_at: None,
+            is_removed: false,
+            removed_at: None,
+            created_at: Utc::now(),
+        };
+        let inserted = state
+            .supabase
+            .insert_message(&sess.supabase_access_token, &row)
+            .await?;
+        state
+            .recent_sent_ids
+            .lock()
+            .expect("recent_sent_ids")
+            .put(new_mid, Instant::now());
+
+        let att_dto = if let (Some(att_meta), Some(obj_path)) = (new_att_meta, new_media_path) {
+            state.media_descriptor_cache.insert(
+                target_cid,
+                new_mid,
+                MediaDescriptor {
+                    epoch: target_epoch,
+                    media_object_path: obj_path,
+                    attachment: att_meta.clone(),
+                },
+            );
+            Some(build_attachment_dto(target_cid, new_mid, &att_meta))
+        } else {
+            None
+        };
+
+        let dto = MessageDto {
+            id: inserted.id.to_string(),
+            conversation_id: inserted.conversation_id.to_string(),
+            sender_id: inserted.sender_id.to_string(),
+            sender_username: sender_username.clone(),
+            sender_display_name: sender_display_name.clone(),
+            sender_avatar_url: sender_avatar_url.clone(),
+            epoch: inserted.epoch,
+            status: DecryptionStatus::Verified,
+            text: item.text,
+            attachment: att_dto,
+            reply_to: None,
+            is_forwarded: true,
+            is_pinned: false,
+            pinned_at: None,
+            pinned_by_display_name: None,
+            is_edited: false,
+            edited_at: None,
+            is_removed: false,
+            removed_at: None,
+            created_at: inserted.created_at,
+            seen_by: Vec::new(),
+            reactions: Vec::new(),
+        };
+        state.search_index.upsert_dto(&dto);
+        out_dtos.push(dto);
+    }
+
+    Ok(out_dtos)
+}
+
+#[tauri::command]
+pub async fn message_forward(
+    state: State<'_, AppState>,
+    source_conversation_id: String,
+    message_ids: Vec<String>,
+    target_conversation_id: String,
+) -> Result<Vec<MessageDto>, AppError> {
+    message_forward_core(
+        &state,
+        &source_conversation_id,
+        &message_ids,
+        &target_conversation_id,
+    )
+    .await
 }
 
 #[tauri::command]

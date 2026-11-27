@@ -298,3 +298,74 @@ export function resolvePasswordInputType(visible: boolean): "text" | "password" 
 export function getPasswordVisibilityToggleLabel(visible: boolean): string {
   return visible ? "Hide password" : "Show password";
 }
+
+export type MessageBlock =
+  | { type: "code_block"; language: string | null; code: string }
+  | { type: "blockquote"; text: string }
+  | { type: "paragraph"; text: string };
+
+/**
+ * Pure block parser splitting verified message text into fenced code blocks (```lang\n...\n```),
+ * consecutive `>` blockquote lines, and regular paragraphs. Unclosed fences fall back safely to paragraph.
+ */
+export function parseMessageBlocks(text: string): MessageBlock[] {
+  const lines = text.split(/\r?\n/);
+  const blocks: MessageBlock[] = [];
+  let paraBuf: string[] = [];
+  let quoteBuf: string[] = [];
+
+  const flushPara = () => {
+    if (paraBuf.length > 0) {
+      blocks.push({ type: "paragraph", text: paraBuf.join("\n") });
+      paraBuf = [];
+    }
+  };
+  const flushQuote = () => {
+    if (quoteBuf.length > 0) {
+      blocks.push({ type: "blockquote", text: quoteBuf.join("\n") });
+      quoteBuf = [];
+    }
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
+    if (fenceMatch) {
+      let closeIdx = -1;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^```\s*$/.test(lines[j])) {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx !== -1) {
+        flushPara();
+        flushQuote();
+        const lang = fenceMatch[1] ? fenceMatch[1] : null;
+        blocks.push({
+          type: "code_block",
+          language: lang,
+          code: lines.slice(i + 1, closeIdx).join("\n"),
+        });
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    if (/^>\s?/.test(line)) {
+      flushPara();
+      quoteBuf.push(line.replace(/^>\s?/, ""));
+      i += 1;
+      continue;
+    }
+
+    flushQuote();
+    paraBuf.push(line);
+    i += 1;
+  }
+
+  flushQuote();
+  flushPara();
+  return blocks;
+}

@@ -1,9 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, CircleX, Search, X } from "lucide-react";
+import { tauriClient } from "../../lib/tauri-client";
 import type { MessageDto } from "../../lib/types";
 import { findMessageSearchMatches } from "../../lib/ui-polish";
 
 interface MessageSearchBarProps {
+  conversationId?: string;
   messages: MessageDto[];
   onJumpToMessage: (messageId: string) => void;
   onClose: () => void;
@@ -21,6 +23,7 @@ const buttonClassName =
  * scroll-and-highlight affordance already used to jump to a pinned message.
  */
 export function MessageSearchBar({
+  conversationId,
   messages,
   onJumpToMessage,
   onClose,
@@ -29,6 +32,8 @@ export function MessageSearchBar({
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [remoteMatches, setRemoteMatches] = useState<string[] | null>(null);
+  const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<number | null>(null);
   const scopeId = useId();
@@ -60,10 +65,38 @@ export function MessageSearchBar({
     }, 150);
   };
 
-  const matches = useMemo(
+  useEffect(() => {
+    const trimmed = debouncedQuery.trim();
+    if (!trimmed || !conversationId) {
+      setRemoteMatches(null);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    tauriClient
+      .searchMessages(trimmed, conversationId, 100)
+      .then((res) => {
+        if (!cancelled) {
+          setRemoteMatches(res.hits.map((h) => h.message_id));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteMatches(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSearching(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedQuery, conversationId]);
+
+  const localMatches = useMemo(
     () => findMessageSearchMatches(messages, debouncedQuery),
     [messages, debouncedQuery]
   );
+  const matches = remoteMatches ?? localMatches;
   const canStepMatches = matches.length > 1;
 
   // Clamp the active index whenever the match set shrinks/changes, and jump
@@ -145,7 +178,9 @@ export function MessageSearchBar({
       )}
       <span className="text-xs text-[var(--text-muted)] shrink-0 tabular-nums" role="status">
         {debouncedQuery.trim()
-          ? matches.length > 0
+          ? searching && matches.length === 0
+            ? "Searching..."
+            : matches.length > 0
             ? `${activeIndex + 1} of ${matches.length}`
             : "No matches"
           : ""}
@@ -180,7 +215,9 @@ export function MessageSearchBar({
         <X className="w-3.5 h-3.5" />
       </button>
       <p id={scopeId} className="basis-full text-xs text-[var(--text-muted)]">
-        Search only covers loaded messages.
+        {conversationId
+          ? "Searches full encrypted conversation history locally in RAM."
+          : "Search only covers loaded messages."}
       </p>
     </div>
   );

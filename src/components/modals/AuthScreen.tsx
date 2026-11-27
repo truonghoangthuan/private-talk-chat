@@ -19,6 +19,11 @@ interface AuthScreenProps {
     password: string,
     displayName: string
   ) => Promise<void>;
+  onRecoverAccount?: (
+    username: string,
+    recoveryKey: string,
+    newPassword: string
+  ) => Promise<void>;
 }
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
@@ -44,10 +49,12 @@ export function AuthScreen({
   onInstallUpdate,
   onLogin,
   onRegister,
+  onRecoverAccount,
 }: AuthScreenProps) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "recover">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [recoveryKey, setRecoveryKey] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -78,12 +85,19 @@ export function AuthScreen({
       }
     }
 
+    if (mode === "recover" && recoveryKey.trim().length < 32) {
+      setError("Enter your 32-character offline recovery key.");
+      return;
+    }
+
     setSubmitting(true);
     try {
       if (mode === "login") {
         await onLogin(username.trim(), password);
-      } else {
+      } else if (mode === "register") {
         await onRegister(username.trim(), password, displayName.trim());
+      } else if (onRecoverAccount) {
+        await onRecoverAccount(username.trim(), recoveryKey.trim(), password);
       }
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -93,7 +107,7 @@ export function AuthScreen({
   };
 
   return (
-    <div className="min-h-screen w-screen flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-4">
+    <div className="h-full w-full overflow-y-auto flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-4">
       <div className="w-full max-w-sm rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-7 shadow-2xl">
         <div className="flex items-center gap-3 mb-6">
           <img
@@ -170,9 +184,24 @@ export function AuthScreen({
             </div>
           )}
 
+          {mode === "recover" && (
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                Offline Recovery Key
+              </label>
+              <input
+                type="text"
+                value={recoveryKey}
+                onChange={(e) => setRecoveryKey(e.target.value)}
+                placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                className="w-full px-3 py-2 font-mono text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-              Password
+              {mode === "recover" ? "New Password" : "Password"}
             </label>
             <div className="relative">
               <input
@@ -197,7 +226,7 @@ export function AuthScreen({
                 )}
               </button>
             </div>
-            {mode === "register" && password.length > 0 && (
+            {(mode === "register" || mode === "recover") && password.length > 0 && (
               <div className="mt-1.5" aria-live="polite">
                 <div className="flex gap-1">
                   {[1, 2, 3, 4].map((segment) => (
@@ -236,8 +265,22 @@ export function AuthScreen({
               ? "Deriving Keys..."
               : mode === "login"
               ? "Unlock & Sign In"
-              : "Generate Keys & Register"}
+              : mode === "register"
+              ? "Generate Keys & Register"
+              : "Recover Account"}
           </button>
+          {onRecoverAccount && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode((m) => (m === "recover" ? "login" : "recover"));
+                setError(null);
+              }}
+              className="w-full text-center text-xs text-[var(--accent-text)] hover:underline"
+            >
+              {mode === "recover" ? "Back to Sign In" : "Recover with Recovery Key"}
+            </button>
+          )}
         </form>
 
         <div className="mt-5 pt-4 border-t border-[var(--border-hairline)] space-y-2">

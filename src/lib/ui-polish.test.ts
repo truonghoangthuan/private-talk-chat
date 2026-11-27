@@ -94,6 +94,8 @@ import {
   MIN_LIGHTBOX_ZOOM,
   MAX_LIGHTBOX_ZOOM,
   getTimelineScrollBehavior,
+  formatAttachmentSize,
+  getAttachmentExtensionBadge,
   validateAttachmentPath,
   validateAvatarPath,
   clampAppZoomLevel,
@@ -130,6 +132,7 @@ function makeMsg(overrides: Partial<MessageDto> = {}): MessageDto {
     text: "hello",
     attachment: null,
     reply_to: null,
+    is_forwarded: false,
     is_pinned: false,
     pinned_at: null,
     pinned_by_display_name: null,
@@ -230,6 +233,8 @@ describe("getMessageCopyText", () => {
             mime_type: "image/png",
             file_name: "photo.png",
             size_bytes: 1024,
+            kind: "image",
+            is_executable: false,
             media_url: "privatetalk-media://localhost/c1/m1",
           },
         })
@@ -1855,6 +1860,8 @@ describe("filterPinnedMessages", () => {
             file_name: "photo.png",
             mime_type: "image/png",
             size_bytes: 1024,
+            kind: "image",
+            is_executable: false,
             media_url: "privatetalk-media://localhost/c1/m1",
           },
         }),
@@ -2164,6 +2171,8 @@ describe("buildMessageNotificationPreview", () => {
         mime_type: "image/png",
         file_name: "photo.png",
         size_bytes: 1024,
+        kind: "image",
+        is_executable: false,
         media_url: "privatetalk-media://localhost/c1/m1",
       },
     });
@@ -3170,11 +3179,22 @@ describe("validateAttachmentPath", () => {
     });
   });
 
-  it("rejects disallowed extensions", () => {
-    expect(validateAttachmentPath("C:\\Users\\alice\\payload.exe")).toEqual({
-      ok: false,
-      error: "Allowed formats: PNG, JPG, WEBP, GIF, MP4, WEBM.",
+  it("accepts general file extensions as file previewKind and formats sizes", () => {
+    expect(validateAttachmentPath("C:\\Users\\alice\\report.pdf")).toEqual({
+      ok: true,
+      fileName: "report.pdf",
+      previewKind: "file",
     });
+    expect(validateAttachmentPath("C:\\Users\\alice\\payload.exe")).toEqual({
+      ok: true,
+      fileName: "payload.exe",
+      previewKind: "file",
+    });
+    expect(formatAttachmentSize(512)).toBe("512 B");
+    expect(formatAttachmentSize(2048)).toBe("2.0 KB");
+    expect(formatAttachmentSize(5 * 1024 * 1024)).toBe("5.0 MB");
+    expect(getAttachmentExtensionBadge("archive.zip")).toBe("ZIP");
+    expect(getAttachmentExtensionBadge("README")).toBe("FILE");
   });
 });
 
@@ -3262,5 +3282,70 @@ describe("reconcileMutedConversationIds", () => {
   it("returns empty with no sync needed when both Rust and localStorage are empty", () => {
     const res = reconcileMutedConversationIds("u1", []);
     expect(res).toEqual({ mutedIds: [], needsRustSync: false });
+  });
+});
+
+describe("shouldShowMessageNotificationToast with alertMode", () => {
+  const baseMsg = {
+    id: "m1",
+    conversation_id: "c2",
+    sender_id: "u2",
+    sender_username: "bob",
+    sender_display_name: "Bob",
+    sender_avatar_url: null,
+    epoch: 1,
+    status: "verified" as const,
+    text: "hello team",
+    attachment: null,
+    reply_to: null,
+    is_forwarded: false,
+    is_pinned: false,
+    pinned_at: null,
+    pinned_by_display_name: null,
+    is_edited: false,
+    edited_at: null,
+    is_removed: false,
+    removed_at: null,
+    created_at: "2026-11-27T00:00:00Z",
+    seen_by: [],
+    reactions: [],
+  };
+
+  it("gates mentions_only to @mentions and direct replies to self", () => {
+    expect(shouldShowMessageNotificationToast(baseMsg, "u1", "c1", [], "mentions_only", "alice")).toBe(false);
+    expect(
+      shouldShowMessageNotificationToast(
+        { ...baseMsg, text: "ping @Alice!" },
+        "u1",
+        "c1",
+        [],
+        "mentions_only",
+        "alice"
+      )
+    ).toBe(true);
+    expect(
+      shouldShowMessageNotificationToast(
+        {
+          ...baseMsg,
+          reply_to: {
+            message_id: "m0",
+            sender_id: "u1",
+            sender_display_name: "Alice",
+            status: "verified" as const,
+            text: "hi",
+            has_attachment: false,
+            attachment_mime: null,
+            is_edited: false,
+          },
+        },
+        "u1",
+        "c1",
+        [],
+        "mentions_only",
+        "alice"
+      )
+    ).toBe(true);
+    expect(shouldShowMessageNotificationToast(baseMsg, "u1", "c1", [], "muted", "alice")).toBe(false);
+    expect(shouldShowMessageNotificationToast(baseMsg, "u1", "c1", [], "all", "alice")).toBe(true);
   });
 });

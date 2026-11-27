@@ -23,8 +23,8 @@ it("explicitly names the attachment picker with the same guidance as its tooltip
       onTypingChange={() => {}}
     />,
   );
-  const button = markup.match(/<button\b[^>]*title="Attach image, GIF, or video \(up to 50 MB\)"[^>]*>/)?.[0];
-  expect(button).toContain('aria-label="Attach image, GIF, or video (up to 50 MB)"');
+  const button = markup.match(/<button\b[^>]*title="Attach file \(up to 50 MB\)"[^>]*>/)?.[0];
+  expect(button).toContain('aria-label="Attach file (up to 50 MB)"');
 });
 
 it("explicitly names the icon-only submit button", () => {
@@ -48,6 +48,7 @@ it("explicitly names the cancel reply button in the reply preview", () => {
         id: "message", conversation_id: "chat", sender_id: "sender",
         sender_username: "alex", sender_display_name: "Alex", sender_avatar_url: null,
         epoch: 1, status: "verified", text: "Hello", attachment: null, reply_to: null,
+        is_forwarded: false,
         is_pinned: false, pinned_at: null, pinned_by_display_name: null,
         is_edited: false, edited_at: null, is_removed: false, removed_at: null,
         created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [],

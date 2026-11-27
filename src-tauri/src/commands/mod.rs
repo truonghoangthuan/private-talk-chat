@@ -2,6 +2,7 @@ pub mod auth;
 pub mod contacts;
 pub mod conversations;
 pub mod messages;
+pub mod outbox;
 pub mod updater;
 
 use std::collections::{HashMap, HashSet};
@@ -20,15 +21,17 @@ use uuid::Uuid;
 use crate::crypto::aead::DecryptionStatus;
 use crate::crypto::keys::compute_identity_fingerprint;
 use crate::platform::dpapi::{
-    default_session_path, delete_session_at_path, save_session_to_path, DpapiProtectedSession,
+    default_session_path, delete_session_at_path, save_session_to_path, ConversationAlertMode,
+    DpapiProtectedSession, OutboxStatus,
 };
 use crate::platform::notifications::dispatch_message_notification;
 use crate::platform::preferences::{
-    default_preferences_path, load_preferences_from_path, save_preferences_to_path,
-    DesktopPreferences, NotificationPrivacyMode,
+    default_preferences_path, is_valid_idle_lock_minutes, load_preferences_from_path,
+    save_preferences_to_path, DesktopPreferences, NotificationPrivacyMode,
 };
 use crate::platform::taskbar::update_taskbar_unread_badge;
 use crate::state::media_cache::{DecryptedMediaCache, MediaDescriptorCache};
+use crate::state::search_index::SearchIndex;
 use crate::state::{AvatarCache, ProfileCache};
 use crate::supabase::auth::jwt_is_expiring;
 use crate::supabase::realtime::RealtimeManager;
@@ -155,12 +158,22 @@ pub struct ConversationDto {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+    Video,
+    File,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaAttachmentDto {
     pub mime_type: String,
     pub file_name: String,
     pub size_bytes: u64,
-    pub media_url: String,
+    pub kind: AttachmentKind,
+    pub is_executable: bool,
+    pub media_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,12 +219,16 @@ pub struct SessionRestoreDto {
     pub locked_username: Option<String>,
     pub locked_display_name: Option<String>,
     pub muted_conversation_ids: Vec<String>,
+    pub conversation_alert_modes: HashMap<String, ConversationAlertMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DesktopPreferencesDto {
     pub notification_privacy: NotificationPrivacyMode,
     pub close_to_tray: bool,
+    pub lock_on_windows_lock: bool,
+    pub idle_lock_minutes: u32,
+    pub notification_sound_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +244,7 @@ pub struct MessageDto {
     pub text: Option<String>,
     pub attachment: Option<MediaAttachmentDto>,
     pub reply_to: Option<MessageReplyPreviewDto>,
+    pub is_forwarded: bool,
     pub is_pinned: bool,
     pub pinned_at: Option<DateTime<Utc>>,
     pub pinned_by_display_name: Option<String>,
@@ -237,6 +255,48 @@ pub struct MessageDto {
     pub created_at: DateTime<Utc>,
     pub seen_by: Vec<SeenReceiptDto>,
     pub reactions: Vec<ReactionSummaryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHitDto {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub sender_id: String,
+    pub sender_display_name: String,
+    pub created_at: DateTime<Utc>,
+    pub snippet: String,
+    pub matched_file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResultsDto {
+    pub hits: Vec<SearchHitDto>,
+    pub total_matches: usize,
+    pub synced_conversations: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxItemDto {
+    pub client_id: String,
+    pub conversation_id: String,
+    pub text: Option<String>,
+    pub attachment_file_name: Option<String>,
+    pub reply_to_message_id: Option<String>,
+    pub status: OutboxStatus,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryKeyStatusDto {
+    pub has_recovery_key: bool,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedRecoveryKeyDto {
+    pub recovery_key: String,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,10 +315,15 @@ pub struct InitialConversationLoadDto {
     pub pinned_messages: Vec<PinnedMessageDto>,
 }
 
+pub type OutboxPastedBlob = (String, String, zeroize::Zeroizing<Vec<u8>>);
+pub type OutboxPastedBlobCache = Mutex<HashMap<Uuid, OutboxPastedBlob>>;
+
 pub struct AppState {
     pub session: Arc<Mutex<Option<DpapiProtectedSession>>>,
     pub session_file_lock: Arc<Mutex<()>>,
     pub refresh_lock: tokio::sync::Mutex<()>,
+    pub outbox_flush_lock: tokio::sync::Mutex<()>,
+    pub outbox_pasted_blobs: OutboxPastedBlobCache,
     pub session_path: PathBuf,
     pub preferences_path: PathBuf,
     pub preferences: Mutex<DesktopPreferences>,
@@ -268,6 +333,7 @@ pub struct AppState {
     pub supabase: SupabaseClient,
     pub media_cache: DecryptedMediaCache,
     pub media_descriptor_cache: MediaDescriptorCache,
+    pub search_index: SearchIndex,
     pub profile_cache: ProfileCache,
     pub avatar_cache: AvatarCache,
     pub realtime: RealtimeManager,
@@ -286,6 +352,8 @@ impl AppState {
             session: Arc::new(Mutex::new(None)),
             session_file_lock: Arc::new(Mutex::new(())),
             refresh_lock: tokio::sync::Mutex::new(()),
+            outbox_flush_lock: tokio::sync::Mutex::new(()),
+            outbox_pasted_blobs: Mutex::new(HashMap::new()),
             session_path: default_session_path(None),
             preferences_path,
             preferences: Mutex::new(preferences),
@@ -295,6 +363,7 @@ impl AppState {
             supabase: SupabaseClient::new(SupabaseConfig::from_env()),
             media_cache: DecryptedMediaCache::new(),
             media_descriptor_cache: MediaDescriptorCache::new(),
+            search_index: SearchIndex::new(),
             profile_cache: ProfileCache::new(),
             avatar_cache: AvatarCache::new(),
             realtime: RealtimeManager::new(),
@@ -313,6 +382,8 @@ impl AppState {
             session: Arc::new(Mutex::new(None)),
             session_file_lock: Arc::new(Mutex::new(())),
             refresh_lock: tokio::sync::Mutex::new(()),
+            outbox_flush_lock: tokio::sync::Mutex::new(()),
+            outbox_pasted_blobs: Mutex::new(HashMap::new()),
             session_path,
             preferences_path,
             preferences: Mutex::new(preferences),
@@ -322,6 +393,7 @@ impl AppState {
             supabase,
             media_cache: DecryptedMediaCache::new(),
             media_descriptor_cache: MediaDescriptorCache::new(),
+            search_index: SearchIndex::new(),
             profile_cache: ProfileCache::new(),
             avatar_cache: AvatarCache::new(),
             realtime: RealtimeManager::new(),
@@ -413,8 +485,13 @@ impl AppState {
                 self.realtime.disconnect();
                 self.media_cache.clear();
                 self.media_descriptor_cache.clear();
+                self.search_index.clear();
                 self.profile_cache.clear();
                 self.avatar_cache.clear();
+                self.outbox_pasted_blobs
+                    .lock()
+                    .expect("outbox pasted blobs")
+                    .clear();
                 let file_lock = Arc::clone(&self.session_file_lock);
                 let session_arc = Arc::clone(&self.session);
                 let session_path = self.session_path.clone();
@@ -631,7 +708,10 @@ pub async fn compute_total_unread(
         .await?;
     Ok(counts
         .iter()
-        .filter(|(cid, _)| !sess.muted_conversation_ids.contains(cid))
+        .filter(|(cid, _)| {
+            sess.conversation_alert_modes.get(cid) != Some(&ConversationAlertMode::Muted)
+                && !sess.muted_conversation_ids.contains(cid)
+        })
         .map(|(_, &v)| v)
         .fold(0u32, |acc, v| acc.saturating_add(v)))
 }
@@ -641,6 +721,9 @@ pub fn preferences_get_core(state: &AppState) -> DesktopPreferencesDto {
     DesktopPreferencesDto {
         notification_privacy: prefs.notification_privacy,
         close_to_tray: prefs.close_to_tray,
+        lock_on_windows_lock: prefs.lock_on_windows_lock,
+        idle_lock_minutes: prefs.idle_lock_minutes,
+        notification_sound_enabled: prefs.notification_sound_enabled,
     }
 }
 
@@ -653,8 +736,21 @@ pub async fn preferences_update_core(
     state: &AppState,
     notification_privacy: Option<NotificationPrivacyMode>,
     close_to_tray: Option<bool>,
+    lock_on_windows_lock: Option<bool>,
+    idle_lock_minutes: Option<u32>,
+    notification_sound_enabled: Option<bool>,
     muted_conversation_ids: Option<Vec<String>>,
+    conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
 ) -> Result<DesktopPreferencesDto, AppError> {
+    if let Some(mins) = idle_lock_minutes {
+        if !is_valid_idle_lock_minutes(mins) {
+            return Err(AppError::new(
+                "INVALID_PREFERENCE",
+                "idle_lock_minutes must be one of 0, 5, 15, or 30.",
+            ));
+        }
+    }
+
     let updated_prefs = {
         let _file_guard = state
             .preferences_file_lock
@@ -667,12 +763,40 @@ pub async fn preferences_update_core(
         if let Some(ctt) = close_to_tray {
             prefs.close_to_tray = ctt;
         }
+        if let Some(lowl) = lock_on_windows_lock {
+            prefs.lock_on_windows_lock = lowl;
+        }
+        if let Some(ilm) = idle_lock_minutes {
+            prefs.idle_lock_minutes = ilm;
+        }
+        if let Some(nse) = notification_sound_enabled {
+            prefs.notification_sound_enabled = nse;
+        }
         save_preferences_to_path(&state.preferences_path, &prefs)
             .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
         prefs.clone()
     };
 
-    if let Some(muted_raw) = muted_conversation_ids {
+    if let Some(modes_raw) = conversation_alert_modes {
+        let mut parsed_modes = HashMap::with_capacity(modes_raw.len());
+        let mut parsed_muted = Vec::new();
+        for (raw_cid, mode) in modes_raw {
+            let cid = Uuid::parse_str(raw_cid.trim())
+                .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+            parsed_modes.insert(cid, mode);
+            if mode == ConversationAlertMode::Muted {
+                parsed_muted.push(cid);
+            }
+        }
+        if let Ok(sess) = state.active_session() {
+            state
+                .mutate_session_for_user(sess.user_id, move |cur| {
+                    cur.conversation_alert_modes = parsed_modes;
+                    cur.muted_conversation_ids = parsed_muted;
+                })
+                .await?;
+        }
+    } else if let Some(muted_raw) = muted_conversation_ids {
         let mut parsed_muted = Vec::with_capacity(muted_raw.len());
         for raw in muted_raw {
             let cid = Uuid::parse_str(raw.trim())
@@ -684,7 +808,15 @@ pub async fn preferences_update_core(
         if let Ok(sess) = state.active_session() {
             state
                 .mutate_session_for_user(sess.user_id, move |cur| {
-                    cur.muted_conversation_ids = parsed_muted;
+                    cur.muted_conversation_ids = parsed_muted.clone();
+                    for (_, m) in cur.conversation_alert_modes.iter_mut() {
+                        if *m == ConversationAlertMode::Muted {
+                            *m = ConversationAlertMode::All;
+                        }
+                    }
+                    for cid in parsed_muted {
+                        cur.conversation_alert_modes.insert(cid, ConversationAlertMode::Muted);
+                    }
                 })
                 .await?;
         }
@@ -693,6 +825,9 @@ pub async fn preferences_update_core(
     Ok(DesktopPreferencesDto {
         notification_privacy: updated_prefs.notification_privacy,
         close_to_tray: updated_prefs.close_to_tray,
+        lock_on_windows_lock: updated_prefs.lock_on_windows_lock,
+        idle_lock_minutes: updated_prefs.idle_lock_minutes,
+        notification_sound_enabled: updated_prefs.notification_sound_enabled,
     })
 }
 
@@ -702,17 +837,76 @@ pub async fn preferences_update<R: Runtime>(
     state: tauri::State<'_, AppState>,
     notification_privacy: Option<NotificationPrivacyMode>,
     close_to_tray: Option<bool>,
+    lock_on_windows_lock: Option<bool>,
+    idle_lock_minutes: Option<u32>,
+    notification_sound_enabled: Option<bool>,
     muted_conversation_ids: Option<Vec<String>>,
+    conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
 ) -> Result<DesktopPreferencesDto, AppError> {
     let dto = preferences_update_core(
         &state,
         notification_privacy,
         close_to_tray,
+        lock_on_windows_lock,
+        idle_lock_minutes,
+        notification_sound_enabled,
         muted_conversation_ids,
+        conversation_alert_modes,
     )
     .await?;
     refresh_taskbar_badge(&app, &state).await;
     Ok(dto)
+}
+
+#[tauri::command]
+pub fn window_set_theme<R: Runtime>(app: AppHandle<R>, dark: bool) {
+    if let Some(window) = app.get_webview_window("main") {
+        crate::platform::window::apply_window_frame_attributes(&window, dark);
+    }
+}
+
+pub fn message_mentions_user(text: Option<&str>, username: &str) -> bool {
+    let Some(body) = text else {
+        return false;
+    };
+    let target = username.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return false;
+    }
+    let body_lower = body.to_ascii_lowercase();
+    let bytes = body_lower.as_bytes();
+    let needle = format!("@{target}");
+    let mut start = 0usize;
+    while let Some(rel) = body_lower[start..].find(&needle) {
+        let idx = start + rel;
+        let before_ok = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
+        let after_idx = idx + needle.len();
+        let after_ok = after_idx >= bytes.len()
+            || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+pub fn should_notify_for_message(
+    mode: ConversationAlertMode,
+    is_locked: bool,
+    is_focused: bool,
+    sender_id: Uuid,
+    current_user_id: Uuid,
+    is_mention_or_reply: bool,
+) -> bool {
+    if sender_id == current_user_id || is_focused || mode == ConversationAlertMode::Muted {
+        return false;
+    }
+    match mode {
+        ConversationAlertMode::All => true,
+        ConversationAlertMode::MentionsOnly => !is_locked && is_mention_or_reply,
+        ConversationAlertMode::Muted => false,
+    }
 }
 
 pub async fn refresh_taskbar_badge<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
@@ -800,7 +994,13 @@ pub fn connect_realtime_for_session<R: Runtime>(
             Some(token_provider),
             move |val| {
                 let event = val.get("event").and_then(|e| e.as_str()).unwrap_or("");
-                if event == "presence_state" || event == "presence_diff" {
+                if event == "realtime_connected" {
+                    let app_clone = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let st = app_clone.state::<AppState>();
+                        let _ = outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+                    });
+                } else if event == "presence_state" || event == "presence_diff" {
                     let ids = app_handle
                         .state::<AppState>()
                         .realtime
@@ -878,13 +1078,24 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                     .get_webview_window("main")
                                                     .and_then(|w| w.is_focused().ok())
                                                     .unwrap_or(false);
-                                                let is_muted =
-                                                    sess.muted_conversation_ids.contains(&cid);
-                                                if should_dispatch_locked_sealed_notification(
+                                                let mode = sess
+                                                    .conversation_alert_modes
+                                                    .get(&cid)
+                                                    .copied()
+                                                    .unwrap_or_else(|| {
+                                                        if sess.muted_conversation_ids.contains(&cid) {
+                                                            ConversationAlertMode::Muted
+                                                        } else {
+                                                            ConversationAlertMode::All
+                                                        }
+                                                    });
+                                                if should_notify_for_message(
+                                                    mode,
+                                                    true,
+                                                    is_focused,
                                                     sid,
                                                     current_user,
-                                                    is_focused,
-                                                    is_muted,
+                                                    false,
                                                 ) {
                                                     dispatch_message_notification(
                                                         &app_clone,
@@ -895,6 +1106,17 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                         true,
                                                         &st.toast_conversations,
                                                     );
+                                                    let sound_on = st
+                                                        .preferences
+                                                        .lock()
+                                                        .expect("preferences mutex")
+                                                        .notification_sound_enabled;
+                                                    if sound_on {
+                                                        let _ = app_clone.emit(
+                                                            "notification:play_sound",
+                                                            serde_json::json!({ "conversation_id": cid.to_string() }),
+                                                        );
+                                                    }
                                                 }
                                             }
                                         }
@@ -918,21 +1140,41 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                 .and_then(|w| w.is_focused().ok())
                                                 .unwrap_or(false);
                                             if !is_focused {
-                                                let (is_muted, is_locked) = st
+                                                let (mode, is_locked, my_username) = st
                                                     .active_session()
                                                     .map(|s| {
-                                                        (
-                                                            s.muted_conversation_ids.contains(&cid),
-                                                            s.is_locked,
-                                                        )
+                                                        let m = s
+                                                            .conversation_alert_modes
+                                                            .get(&cid)
+                                                            .copied()
+                                                            .unwrap_or_else(|| {
+                                                                if s.muted_conversation_ids.contains(&cid) {
+                                                                    ConversationAlertMode::Muted
+                                                                } else {
+                                                                    ConversationAlertMode::All
+                                                                }
+                                                            });
+                                                        (m, s.is_locked, s.username.clone())
                                                     })
-                                                    .unwrap_or((false, false));
-                                                if !is_muted {
-                                                    let privacy = st
-                                                        .preferences
-                                                        .lock()
-                                                        .expect("preferences mutex")
-                                                        .notification_privacy;
+                                                    .unwrap_or((ConversationAlertMode::All, false, String::new()));
+                                                let is_mention_or_reply =
+                                                    message_mentions_user(dto.text.as_deref(), &my_username)
+                                                        || dto
+                                                            .reply_to
+                                                            .as_ref()
+                                                            .is_some_and(|r| r.sender_id == current_user.to_string());
+                                                if should_notify_for_message(
+                                                    mode,
+                                                    is_locked,
+                                                    is_focused,
+                                                    sid,
+                                                    current_user,
+                                                    is_mention_or_reply,
+                                                ) {
+                                                    let (privacy, sound_on) = {
+                                                        let p = st.preferences.lock().expect("preferences mutex");
+                                                        (p.notification_privacy, p.notification_sound_enabled)
+                                                    };
                                                     let preview = dto
                                                         .text
                                                         .as_deref()
@@ -946,6 +1188,12 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                         is_locked,
                                                         &st.toast_conversations,
                                                     );
+                                                    if sound_on {
+                                                        let _ = app_clone.emit(
+                                                            "notification:play_sound",
+                                                            serde_json::json!({ "conversation_id": cid.to_string() }),
+                                                        );
+                                                    }
                                                 }
                                             }
                                         }
@@ -1095,7 +1343,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 }
                             });
                         }
-                        "contacts" | "contact_requests" => {
+                        "contacts" | "contact_requests" | "blocked_users" => {
                             let _ = app_clone.emit("realtime:contact_added", serde_json::json!({}));
                         }
                         _ => {}

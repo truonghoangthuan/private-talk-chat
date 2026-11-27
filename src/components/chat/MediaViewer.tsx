@@ -142,7 +142,7 @@ export function MediaViewer({
         <X className="w-5 h-5" />
       </button>
       <img
-        src={attachment.media_url}
+        src={attachment.media_url ?? undefined}
         alt={attachment.file_name}
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => {
@@ -200,7 +200,7 @@ export function MediaViewer({
     >
       {isVideo ? (
         <video
-          src={attachment.media_url}
+          src={attachment.media_url ?? undefined}
           controls
           preload="metadata"
           className="w-full max-h-72 object-contain bg-black"
@@ -214,7 +214,7 @@ export function MediaViewer({
           aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
         >
           <img
-            src={attachment.media_url}
+            src={attachment.media_url ?? undefined}
             alt={attachment.file_name}
             className="w-full max-h-72 object-cover"
             loading="lazy"

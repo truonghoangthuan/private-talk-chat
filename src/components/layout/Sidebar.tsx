@@ -22,6 +22,7 @@ import type {
   ContactRequestResultDto,
   ContactRequestsOverviewDto,
   ConversationDto,
+  ConversationAlertMode,
   TypingUserDto,
 } from "../../lib/types";
 import { extractErrorMessage } from "../../lib/tauri-client";
@@ -62,12 +63,15 @@ interface SidebarProps {
   activeTab: SidebarTab;
   onTabChange: (tab: SidebarTab) => void;
   onToggleMuted: (conversationId: string) => void;
+  conversationAlertModes?: Record<string, ConversationAlertMode>;
+  onSetConversationAlertMode?: (conversationId: string, mode: ConversationAlertMode) => void;
   onTogglePinned?: (conversationId: string) => void;
   onToggleManuallyUnread: (conversationId: string) => void;
   /** Bulk "mark all as read" action (issue #96) — clears every real and manually-flagged unread conversation. */
   onMarkAllRead: () => Promise<void>;
   onAddContactByUsername: (username: string) => Promise<ContactRequestResultDto | void>;
   onRespondContactRequest?: (requesterId: string, accept: boolean) => Promise<void>;
+  onCancelContactRequest?: (recipientId: string) => Promise<void>;
   onRemoveContact?: (contactUserId: string) => Promise<void>;
   onBlockUser?: (targetUserId: string) => Promise<void>;
   onUnblockUser?: (targetUserId: string) => Promise<void>;
@@ -95,11 +99,14 @@ export const Sidebar = memo(function Sidebar({
   activeTab,
   onTabChange,
   onToggleMuted,
+  conversationAlertModes = {},
+  onSetConversationAlertMode,
   onTogglePinned,
   onToggleManuallyUnread,
   onMarkAllRead,
   onAddContactByUsername,
   onRespondContactRequest,
+  onCancelContactRequest,
   onRemoveContact,
   onBlockUser,
   onUnblockUser,
@@ -388,8 +395,8 @@ export const Sidebar = memo(function Sidebar({
                 type="submit"
                 disabled={searching || !usernameInput.trim()}
                 className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium hover:bg-[var(--accent-primary)]/90 disabled:opacity-40 flex items-center gap-1 transition-colors"
-                title="Add Contact"
-                aria-label="Add Contact"
+                title="Send Request"
+                aria-label="Send Request"
               >
                 <UserPlus className="w-3.5 h-3.5" />
               </button>
@@ -490,7 +497,25 @@ export const Sidebar = memo(function Sidebar({
                         <div className="text-xs font-medium truncate">{req.display_name}</div>
                         <div className="text-xs text-[var(--text-muted)] truncate">@{req.username}</div>
                       </div>
-                      <span className="shrink-0 text-[11px] text-[var(--text-muted)]">Pending</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] text-[var(--text-muted)]">Pending</span>
+                        {onCancelContactRequest && (
+                          <button
+                            type="button"
+                            disabled={busyContactActionId !== null}
+                            onClick={() =>
+                              void runContactAction(req.user_id, () =>
+                                onCancelContactRequest(req.user_id)
+                              )
+                            }
+                            title="Cancel request"
+                            aria-label={`Cancel request to ${req.username}`}
+                            className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -915,12 +940,44 @@ export const Sidebar = memo(function Sidebar({
             icon: <Pin className="w-3.5 h-3.5" />,
             onSelect: () => togglePin(conv.id),
           },
-          {
-            id: "toggle-mute",
-            label: isMuted ? "Unmute" : "Mute",
-            icon: isMuted ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />,
-            onSelect: () => onToggleMuted(conv.id),
-          },
+          ...(onSetConversationAlertMode
+            ? [
+                {
+                  id: "alert-all",
+                  label:
+                    (conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all")) === "all"
+                      ? "Alerts: All Messages ✓"
+                      : "Alerts: All Messages",
+                  icon: <Bell className="w-3.5 h-3.5" />,
+                  onSelect: () => onSetConversationAlertMode(conv.id, "all"),
+                },
+                {
+                  id: "alert-mentions",
+                  label:
+                    (conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all")) === "mentions_only"
+                      ? "Alerts: Mentions Only ✓"
+                      : "Alerts: Mentions Only",
+                  icon: <Bell className="w-3.5 h-3.5" />,
+                  onSelect: () => onSetConversationAlertMode(conv.id, "mentions_only"),
+                },
+                {
+                  id: "alert-muted",
+                  label:
+                    (conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all")) === "muted"
+                      ? "Alerts: Muted ✓"
+                      : "Alerts: Muted",
+                  icon: <BellOff className="w-3.5 h-3.5" />,
+                  onSelect: () => onSetConversationAlertMode(conv.id, "muted"),
+                },
+              ]
+            : [
+                {
+                  id: "toggle-mute",
+                  label: isMuted ? "Unmute" : "Mute",
+                  icon: isMuted ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />,
+                  onSelect: () => onToggleMuted(conv.id),
+                },
+              ]),
           ...(conv.is_group && onOpenGroupSettings
             ? [
                 {

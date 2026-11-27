@@ -102,17 +102,48 @@ pub fn handle_media_protocol(
     };
 
     match state.media_cache.get(conv_id, msg_id) {
-        Some(entry) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, entry.mime_type)
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(entry.bytes.to_vec())
-            .expect("valid response"),
+        Some(entry) => {
+            if !commands::messages::is_inline_media_mime(&entry.mime_type) {
+                return Response::builder()
+                    .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                    .body(Vec::new())
+                    .expect("valid response");
+            }
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, entry.mime_type)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(entry.bytes.to_vec())
+                .expect("valid response")
+        }
         None => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Vec::new())
             .expect("valid response"),
     }
+}
+
+pub fn trigger_os_auto_lock<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let state = app.state::<AppState>();
+    let lock_enabled = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .lock_on_windows_lock;
+    if !lock_enabled {
+        return;
+    }
+    if !commands::auth::seal_session_keys_immediately(&state) {
+        return;
+    }
+    platform::taskbar::update_taskbar_unread_badge(app, 0);
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app_handle.state::<AppState>();
+        if let Ok(dto) = commands::auth::auth_lock_session_core(&st).await {
+            let _ = app_handle.emit("session:locked", &dto);
+        }
+    });
 }
 
 pub fn run() {
@@ -124,7 +155,37 @@ pub fn run() {
         .manage(AppState::from_env())
         .setup(|app| {
             platform::taskbar::apply_main_window_icons(app.handle());
+            if let Some(window) = app.get_webview_window("main") {
+                platform::window::apply_window_frame_attributes(&window, true);
+            }
             let _ = platform::tray::setup_system_tray(app.handle());
+            platform::window::register_session_lock_listener(app.handle());
+            let idle_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+                loop {
+                    interval.tick().await;
+                    let st = idle_app.state::<AppState>();
+                    let timeout_minutes = st
+                        .preferences
+                        .lock()
+                        .expect("preferences mutex")
+                        .idle_lock_minutes;
+                    let is_unlocked = st
+                        .active_session()
+                        .map(|s| !s.is_locked)
+                        .unwrap_or(false);
+                    let idle_ms = platform::window::system_idle_duration_ms();
+                    if platform::window::should_idle_lock(idle_ms, timeout_minutes, is_unlocked) {
+                        if commands::auth::seal_session_keys_immediately(&st) {
+                            platform::taskbar::update_taskbar_unread_badge(&idle_app, 0);
+                            if let Ok(dto) = commands::auth::auth_lock_session_core(&st).await {
+                                let _ = idle_app.emit("session:locked", &dto);
+                            }
+                        }
+                    }
+                }
+            });
             let app_handle = app.handle().clone();
             use tauri_plugin_notification::NotificationExt;
             let _ = app.notification().on_action(move |action| {
@@ -246,20 +307,32 @@ pub fn run() {
                 }
             };
             if let Some(entry) = state.media_cache.get(conv_id, msg_id) {
-                responder.respond(
+                let resp = if !commands::messages::is_inline_media_mime(&entry.mime_type) {
+                    Response::builder()
+                        .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                        .body(Vec::new())
+                        .expect("valid response")
+                } else {
                     Response::builder()
                         .status(StatusCode::OK)
                         .header(header::CONTENT_TYPE, entry.mime_type)
                         .header(header::CACHE_CONTROL, "no-store")
                         .body(entry.bytes.to_vec())
-                        .expect("valid response"),
-                );
+                        .expect("valid response")
+                };
+                responder.respond(resp);
                 return;
             }
 
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
                 let resp = match commands::messages::load_verified_media_bytes(&state, conv_id, msg_id).await {
+                    Ok((entry, _)) if !commands::messages::is_inline_media_mime(&entry.mime_type) => {
+                        Response::builder()
+                            .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                            .body(Vec::new())
+                            .expect("valid response")
+                    }
                     Ok((entry, _)) => Response::builder()
                         .status(StatusCode::OK)
                         .header(header::CONTENT_TYPE, entry.mime_type)
@@ -281,14 +354,20 @@ pub fn run() {
             commands::auth::auth_lock_session,
             commands::auth::auth_unlock_session,
             commands::auth::auth_logout,
+            commands::auth::auth_change_password,
+            commands::auth::auth_recovery_key_status,
+            commands::auth::auth_generate_recovery_key,
+            commands::auth::auth_recover_account,
             commands::auth::avatar_preview_file,
             commands::auth::profile_update,
             commands::preferences_get,
             commands::preferences_update,
+            commands::window_set_theme,
             commands::contacts::contact_add_by_username,
             commands::contacts::contact_list,
             commands::contacts::contact_list_requests,
             commands::contacts::contact_respond_request,
+            commands::contacts::contact_cancel_request,
             commands::contacts::contact_remove,
             commands::contacts::contact_block,
             commands::contacts::contact_unblock,
@@ -302,6 +381,9 @@ pub fn run() {
             commands::conversations::conversation_mark_all_read,
             commands::messages::message_load_initial,
             commands::messages::message_list,
+            commands::messages::message_list_around,
+            commands::messages::search_messages,
+            commands::messages::message_forward,
             commands::messages::message_send,
             commands::messages::message_edit,
             commands::messages::message_remove,
@@ -314,6 +396,11 @@ pub fn run() {
             commands::messages::message_copy_image,
             commands::messages::typing_set_status,
             commands::messages::realtime_set_active_conversation,
+            commands::outbox::outbox_list,
+            commands::outbox::outbox_enqueue,
+            commands::outbox::outbox_flush,
+            commands::outbox::outbox_retry,
+            commands::outbox::outbox_cancel,
             commands::updater::update_get_status,
             commands::updater::update_check,
             commands::updater::update_install,

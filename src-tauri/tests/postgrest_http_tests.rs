@@ -173,6 +173,12 @@ async fn postgrest_pagination_scoped_reads_and_rpc_requests_match_contract() {
                 wrapped_priv_keys: vec![1, 2],
                 kdf_salt: vec![3, 4],
                 updated_at: Utc::now(),
+                recovery_wrapped_priv_keys: None,
+                recovery_kdf_salt: None,
+                recovery_auth_hash: None,
+                recovery_updated_at: None,
+                recovery_failed_attempts: 0,
+                recovery_locked_until: None,
             },
         )
         .await
@@ -228,6 +234,7 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         text: Some("Parent note".to_string()),
         attachment: None,
         reply_to_message_id: None,
+        is_forwarded: false,
     };
     let parent_enc = encrypt_and_sign_message(
         cid,
@@ -339,6 +346,8 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         wrapped_priv_keys: None,
         kdf_salt: None,
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: std::collections::HashMap::new(),
+        outbox: Vec::new(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,
@@ -506,6 +515,8 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
         wrapped_priv_keys: None,
         kdf_salt: None,
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: std::collections::HashMap::new(),
+        outbox: Vec::new(),
     });
 
     // Pass 1: RPC returns 1 -> returns Ok(true) with 0 message downloads
@@ -692,6 +703,8 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
         wrapped_priv_keys: None,
         kdf_salt: None,
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: std::collections::HashMap::new(),
+        outbox: Vec::new(),
     });
 
     let list = conversation_list_core(&state).await.expect("conversation_list_core");

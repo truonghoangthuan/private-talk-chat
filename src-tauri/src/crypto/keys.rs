@@ -15,6 +15,7 @@ use super::CryptoError;
 const EPOCH_WRAP_INFO: &[u8] = b"privatetalk-epoch-wrap-v1";
 const EPOCH_SIG_PREFIX: &[u8] = b"privatetalk-epoch-key-v1";
 const KEY_BUNDLE_AAD: &[u8] = b"privatetalk-priv-keys-v1";
+const RECOVERY_KEY_BUNDLE_AAD: &[u8] = b"privatetalk-recovery-keys-v1";
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct IdentityKeyPair {
@@ -84,11 +85,10 @@ pub fn generate_epoch_key() -> Zeroizing<[u8; 32]> {
     key
 }
 
-/// Wraps `(x25519_private || ed25519_private)` with `key_wrapping_key` via ChaCha20-Poly1305.
-/// Output format: `12-byte nonce || 80-byte ciphertext+tag` (92 bytes total).
-pub fn wrap_private_key_bundle(
+fn wrap_bundle_with_aad(
     keys: &IdentityKeyPair,
     wrapping_key: &[u8; 32],
+    aad: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
     let cipher = ChaCha20Poly1305::new_from_slice(wrapping_key)
         .map_err(|_| CryptoError::InvalidKeyLength)?;
@@ -103,10 +103,7 @@ pub fn wrap_private_key_bundle(
     let ct = cipher
         .encrypt(
             Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: &*plain,
-                aad: KEY_BUNDLE_AAD,
-            },
+            Payload { msg: &*plain, aad },
         )
         .map_err(|_| CryptoError::EncryptionFailed)?;
 
@@ -116,10 +113,10 @@ pub fn wrap_private_key_bundle(
     Ok(out)
 }
 
-/// Unwraps `profiles.wrapped_priv_keys` and verifies AEAD tag integrity (fail-closed).
-pub fn unwrap_private_key_bundle(
+fn unwrap_bundle_with_aad(
     wrapped: &[u8],
     wrapping_key: &[u8; 32],
+    aad: &[u8],
 ) -> Result<IdentityKeyPair, CryptoError> {
     if wrapped.len() != 12 + 64 + 16 {
         return Err(CryptoError::VerificationFailed);
@@ -135,7 +132,7 @@ pub fn unwrap_private_key_bundle(
                 nonce,
                 Payload {
                     msg: &wrapped[12..],
-                    aad: KEY_BUNDLE_AAD,
+                    aad,
                 },
             )
             .map_err(|_| CryptoError::VerificationFailed)?,
@@ -151,6 +148,39 @@ pub fn unwrap_private_key_bundle(
     ed_priv.copy_from_slice(&plain[32..]);
 
     Ok(IdentityKeyPair::from_private_bytes(x_priv, ed_priv))
+}
+
+/// Wraps `(x25519_private || ed25519_private)` with `key_wrapping_key` via ChaCha20-Poly1305.
+/// Output format: `12-byte nonce || 80-byte ciphertext+tag` (92 bytes total).
+pub fn wrap_private_key_bundle(
+    keys: &IdentityKeyPair,
+    wrapping_key: &[u8; 32],
+) -> Result<Vec<u8>, CryptoError> {
+    wrap_bundle_with_aad(keys, wrapping_key, KEY_BUNDLE_AAD)
+}
+
+/// Unwraps `profiles.wrapped_priv_keys` and verifies AEAD tag integrity (fail-closed).
+pub fn unwrap_private_key_bundle(
+    wrapped: &[u8],
+    wrapping_key: &[u8; 32],
+) -> Result<IdentityKeyPair, CryptoError> {
+    unwrap_bundle_with_aad(wrapped, wrapping_key, KEY_BUNDLE_AAD)
+}
+
+/// Wraps `(x25519_private || ed25519_private)` under `recovery_wrapping_key` (92 bytes).
+pub fn wrap_recovery_private_key_bundle(
+    keys: &IdentityKeyPair,
+    recovery_wrapping_key: &[u8; 32],
+) -> Result<Vec<u8>, CryptoError> {
+    wrap_bundle_with_aad(keys, recovery_wrapping_key, RECOVERY_KEY_BUNDLE_AAD)
+}
+
+/// Unwraps recovery key backup and verifies AEAD tag integrity (fail-closed).
+pub fn unwrap_recovery_private_key_bundle(
+    wrapped: &[u8],
+    recovery_wrapping_key: &[u8; 32],
+) -> Result<IdentityKeyPair, CryptoError> {
+    unwrap_bundle_with_aad(wrapped, recovery_wrapping_key, RECOVERY_KEY_BUNDLE_AAD)
 }
 
 fn epoch_key_aad(conversation_id: Uuid, epoch: i32, recipient_id: Uuid) -> Vec<u8> {

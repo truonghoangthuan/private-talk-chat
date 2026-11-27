@@ -43,6 +43,29 @@ export const tauriClient = {
 
   authLogout: () => invoke<void>("auth_logout"),
 
+  authChangePassword: (currentPassword: string, newPassword: string) =>
+    invoke<void>("auth_change_password", { currentPassword, newPassword }),
+
+  authRecoveryKeyStatus: () =>
+    invoke<import("./types").RecoveryKeyStatusDto>("auth_recovery_key_status"),
+
+  authGenerateRecoveryKey: (currentPassword: string) =>
+    invoke<import("./types").GeneratedRecoveryKeyDto>(
+      "auth_generate_recovery_key",
+      { currentPassword }
+    ),
+
+  authRecoverAccount: (
+    username: string,
+    recoveryKey: string,
+    newPassword: string
+  ) =>
+    invoke<UserProfileDto>("auth_recover_account", {
+      username,
+      recoveryKey,
+      newPassword,
+    }),
+
   avatarPreviewFile: (filePath: string) =>
     invoke<string>("avatar_preview_file", { filePath }),
 
@@ -51,13 +74,24 @@ export const tauriClient = {
   preferencesUpdate: (opts: {
     notificationPrivacy?: NotificationPrivacyMode;
     closeToTray?: boolean;
+    lockOnWindowsLock?: boolean;
+    idleLockMinutes?: number;
+    notificationSoundEnabled?: boolean;
     mutedConversationIds?: string[];
+    conversationAlertModes?: Record<string, import("./types").ConversationAlertMode>;
   }) =>
     invoke<DesktopPreferencesDto>("preferences_update", {
       notificationPrivacy: opts.notificationPrivacy,
       closeToTray: opts.closeToTray,
+      lockOnWindowsLock: opts.lockOnWindowsLock,
+      idleLockMinutes: opts.idleLockMinutes,
+      notificationSoundEnabled: opts.notificationSoundEnabled,
       mutedConversationIds: opts.mutedConversationIds,
+      conversationAlertModes: opts.conversationAlertModes,
     }),
+
+  windowSetTheme: (dark: boolean) =>
+    invoke<void>("window_set_theme", { dark }),
 
   profileUpdate: (displayName?: string, avatarFilePath?: string) =>
     invoke<UserProfileDto>("profile_update", {
@@ -76,6 +110,9 @@ export const tauriClient = {
 
   contactRespondRequest: (requesterId: string, accept: boolean) =>
     invoke<void>("contact_respond_request", { requesterId, accept }),
+
+  contactCancelRequest: (recipientId: string) =>
+    invoke<void>("contact_cancel_request", { recipientId }),
 
   contactRemove: (contactUserId: string) =>
     invoke<void>("contact_remove", { contactUserId }),
@@ -139,6 +176,28 @@ export const tauriClient = {
       before,
     }),
 
+  messageListAround: (
+    conversationId: string,
+    targetMessageId: string,
+    window = 50
+  ) =>
+    invoke<MessageDto[]>("message_list_around", {
+      conversationId,
+      targetMessageId,
+      window,
+    }),
+
+  searchMessages: (
+    query: string,
+    conversationId?: string,
+    limit = 50
+  ) =>
+    invoke<import("./types").SearchResultsDto>("search_messages", {
+      query,
+      conversationId,
+      limit,
+    }),
+
   messageSend: (
     conversationId: string,
     text?: string,
@@ -159,6 +218,17 @@ export const tauriClient = {
 
   messageRemove: (messageId: string) =>
     invoke<MessageDto>("message_remove", { messageId }),
+
+  messageForward: (
+    sourceConversationId: string,
+    messageIds: string[],
+    targetConversationId: string
+  ) =>
+    invoke<MessageDto[]>("message_forward", {
+      sourceConversationId,
+      messageIds,
+      targetConversationId,
+    }),
 
   messagePin: (conversationId: string, messageId: string) =>
     invoke<PinnedMessageDto>("message_pin", { conversationId, messageId }),
@@ -203,6 +273,35 @@ export const tauriClient = {
       conversationId,
       messageId,
     }),
+
+  // Outbox
+  outboxList: (conversationId?: string) =>
+    invoke<import("./types").OutboxItemDto[]>("outbox_list", {
+      conversationId,
+    }),
+
+  outboxEnqueue: (
+    conversationId: string,
+    text?: string,
+    attachmentPath?: string,
+    replyToMessageId?: string,
+    pastedAttachment?: PastedAttachmentInput
+  ) =>
+    invoke<import("./types").OutboxItemDto>("outbox_enqueue", {
+      conversationId,
+      text,
+      attachmentPath,
+      replyToMessageId,
+      pastedAttachment,
+    }),
+
+  outboxFlush: () => invoke<void>("outbox_flush"),
+
+  outboxRetry: (clientId: string) =>
+    invoke<import("./types").OutboxItemDto>("outbox_retry", { clientId }),
+
+  outboxCancel: (clientId: string) =>
+    invoke<void>("outbox_cancel", { clientId }),
 
   // Application Updater
   updateGetStatus: () => invoke<UpdateStatusDto>("update_get_status"),
@@ -306,6 +405,27 @@ export const tauriClient = {
       cb(e.payload as { conversation_id: string })
     ),
 
+  onNotificationPlaySound: (
+    cb: (payload: { conversation_id: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen("notification:play_sound", (e) =>
+      cb(e.payload as { conversation_id: string })
+    ),
+
+  onOutboxUpdated: (
+    cb: (payload: { items: import("./types").OutboxItemDto[] }) => void
+  ): Promise<UnlistenFn> =>
+    listen("outbox:updated", (e) =>
+      cb(e.payload as { items: import("./types").OutboxItemDto[] })
+    ),
+
+  onOutboxDelivered: (
+    cb: (payload: { client_id: string; message: MessageDto }) => void
+  ): Promise<UnlistenFn> =>
+    listen("outbox:delivered", (e) =>
+      cb(e.payload as { client_id: string; message: MessageDto })
+    ),
+
   // Native file dialogs & drag-drop
   pickAttachmentFile: async (): Promise<string | null> => {
     const selected = await open({
@@ -313,8 +433,16 @@ export const tauriClient = {
       directory: false,
       filters: [
         {
+          name: "All Files",
+          extensions: ["*"],
+        },
+        {
           name: "Media",
           extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
+        },
+        {
+          name: "Documents & Archives",
+          extensions: ["pdf", "zip", "docx", "xlsx", "pptx", "txt", "csv", "json", "md"],
         },
       ],
     });
@@ -362,4 +490,11 @@ export function extractErrorMessage(err: unknown): string {
   }
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+export function extractErrorCode(err: unknown): string | null {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    return String((err as { code: unknown }).code);
+  }
+  return null;
 }

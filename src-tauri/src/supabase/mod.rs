@@ -93,6 +93,18 @@ pub struct ProfileKeyBackupRow {
     pub wrapped_priv_keys: Vec<u8>,
     pub kdf_salt: Vec<u8>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub recovery_wrapped_priv_keys: Option<Vec<u8>>,
+    #[serde(default)]
+    pub recovery_kdf_salt: Option<Vec<u8>>,
+    #[serde(default)]
+    pub recovery_auth_hash: Option<String>,
+    #[serde(default)]
+    pub recovery_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub recovery_failed_attempts: i32,
+    #[serde(default)]
+    pub recovery_locked_until: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

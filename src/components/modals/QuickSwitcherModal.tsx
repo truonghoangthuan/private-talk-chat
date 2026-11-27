@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, Users, X } from "lucide-react";
-import type { ConversationDto } from "../../lib/types";
+import { FileText, MessageSquare, Search, Users, X } from "lucide-react";
+import { tauriClient } from "../../lib/tauri-client";
+import type { ConversationDto, SearchHitDto } from "../../lib/types";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
 
 interface QuickSwitcherModalProps {
@@ -8,6 +9,7 @@ interface QuickSwitcherModalProps {
   currentUserId: string;
   pinnedConversationIds: string[];
   onSelectConversation: (conversationId: string) => void;
+  onJumpToGlobalSearchHit?: (conversationId: string, messageId: string) => void;
   onClose: () => void;
 }
 
@@ -26,10 +28,14 @@ export function QuickSwitcherModal({
   currentUserId,
   pinnedConversationIds,
   onSelectConversation,
+  onJumpToGlobalSearchHit,
   onClose,
 }: QuickSwitcherModalProps) {
+  const [mode, setMode] = useState<"conversations" | "messages">("conversations");
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [messageHits, setMessageHits] = useState<SearchHitDto[]>([]);
+  const [searchingMessages, setSearchingMessages] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -39,14 +45,43 @@ export function QuickSwitcherModal({
   );
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    if (mode !== "messages") return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setMessageHits([]);
+      setSearchingMessages(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingMessages(true);
+    const timer = window.setTimeout(() => {
+      tauriClient
+        .searchMessages(trimmed, undefined, 40)
+        .then((res) => {
+          if (!cancelled) setMessageHits(res.hits);
+        })
+        .catch(() => {
+          if (!cancelled) setMessageHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingMessages(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, query]);
 
-  // Clamp the highlighted row back in range whenever the result set
-  // shrinks (e.g. typing narrows the match list below the previous index).
+  const activeCount = mode === "conversations" ? results.length : messageHits.length;
+
   useEffect(() => {
-    setActiveIndex((i) => (results.length === 0 ? 0 : Math.min(i, results.length - 1)));
-  }, [results.length]);
+    inputRef.current?.focus();
+  }, [mode]);
+
+  useEffect(() => {
+    setActiveIndex((i) => (activeCount === 0 ? 0 : Math.min(i, activeCount - 1)));
+  }, [activeCount]);
 
   useEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
@@ -62,18 +97,26 @@ export function QuickSwitcherModal({
     if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (results.length > 0) setActiveIndex((i) => (i + 1) % results.length);
+      if (activeCount > 0) setActiveIndex((i) => (i + 1) % activeCount);
       return;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (results.length > 0) setActiveIndex((i) => (i - 1 + results.length) % results.length);
+      if (activeCount > 0) setActiveIndex((i) => (i - 1 + activeCount) % activeCount);
       return;
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      const target = results[activeIndex];
-      if (target) selectConversation(target.id);
+      if (mode === "conversations") {
+        const target = results[activeIndex];
+        if (target) selectConversation(target.id);
+      } else {
+        const hit = messageHits[activeIndex];
+        if (hit && onJumpToGlobalSearchHit) {
+          onJumpToGlobalSearchHit(hit.conversation_id, hit.message_id);
+          onClose();
+        }
+      }
     }
   };
 
@@ -107,8 +150,16 @@ export function QuickSwitcherModal({
               setActiveIndex(0);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Jump to a conversation..."
-            aria-label="Jump to a conversation"
+            placeholder={
+              mode === "conversations"
+                ? "Jump to a conversation..."
+                : "Search encrypted messages across all chats..."
+            }
+            aria-label={
+              mode === "conversations"
+                ? "Jump to a conversation"
+                : "Search encrypted messages across all chats"
+            }
             className="w-full pl-10 pr-14 py-3 text-sm bg-transparent focus:outline-none"
           />
           <button
@@ -121,6 +172,40 @@ export function QuickSwitcherModal({
           </button>
         </div>
 
+        {onJumpToGlobalSearchHit && (
+          <div className="flex items-center gap-1 px-3 py-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setMode("conversations");
+                setActiveIndex(0);
+              }}
+              className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                mode === "conversations"
+                  ? "bg-[var(--accent-primary)] text-white"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              Conversations
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("messages");
+                setActiveIndex(0);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                mode === "messages"
+                  ? "bg-[var(--accent-primary)] text-white"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <MessageSquare className="w-3 h-3" />
+              Messages
+            </button>
+          </div>
+        )}
+
         <span role="status" className="sr-only">
           {!query.trim()
             ? ""
@@ -129,7 +214,63 @@ export function QuickSwitcherModal({
               : `${results.length} conversation${results.length === 1 ? "" : "s"} found.`}
         </span>
         <div ref={listRef} className="min-h-0 max-h-72 overflow-y-auto py-1.5">
-          {results.length === 0 ? (
+          {mode === "messages" ? (
+            !query.trim() ? (
+              <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)]">
+                Type to search decrypted messages and filenames across all chats.
+              </div>
+            ) : searchingMessages && messageHits.length === 0 ? (
+              <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)]">
+                Searching encrypted history...
+              </div>
+            ) : messageHits.length === 0 ? (
+              <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
+                No encrypted messages match "{query.trim()}".
+              </div>
+            ) : (
+              messageHits.map((hit, index) => {
+                const conv = conversations.find((c) => c.id === hit.conversation_id);
+                const convTitle = conv
+                  ? getConversationTitle(conv, currentUserId)
+                  : "Conversation";
+                return (
+                  <button
+                    key={hit.message_id}
+                    type="button"
+                    data-index={index}
+                    onClick={() => {
+                      onJumpToGlobalSearchHit?.(hit.conversation_id, hit.message_id);
+                      onClose();
+                    }}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    className={`w-full flex flex-col gap-0.5 px-4 py-2 text-left transition-colors ${
+                      index === activeIndex
+                        ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
+                        : "hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold truncate">
+                        {convTitle} · {hit.sender_display_name}
+                      </span>
+                      <span className="text-[var(--text-muted)] shrink-0">
+                        {new Date(hit.created_at).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[var(--text-primary)] truncate">
+                      {hit.snippet}
+                    </div>
+                    {hit.matched_file_name && (
+                      <div className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                        <FileText className="w-3 h-3" />
+                        <span className="truncate">{hit.matched_file_name}</span>
+                      </div>
+                    )}
+                  </button>
+                );
+              })
+            )
+          ) : results.length === 0 ? (
             <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
               {query.trim() ? `No conversations match "${query.trim()}".` : "No conversations yet."}
             </div>

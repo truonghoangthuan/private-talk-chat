@@ -295,7 +295,8 @@ impl RealtimeManager {
                                 { "event": "*", "schema": "public", "table": "conversations" },
                                 { "event": "*", "schema": "public", "table": "conversation_members" },
                                 { "event": "*", "schema": "public", "table": "contacts" },
-                                { "event": "*", "schema": "public", "table": "contact_requests" }
+                                { "event": "*", "schema": "public", "table": "contact_requests" },
+                                { "event": "*", "schema": "public", "table": "blocked_users" }
                             ]
                         },
                         "access_token": token
@@ -333,6 +334,7 @@ impl RealtimeManager {
                 })
                 .to_string();
                 let _ = write.send(WsMessage::Text(track_presence.into())).await;
+                on_event(serde_json::json!({ "event": "realtime_connected" }));
 
                 let current_room = *active_room.lock().expect("active_room lock");
                 if let Some(cid) = current_room {
