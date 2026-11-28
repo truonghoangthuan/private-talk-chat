@@ -1220,7 +1220,7 @@ export function App() {
                 )}
                 <>
                   <MessageTimeline
-                      key={activeConversation.id}
+                      key={`timeline-${activeConversation.id}`}
                       messages={messages}
                       currentUserId={user.id}
                       highlightedMessageId={highlightedMessageId}
@@ -1245,7 +1245,7 @@ export function App() {
                     />
                     <TypingIndicator typingUsers={activeTypingUsers} />
                     <MessageComposer
-                      key={activeConversation.id}
+                      key={`composer-${activeConversation.id}`}
                       initialText={getDraft(activeConversation.id)}
                       members={activeConversation.members}
                       isGroup={activeConversation.is_group}
