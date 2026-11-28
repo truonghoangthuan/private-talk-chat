@@ -36,4 +36,24 @@ test.describe("per-conversation composer drafts", () => {
     await conversationRow(page, "Final text").click();
     await expect(composer).toHaveValue("");
   });
+
+  test("switching conversations keeps a single message timeline mounted", async ({
+    page,
+  }) => {
+    await login(page);
+
+    const timelines = page.getByRole("region", { name: "Message history" });
+
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await expect(timelines).toHaveCount(1);
+
+    await conversationRow(page, "Sounds good").click();
+    await expect(timelines).toHaveCount(1);
+
+    await conversationRow(page, "Hey, are we still on for tomorrow").click();
+    await expect(timelines).toHaveCount(1);
+
+    await conversationRow(page, "Sounds good").click();
+    await expect(timelines).toHaveCount(1);
+  });
 });

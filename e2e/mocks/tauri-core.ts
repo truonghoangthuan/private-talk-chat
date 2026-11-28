@@ -36,6 +36,8 @@ interface MessageDto {
   removed_at: string | null;
   created_at: string;
   seen_by: unknown[];
+  is_forwarded: boolean;
+  reactions: unknown[];
 }
 
 const ALICE: UserProfileDto = {
@@ -137,6 +139,8 @@ function makeMessage(overrides: Partial<MessageDto>): MessageDto {
     removed_at: null,
     created_at: new Date().toISOString(),
     seen_by: [],
+    is_forwarded: false,
+    reactions: [],
     ...overrides,
   };
 }
