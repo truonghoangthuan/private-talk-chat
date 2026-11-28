@@ -3,7 +3,9 @@ import { Download, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
 import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
+import { Titlebar } from "./components/layout/Titlebar";
 import { UserStatusDock } from "./components/layout/UserStatusDock";
+import { playNotificationChime } from "./lib/sound";
 import { ChatHeader } from "./components/chat/ChatHeader";
 import { MessageTimeline } from "./components/chat/MessageTimeline";
 import { VaultInspector } from "./components/chat/VaultInspector";
@@ -16,6 +18,7 @@ import { LockScreen } from "./components/modals/LockScreen";
 import { ProfileModal } from "./components/modals/ProfileModal";
 import { GroupManageDrawer } from "./components/modals/GroupManageDrawer";
 import { KeyboardShortcutsModal } from "./components/modals/KeyboardShortcutsModal";
+import { ForwardMessageModal } from "./components/modals/ForwardMessageModal";
 import { QuickSwitcherModal } from "./components/modals/QuickSwitcherModal";
 import { tauriClient } from "./lib/tauri-client";
 import { useDrafts } from "./hooks/useDrafts";
@@ -64,6 +67,7 @@ import {
 import type {
   ContactDto,
   ContactRequestsOverviewDto,
+  ConversationAlertMode,
   ConversationDto,
   DesktopPreferencesDto,
   MessageDto,
@@ -133,6 +137,7 @@ export function App() {
   const [activeModal, setActiveModal] = useState<
     null | "profile" | "shortcuts" | "quick_switcher" | "group_create" | "group_manage"
   >(null);
+  const [forwardingMessageIds, setForwardingMessageIds] = useState<string[] | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusDto>(
     INITIAL_UPDATE_STATUS
   );
@@ -145,10 +150,16 @@ export function App() {
   );
   const [reconnectNotice, setReconnectNotice] = useState<string | null>(null);
   const [mutedConversationIds, setMutedConversationIds] = useState<string[]>([]);
+  const [conversationAlertModes, setConversationAlertModes] = useState<
+    Record<string, ConversationAlertMode>
+  >({});
   const [pinnedConversationIds, setPinnedConversationIds] = useState<string[]>([]);
   const [desktopPreferences, setDesktopPreferences] = useState<DesktopPreferencesDto>({
     notification_privacy: "sealed",
     close_to_tray: true,
+    lock_on_windows_lock: true,
+    idle_lock_minutes: 15,
+    notification_sound_enabled: true,
   });
   const [manuallyUnreadConversationIds, setManuallyUnreadConversationIds] = useState<string[]>(
     []
@@ -163,6 +174,9 @@ export function App() {
   // for a value this handler only ever reads, never reacts to directly.
   const conversationsRef = useRef<ConversationDto[]>(conversations);
   const mutedConversationIdsRef = useRef<string[]>(mutedConversationIds);
+  const conversationAlertModesRef = useRef<Record<string, ConversationAlertMode>>(conversationAlertModes);
+  const notificationSoundEnabledRef = useRef<boolean>(desktopPreferences.notification_sound_enabled);
+  const isWindowFocusedRef = useRef<boolean>(isWindowFocused);
   const pinnedConversationIdsRef = useRef<string[]>(pinnedConversationIds);
   const userRef = useRef<UserProfileDto | null>(user);
   const selectedConversationIdRef = useRef<string | null>(selectedConversationId);
@@ -171,6 +185,9 @@ export function App() {
   const handleSelectConversationRef = useRef<(conversationId: string) => void>(() => {});
   userRef.current = user;
   selectedConversationIdRef.current = selectedConversationId;
+  conversationAlertModesRef.current = conversationAlertModes;
+  notificationSoundEnabledRef.current = desktopPreferences.notification_sound_enabled;
+  isWindowFocusedRef.current = isWindowFocused;
   pinnedConversationIdsRef.current = pinnedConversationIds;
   manuallyUnreadConversationIdsRef.current = manuallyUnreadConversationIds;
 
@@ -235,13 +252,42 @@ export function App() {
     setSidebarTab("conversations");
   }, [user?.id]);
 
+  const handleSetConversationAlertMode = useCallback(
+    (conversationId: string, mode: ConversationAlertMode) => {
+      if (!user) return;
+      setConversationAlertModes((prev) => {
+        const nextModes = { ...prev, [conversationId]: mode };
+        const nextMuted = Object.entries(nextModes)
+          .filter(([, m]) => m === "muted")
+          .map(([id]) => id);
+        setMutedConversationIds(nextMuted);
+        saveMutedConversationIds(user.id, nextMuted);
+        void tauriClient
+          .preferencesUpdate({ conversationAlertModes: nextModes })
+          .catch(() => {});
+        return nextModes;
+      });
+    },
+    [user]
+  );
+
   const handleToggleMutedConversation = useCallback(
     (conversationId: string) => {
       if (!user) return;
       setMutedConversationIds((prev) => {
         const next = toggleMutedConversationId(prev, conversationId);
+        const nowMuted = next.includes(conversationId);
         saveMutedConversationIds(user.id, next);
-        void tauriClient.preferencesUpdate({ mutedConversationIds: next }).catch(() => {});
+        setConversationAlertModes((modes) => {
+          const nextModes: Record<string, ConversationAlertMode> = {
+            ...modes,
+            [conversationId]: nowMuted ? "muted" : "all",
+          };
+          void tauriClient
+            .preferencesUpdate({ mutedConversationIds: next, conversationAlertModes: nextModes })
+            .catch(() => {});
+          return nextModes;
+        });
         return next;
       });
     },
@@ -259,6 +305,8 @@ export function App() {
     setContacts([]);
     setContactRequests({ incoming: [], outgoing: [], blocked: [] });
     setConversations([]);
+    setConversationAlertModes({});
+    setForwardingMessageIds(null);
     clearDrafts();
     setMessageToasts([]);
     setOnlineUserIds(new Set());
@@ -290,6 +338,7 @@ export function App() {
         pendingOpenConversationIdRef.current = null;
         setLockedSession(null);
         setUser(dto.profile);
+        setConversationAlertModes(dto.conversation_alert_modes ?? {});
         const { mutedIds, needsRustSync } = reconcileMutedConversationIds(
           dto.profile.id,
           dto.muted_conversation_ids
@@ -310,6 +359,9 @@ export function App() {
     async (patch: {
       notificationPrivacy?: NotificationPrivacyMode;
       closeToTray?: boolean;
+      lockOnWindowsLock?: boolean;
+      idleLockMinutes?: number;
+      notificationSoundEnabled?: boolean;
     }) => {
       const updated = await tauriClient.preferencesUpdate(patch);
       setDesktopPreferences(updated);
@@ -422,6 +474,7 @@ export function App() {
         setReconnectNotice(formatOfflineDuration(Date.now() - offlineSince));
         offlineSince = null;
       }
+      void tauriClient.outboxFlush().catch(() => {});
     };
 
     window.addEventListener("offline", handleOffline);
@@ -568,6 +621,23 @@ export function App() {
   }, [user, refreshContactsAndConversations]);
 
   useEffect(() => {
+    void tauriClient.windowSetTheme(darkMode).catch(() => {});
+  }, [darkMode]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisten = tauriClient
+      .onNotificationPlaySound(() => {
+        if (active) playNotificationChime();
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+      unlisten.then((fn) => fn?.());
+    };
+  }, []);
+
+  useEffect(() => {
     tauriClient
       .preferencesGet()
       .then(setDesktopPreferences)
@@ -582,6 +652,7 @@ export function App() {
           });
         } else if (restored.status === "unlocked" && restored.profile) {
           setUser(restored.profile);
+          setConversationAlertModes(restored.conversation_alert_modes ?? {});
           const { mutedIds, needsRustSync } = reconcileMutedConversationIds(
             restored.profile.id,
             restored.muted_conversation_ids
@@ -711,6 +782,7 @@ export function App() {
     autoEditMessageId,
     unreadDividerMessageId,
     scrollToMessage,
+    scheduleJumpToMessage,
     handleEditLastMessage,
     handleLoadEarlierMessages,
     handleSendMessage,
@@ -745,6 +817,14 @@ export function App() {
   const handleRespondContactRequest = useCallback(
     async (requesterId: string, accept: boolean) => {
       await tauriClient.contactRespondRequest(requesterId, accept);
+      await refreshContactsAndConversations();
+    },
+    [refreshContactsAndConversations]
+  );
+
+  const handleCancelContactRequest = useCallback(
+    async (recipientId: string) => {
+      await tauriClient.contactCancelRequest(recipientId);
       await refreshContactsAndConversations();
     },
     [refreshContactsAndConversations]
@@ -828,6 +908,9 @@ export function App() {
     selectedConversationIdRef,
     conversationsRef,
     mutedConversationIdsRef,
+    conversationAlertModesRef,
+    notificationSoundEnabledRef,
+    isWindowFocusedRef,
     setOnlineUserIds,
     setTypingByConv,
     setMessages,
@@ -849,7 +932,7 @@ export function App() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed inset-0 z-[100] backdrop-blur-2xl bg-[var(--bg-canvas)]/85 flex flex-col items-center justify-center gap-3 select-none"
+      className="absolute inset-0 z-[100] backdrop-blur-2xl bg-[var(--bg-canvas)]/85 flex flex-col items-center justify-center gap-3 select-none"
     >
       <img
         src={appIcon}
@@ -864,83 +947,97 @@ export function App() {
 
   if (!user && lockedSession) {
     return (
-      <div className="relative h-screen w-screen overflow-hidden">
-        <div
-          className={!isWindowFocused ? "h-full w-full select-none pointer-events-none" : "h-full w-full"}
-          aria-hidden={!isWindowFocused}
-        >
-          <LockScreen
-            username={lockedSession.username}
-            displayName={lockedSession.displayName}
-            onUnlock={handleUnlockSession}
-            onSignOut={async () => {
-              await tauriClient.authLogout();
-              purgeSessionUiState();
-            }}
-          />
+      <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        <Titlebar unlocked={false} />
+        <div className="relative flex-1 min-h-0 overflow-hidden">
+          <div
+            className={!isWindowFocused ? "h-full w-full select-none pointer-events-none" : "h-full w-full"}
+            aria-hidden={!isWindowFocused}
+          >
+            <LockScreen
+              username={lockedSession.username}
+              displayName={lockedSession.displayName}
+              onUnlock={handleUnlockSession}
+              onSignOut={async () => {
+                await tauriClient.authLogout();
+                purgeSessionUiState();
+              }}
+            />
+          </div>
+          {privacyShieldOverlay}
         </div>
-        {privacyShieldOverlay}
       </div>
     );
   }
 
   if (!user) {
     return (
-      <div className="relative h-screen w-screen overflow-hidden">
-        <div
-          className={
-            !isWindowFocused
-              ? "h-full w-full select-none pointer-events-none"
-              : "h-full w-full"
-          }
-          aria-hidden={!isWindowFocused}
-        >
-          {updateStatus.phase === "available" && !updateBannerDismissed && (
-            <div className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2 rounded-xl border border-[var(--accent-primary)]/40 bg-[var(--bg-surface)] shadow-xl text-xs">
-              <span>
-                Update v{updateStatus.latest_version} available
-              </span>
-              <button
-                type="button"
-                onClick={handleInstallUpdate}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white font-medium hover:bg-[var(--accent-primary)]/90"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Update
-              </button>
-              <button
-                type="button"
-                onClick={() => setUpdateBannerDismissed(true)}
-                className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                title="Dismiss"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-          <AuthScreen
-            updateStatus={updateStatus}
-            onCheckUpdate={handleCheckUpdate}
-            onInstallUpdate={handleInstallUpdate}
-            onLogin={async (u, p) => {
-              const prof = await tauriClient.authLogin(u, p);
-              setUser(prof);
-              const localMuted = loadMutedConversationIds(prof.id);
-              void tauriClient
-                .preferencesUpdate({ mutedConversationIds: localMuted })
-                .catch(() => {});
-            }}
-            onRegister={async (u, p, dn) => {
-              const prof = await tauriClient.authRegister(u, p, dn);
-              setUser(prof);
-              const localMuted = loadMutedConversationIds(prof.id);
-              void tauriClient
-                .preferencesUpdate({ mutedConversationIds: localMuted })
-                .catch(() => {});
-            }}
-          />
+      <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        <Titlebar unlocked={false} />
+        <div className="relative flex-1 min-h-0 overflow-hidden">
+          <div
+            className={
+              !isWindowFocused
+                ? "h-full w-full select-none pointer-events-none"
+                : "h-full w-full"
+            }
+            aria-hidden={!isWindowFocused}
+          >
+            {updateStatus.phase === "available" && !updateBannerDismissed && (
+              <div className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2 rounded-xl border border-[var(--accent-primary)]/40 bg-[var(--bg-surface)] shadow-xl text-xs">
+                <span>
+                  Update v{updateStatus.latest_version} available
+                </span>
+                <button
+                  type="button"
+                  onClick={handleInstallUpdate}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white font-medium hover:bg-[var(--accent-primary)]/90"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Update
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpdateBannerDismissed(true)}
+                  className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                  title="Dismiss"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+            <AuthScreen
+              updateStatus={updateStatus}
+              onCheckUpdate={handleCheckUpdate}
+              onInstallUpdate={handleInstallUpdate}
+              onLogin={async (u, p) => {
+                const prof = await tauriClient.authLogin(u, p);
+                setUser(prof);
+                const localMuted = loadMutedConversationIds(prof.id);
+                void tauriClient
+                  .preferencesUpdate({ mutedConversationIds: localMuted })
+                  .catch(() => {});
+              }}
+              onRegister={async (u, p, dn) => {
+                const prof = await tauriClient.authRegister(u, p, dn);
+                setUser(prof);
+                const localMuted = loadMutedConversationIds(prof.id);
+                void tauriClient
+                  .preferencesUpdate({ mutedConversationIds: localMuted })
+                  .catch(() => {});
+              }}
+              onRecoverAccount={async (u, rk, np) => {
+                const prof = await tauriClient.authRecoverAccount(u, rk, np);
+                setUser(prof);
+                const localMuted = loadMutedConversationIds(prof.id);
+                void tauriClient
+                  .preferencesUpdate({ mutedConversationIds: localMuted })
+                  .catch(() => {});
+              }}
+            />
+          </div>
+          {privacyShieldOverlay}
         </div>
-        {privacyShieldOverlay}
       </div>
     );
   }
@@ -955,15 +1052,20 @@ export function App() {
     : [];
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden">
-      <div
-        className={
-          !isWindowFocused
-            ? "h-full w-full select-none pointer-events-none"
-            : "h-full w-full"
-        }
-        aria-hidden={!isWindowFocused}
-      >
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <Titlebar
+        unlocked={true}
+        onOpenSearch={() => setActiveModal("quick_switcher")}
+      />
+      <div className="relative flex-1 min-h-0 overflow-hidden">
+        <div
+          className={
+            !isWindowFocused
+              ? "h-full w-full flex flex-col select-none pointer-events-none"
+              : "h-full w-full flex flex-col"
+          }
+          aria-hidden={!isWindowFocused}
+        >
         <AppShell
         sidebar={
           <Sidebar
@@ -994,11 +1096,14 @@ export function App() {
             activeTab={sidebarTab}
             onTabChange={setSidebarTab}
             onToggleMuted={handleToggleMutedConversation}
+            conversationAlertModes={conversationAlertModes}
+            onSetConversationAlertMode={handleSetConversationAlertMode}
             onTogglePinned={handleTogglePinnedConversation}
             onToggleManuallyUnread={handleToggleManuallyUnreadConversation}
             onMarkAllRead={handleMarkAllConversationsRead}
             onAddContactByUsername={handleAddContactByUsername}
             onRespondContactRequest={handleRespondContactRequest}
+            onCancelContactRequest={handleCancelContactRequest}
             onRemoveContact={handleRemoveContact}
             onBlockUser={handleBlockUser}
             onUnblockUser={handleUnblockUser}
@@ -1026,6 +1131,13 @@ export function App() {
               onJumpToMessage={scrollToMessage}
               onUnpinMessage={handleUnpinMessage}
               onOpenGroupDrawer={() => setActiveModal("group_manage")}
+              alertMode={
+                conversationAlertModes[activeConversation.id] ??
+                (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all")
+              }
+              onChangeAlertMode={(mode) =>
+                handleSetConversationAlertMode(activeConversation.id, mode)
+              }
             />
           ) : undefined
         }
@@ -1035,7 +1147,7 @@ export function App() {
               <div className="px-4 py-2 border-b border-[var(--border-hairline)] bg-red-500/10 flex items-center gap-2 text-xs">
                 <WifiOff className="w-3.5 h-3.5" />
                 <span>
-                  You&rsquo;re offline. Messages can&rsquo;t be sent until your connection is back.
+                  You&rsquo;re offline. New messages are queued locally and will send automatically when reconnected.
                 </span>
               </div>
             )}
@@ -1096,6 +1208,7 @@ export function App() {
                 />
                 {searchOpen && (
                   <MessageSearchBar
+                    conversationId={activeConversation.id}
                     messages={messages}
                     onJumpToMessage={scrollToMessage}
                     onClose={() => {
@@ -1107,6 +1220,7 @@ export function App() {
                 )}
                 <>
                   <MessageTimeline
+                      key={activeConversation.id}
                       messages={messages}
                       currentUserId={user.id}
                       highlightedMessageId={highlightedMessageId}
@@ -1125,6 +1239,9 @@ export function App() {
                       onJumpToMessage={scrollToMessage}
                       autoEditMessageId={autoEditMessageId}
                       onAutoEditConsumed={handleAutoEditConsumed}
+                      onRetryOutbox={(cid) => void tauriClient.outboxRetry(cid)}
+                      onCancelOutbox={(cid) => void tauriClient.outboxCancel(cid)}
+                      onForwardMessages={(ids) => setForwardingMessageIds(ids)}
                     />
                     <TypingIndicator typingUsers={activeTypingUsers} />
                     <MessageComposer
@@ -1173,6 +1290,8 @@ export function App() {
           onResetZoom={() => setAppZoom(DEFAULT_APP_ZOOM)}
           desktopPreferences={desktopPreferences}
           onUpdateDesktopPreferences={handleUpdateDesktopPreferences}
+          blockedUsers={contactRequests.blocked}
+          onUnblockUser={handleUnblockUser}
           onCheckUpdate={handleCheckUpdate}
           onInstallUpdate={handleInstallUpdate}
           onLogout={async () => {
@@ -1223,12 +1342,38 @@ export function App() {
         <KeyboardShortcutsModal onClose={() => setActiveModal(null)} />
       )}
 
+      {forwardingMessageIds && activeConversation && (
+        <ForwardMessageModal
+          conversations={conversations}
+          currentUserId={user.id}
+          sourceConversationId={activeConversation.id}
+          messageCount={forwardingMessageIds.length}
+          onForward={async (targetConversationId) => {
+            await tauriClient.messageForward(
+              activeConversation.id,
+              forwardingMessageIds,
+              targetConversationId
+            );
+            await refreshContactsAndConversations();
+          }}
+          onClose={() => setForwardingMessageIds(null)}
+        />
+      )}
+
       {activeModal === "quick_switcher" && (
         <QuickSwitcherModal
           conversations={conversations}
           currentUserId={user.id}
           pinnedConversationIds={pinnedConversationIds}
           onSelectConversation={handleSelectConversation}
+          onJumpToGlobalSearchHit={(cid, mid) => {
+            if (cid === selectedConversationIdRef.current) {
+              void scrollToMessage(mid);
+            } else {
+              scheduleJumpToMessage(cid, mid);
+              handleSelectConversation(cid);
+            }
+          }}
           onClose={() => setActiveModal(null)}
         />
       )}
@@ -1240,8 +1385,9 @@ export function App() {
           setMessageToasts((prev) => dismissMessageToast(prev, toastId))
         }
       />
+        </div>
+        {privacyShieldOverlay}
       </div>
-      {privacyShieldOverlay}
     </div>
   );
 }

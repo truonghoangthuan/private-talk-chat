@@ -4,6 +4,7 @@ pub mod notifications;
 pub mod preferences;
 pub mod taskbar;
 pub mod tray;
+pub mod window;
 
 use thiserror::Error;
 

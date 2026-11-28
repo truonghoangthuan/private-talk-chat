@@ -142,6 +142,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         text: Some("Tampered cross-conv reply".into()),
         attachment: None,
         reply_to_message_id: Some(foreign_uuid),
+        is_forwarded: false,
     };
     let enc_forged = encrypt_and_sign_message(
         cid,
@@ -180,6 +181,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         text: Some("Self loop".into()),
         attachment: None,
         reply_to_message_id: Some(self_id),
+        is_forwarded: false,
     };
     let enc_self = encrypt_and_sign_message(
         cid,
@@ -461,6 +463,7 @@ async fn edit_tampered_message_and_missing_media_path_fail_closed() {
             media_sha256: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
         }),
         reply_to_message_id: None,
+        is_forwarded: false,
     };
     let enc = encrypt_and_sign_message(
         cid,
@@ -536,6 +539,7 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
             text: Some(text.to_string()),
             attachment: None,
             reply_to_message_id: reply_to,
+            is_forwarded: false,
         };
         let enc = encrypt_and_sign_message(
             conv_id,
@@ -681,6 +685,8 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
         wrapped_priv_keys: None,
         kdf_salt: None,
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,

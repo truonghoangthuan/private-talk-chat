@@ -242,6 +242,31 @@ pub async fn contact_respond_request<R: Runtime>(
     Ok(())
 }
 
+pub async fn contact_cancel_request_core(
+    state: &AppState,
+    recipient_id: &str,
+) -> Result<(), AppError> {
+    let sess = state.ensure_active_session().await?;
+    let rec_uid = Uuid::parse_str(recipient_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid recipient user ID"))?;
+    state
+        .supabase
+        .rpc_cancel_contact_request(&sess.supabase_access_token, sess.user_id, rec_uid)
+        .await
+        .map_err(AppError::from)
+}
+
+#[tauri::command]
+pub async fn contact_cancel_request<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    recipient_id: String,
+) -> Result<(), AppError> {
+    contact_cancel_request_core(&state, &recipient_id).await?;
+    let _ = app.emit("realtime:contact_added", serde_json::json!({}));
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn contact_remove<R: Runtime>(
     app: AppHandle<R>,

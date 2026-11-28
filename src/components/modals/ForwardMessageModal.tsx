@@ -1,0 +1,132 @@
+import { useMemo, useState } from "react";
+import { Forward, Search, Users, X } from "lucide-react";
+import type { ConversationDto } from "../../lib/types";
+import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
+
+interface ForwardMessageModalProps {
+  conversations: ConversationDto[];
+  currentUserId: string;
+  sourceConversationId: string;
+  messageCount: number;
+  onForward: (targetConversationId: string) => Promise<void>;
+  onClose: () => void;
+}
+
+export function ForwardMessageModal({
+  conversations,
+  currentUserId,
+  sourceConversationId,
+  messageCount,
+  onForward,
+  onClose,
+}: ForwardMessageModalProps) {
+  const [query, setQuery] = useState("");
+  const [forwardingTo, setForwardingTo] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const candidates = useMemo(
+    () =>
+      buildQuickSwitcherResults(conversations, query, currentUserId, []).filter(
+        (c) => c.id !== sourceConversationId
+      ),
+    [conversations, query, currentUserId, sourceConversationId]
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Forward messages"
+      >
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Forward className="w-4 h-4 text-[var(--accent-primary)]" />
+            <span>
+              Forward {messageCount} {messageCount === 1 ? "message" : "messages"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="relative border-b border-[var(--border-hairline)]">
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search destination conversation..."
+            className="w-full pl-10 pr-4 py-2.5 text-sm bg-transparent focus:outline-none"
+          />
+        </div>
+
+        {error && (
+          <div className="px-4 py-2 text-xs text-[#EF4444] bg-[#EF4444]/10 border-b border-[#EF4444]/30">
+            {error}
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto py-1.5">
+          {candidates.length === 0 ? (
+            <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)]">
+              No matching destination conversations.
+            </div>
+          ) : (
+            candidates.map((conv) => {
+              const title = getConversationTitle(conv, currentUserId);
+              const busy = forwardingTo === conv.id;
+              return (
+                <button
+                  key={conv.id}
+                  type="button"
+                  disabled={forwardingTo !== null}
+                  onClick={async () => {
+                    setError(null);
+                    setForwardingTo(conv.id);
+                    try {
+                      await onForward(conv.id);
+                      onClose();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Forward failed");
+                      setForwardingTo(null);
+                    }
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50"
+                >
+                  <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0">
+                    {conv.is_group ? <Users className="w-3.5 h-3.5" /> : title.slice(0, 2).toUpperCase()}
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-medium truncate">{title}</span>
+                  </span>
+                  <span className="text-xs font-medium text-[var(--accent-text)]">
+                    {busy ? "Sending..." : "Send"}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

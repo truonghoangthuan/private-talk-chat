@@ -503,7 +503,7 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
         .await
         .expect("bob reads media msg");
     assert_eq!(bob_msgs.len(), 1);
-    let url = &bob_msgs[0].attachment.as_ref().expect("att").media_url;
+    let url = bob_msgs[0].attachment.as_ref().expect("att").media_url.as_deref().expect("media_url");
     let uri_path = url
         .strip_prefix("http://privatetalk-media.localhost")
         .or_else(|| url.strip_prefix("privatetalk-media://localhost"))

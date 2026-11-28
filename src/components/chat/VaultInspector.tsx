@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  ConversationAlertMode,
   ConversationDto,
   MessageDto,
   PinnedMessageDto,
@@ -30,6 +31,8 @@ interface VaultInspectorProps {
   onJumpToMessage: (messageId: string) => void;
   onUnpinMessage: (messageId: string) => Promise<void>;
   onOpenGroupDrawer: () => void;
+  alertMode?: ConversationAlertMode;
+  onChangeAlertMode?: (mode: ConversationAlertMode) => void;
 }
 
 export function VaultInspector({
@@ -44,6 +47,8 @@ export function VaultInspector({
   onJumpToMessage,
   onUnpinMessage,
   onOpenGroupDrawer,
+  alertMode = "all",
+  onChangeAlertMode,
 }: VaultInspectorProps) {
   const [safetyExpanded, setSafetyExpanded] = useState(
     () => conversation.is_group && conversation.needs_rekey
@@ -76,7 +81,11 @@ export function VaultInspector({
   const mediaMessages = useMemo(
     () =>
       messages.filter(
-        (m) => m.status === "verified" && !m.is_removed && m.attachment !== null
+        (m) =>
+          m.status === "verified" &&
+          !m.is_removed &&
+          m.attachment !== null &&
+          m.attachment.kind !== "file"
       ),
     [messages]
   );
@@ -108,6 +117,28 @@ export function VaultInspector({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+        {onChangeAlertMode && (
+          <section className="p-4 flex items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Alerts
+              </h4>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Per-chat notification policy
+              </p>
+            </div>
+            <select
+              aria-label="Conversation alert mode"
+              value={alertMode}
+              onChange={(e) => onChangeAlertMode(e.target.value as ConversationAlertMode)}
+              className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+            >
+              <option value="all">All Messages</option>
+              <option value="mentions_only">Mentions Only</option>
+              <option value="muted">Muted</option>
+            </select>
+          </section>
+        )}
         {/* Shared Media */}
         <section className="p-4 space-y-2.5">
           <div className="flex items-center justify-between">
@@ -151,7 +182,7 @@ export function VaultInspector({
                       </div>
                     ) : (
                       <img
-                        src={att.media_url}
+                        src={att.media_url ?? undefined}
                         alt={att.file_name}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                       />

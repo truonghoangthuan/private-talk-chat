@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::supabase::ProfileRow;
 
 pub mod media_cache;
+pub mod search_index;
 
 const PROFILE_TTL: Duration = Duration::from_secs(300);
 const PROFILE_CACHE_CAP: usize = 512;

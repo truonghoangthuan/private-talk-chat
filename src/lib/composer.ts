@@ -264,14 +264,30 @@ export function validateAttachmentPath(
   filePath: string
 ): AttachmentPathValidationResult {
   const fileName = extractFileName(filePath.trim());
+  if (!fileName) {
+    return { ok: false, error: "Invalid attachment path." };
+  }
   const dotIdx = fileName.lastIndexOf(".");
   const ext = dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "";
-  if (!(ALLOWED_ATTACHMENT_EXTENSIONS as readonly string[]).includes(ext)) {
-    return { ok: false, error: "Allowed formats: PNG, JPG, WEBP, GIF, MP4, WEBM." };
-  }
   const previewKind: AttachmentPreviewKind =
-    ext === "mp4" || ext === "webm" ? "video" : "image";
+    ext === "mp4" || ext === "webm"
+      ? "video"
+      : ["png", "jpg", "jpeg", "webp", "gif"].includes(ext)
+      ? "image"
+      : "file";
   return { ok: true, fileName, previewKind };
+}
+
+export function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function getAttachmentExtensionBadge(fileName: string): string {
+  const dotIdx = fileName.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? fileName.slice(dotIdx + 1).trim().toUpperCase() : "";
+  return ext ? ext.slice(0, 8) : "FILE";
 }
 
 export function validateAvatarPath(filePath: string): AttachmentValidationResult {

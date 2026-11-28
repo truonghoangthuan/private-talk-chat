@@ -21,6 +21,9 @@ pub enum NotificationPrivacyMode {
 pub struct DesktopPreferences {
     pub notification_privacy: NotificationPrivacyMode,
     pub close_to_tray: bool,
+    pub lock_on_windows_lock: bool,
+    pub idle_lock_minutes: u32,
+    pub notification_sound_enabled: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -28,8 +31,15 @@ impl Default for DesktopPreferences {
         Self {
             notification_privacy: NotificationPrivacyMode::Sealed,
             close_to_tray: true,
+            lock_on_windows_lock: true,
+            idle_lock_minutes: 15,
+            notification_sound_enabled: true,
         }
     }
+}
+
+pub fn is_valid_idle_lock_minutes(minutes: u32) -> bool {
+    matches!(minutes, 0 | 5 | 15 | 30)
 }
 
 /// Resolves `%LOCALAPPDATA%\PrivateTalk\<profile_or_default>\preferences.json`.

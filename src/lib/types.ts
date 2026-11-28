@@ -71,11 +71,16 @@ export interface ConversationDto {
   updated_at: string;
 }
 
+export type AttachmentKind = "image" | "video" | "file";
+
 export interface MediaAttachmentDto {
   mime_type: string;
   file_name: string;
   size_bytes: number;
-  media_url: string;
+  kind: AttachmentKind;
+  is_executable: boolean;
+  /** Present only for inline media (`image` | `video`); strictly `null` for general `file` attachments. */
+  media_url: string | null;
 }
 
 export interface PastedAttachmentInput {
@@ -111,19 +116,27 @@ export interface ReactionSummaryDto {
 
 export type SessionRestoreStatus = "unauthenticated" | "locked" | "unlocked";
 
+export type ConversationAlertMode = "all" | "mentions_only" | "muted";
+
 export interface SessionRestoreDto {
   status: SessionRestoreStatus;
   profile: UserProfileDto | null;
   locked_username: string | null;
   locked_display_name: string | null;
   muted_conversation_ids: string[];
+  conversation_alert_modes: Record<string, ConversationAlertMode>;
 }
 
 export type NotificationPrivacyMode = "sealed" | "sender_only" | "full_preview";
 
+export type IdleLockMinutes = 0 | 5 | 15 | 30;
+
 export interface DesktopPreferencesDto {
   notification_privacy: NotificationPrivacyMode;
   close_to_tray: boolean;
+  lock_on_windows_lock: boolean;
+  idle_lock_minutes: IdleLockMinutes;
+  notification_sound_enabled: boolean;
 }
 
 export interface MessageDto {
@@ -138,6 +151,7 @@ export interface MessageDto {
   text: string | null;
   attachment: MediaAttachmentDto | null;
   reply_to: MessageReplyPreviewDto | null;
+  is_forwarded: boolean;
   is_pinned: boolean;
   pinned_at: string | null;
   pinned_by_display_name: string | null;
@@ -150,6 +164,49 @@ export interface MessageDto {
   reactions: ReactionSummaryDto[];
   /** Client-only optimistic placeholder flag; never serialized over IPC. */
   pending?: boolean;
+  /** Client-only offline outbox status; never serialized over IPC. */
+  outboxStatus?: OutboxStatus;
+  /** Client-only offline outbox error message; never serialized over IPC. */
+  outboxError?: string | null;
+}
+
+export interface SearchHitDto {
+  conversation_id: string;
+  message_id: string;
+  sender_id: string;
+  sender_display_name: string;
+  created_at: string;
+  snippet: string;
+  matched_file_name: string | null;
+}
+
+export interface SearchResultsDto {
+  hits: SearchHitDto[];
+  total_matches: number;
+  synced_conversations: number;
+}
+
+export type OutboxStatus = "queued" | "sending" | "failed";
+
+export interface OutboxItemDto {
+  client_id: string;
+  conversation_id: string;
+  text: string | null;
+  attachment_file_name: string | null;
+  reply_to_message_id: string | null;
+  status: OutboxStatus;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface RecoveryKeyStatusDto {
+  has_recovery_key: boolean;
+  updated_at: string | null;
+}
+
+export interface GeneratedRecoveryKeyDto {
+  recovery_key: string;
+  updated_at: string;
 }
 
 export interface PinnedMessageDto {

@@ -955,6 +955,7 @@ pub async fn conversation_leave_group_core(
 
     state.media_cache.remove_conversation(cid);
     state.media_descriptor_cache.remove_conversation(cid);
+    state.search_index.remove_conversation(cid);
 
     let prefix = format!("{cid}:");
     state

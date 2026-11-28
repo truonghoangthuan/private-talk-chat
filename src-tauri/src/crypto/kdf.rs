@@ -63,3 +63,108 @@ pub fn derive_key_wrapping_key(
 
     Ok(wrapping_key)
 }
+
+const RECOVERY_AUTH_SALT_PREFIX: &[u8] = b"privatetalk-recovery-auth-v1:";
+const RECOVERY_AUTH_INFO: &[u8] = b"recovery-auth";
+const RECOVERY_WRAP_INFO: &[u8] = b"recovery-key-wrap";
+const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+pub fn generate_recovery_key() -> (Zeroizing<[u8; 20]>, Zeroizing<String>) {
+    use rand_core::{OsRng, RngCore};
+    let mut bytes = Zeroizing::new([0u8; 20]);
+    OsRng.fill_bytes(&mut *bytes);
+
+    let mut chars = String::with_capacity(39);
+    let mut bit_buf: u16 = 0;
+    let mut bits_in_buf: u8 = 0;
+    let mut char_idx = 0usize;
+    for &b in bytes.iter() {
+        bit_buf = (bit_buf << 8) | u16::from(b);
+        bits_in_buf += 8;
+        while bits_in_buf >= 5 {
+            bits_in_buf -= 5;
+            let idx = ((bit_buf >> bits_in_buf) & 0x1F) as usize;
+            if char_idx > 0 && char_idx % 4 == 0 {
+                chars.push('-');
+            }
+            chars.push(CROCKFORD_ALPHABET[idx] as char);
+            char_idx += 1;
+        }
+    }
+    (bytes, Zeroizing::new(chars))
+}
+
+pub fn parse_recovery_key(input: &str) -> Result<Zeroizing<[u8; 20]>, CryptoError> {
+    let mut values = [0u8; 32];
+    let mut count = 0usize;
+    for ch in input.chars() {
+        if ch == '-' || ch.is_whitespace() {
+            continue;
+        }
+        let upper = ch.to_ascii_uppercase();
+        let norm = match upper {
+            'O' => '0',
+            'I' | 'L' => '1',
+            other => other,
+        };
+        let pos = CROCKFORD_ALPHABET
+            .iter()
+            .position(|&c| c as char == norm)
+            .ok_or(CryptoError::VerificationFailed)?;
+        if count >= 32 {
+            return Err(CryptoError::VerificationFailed);
+        }
+        values[count] = pos as u8;
+        count += 1;
+    }
+    if count != 32 {
+        return Err(CryptoError::VerificationFailed);
+    }
+
+    let mut out = Zeroizing::new([0u8; 20]);
+    let mut bit_buf: u16 = 0;
+    let mut bits_in_buf: u8 = 0;
+    let mut out_idx = 0usize;
+    for v in values {
+        bit_buf = (bit_buf << 5) | u16::from(v);
+        bits_in_buf += 5;
+        if bits_in_buf >= 8 {
+            bits_in_buf -= 8;
+            out[out_idx] = (bit_buf >> bits_in_buf) as u8;
+            out_idx += 1;
+        }
+    }
+    Ok(out)
+}
+
+pub fn derive_recovery_auth_token(
+    username: &str,
+    recovery_bytes: &[u8; 20],
+) -> Result<Zeroizing<String>, CryptoError> {
+    let normalized = username.trim().to_ascii_lowercase();
+    let mut hasher = Sha256::new();
+    hasher.update(RECOVERY_AUTH_SALT_PREFIX);
+    hasher.update(normalized.as_bytes());
+    let digest = hasher.finalize();
+
+    let hk = Hkdf::<Sha256>::new(Some(&digest[..16]), recovery_bytes);
+    let mut token_bytes = Zeroizing::new([0u8; 32]);
+    hk.expand(RECOVERY_AUTH_INFO, &mut *token_bytes)
+        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+
+    Ok(Zeroizing::new(hex::encode(&*token_bytes)))
+}
+
+pub fn derive_recovery_wrapping_key(
+    recovery_bytes: &[u8; 20],
+    recovery_kdf_salt: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    if recovery_kdf_salt.len() != KDF_SALT_LEN {
+        return Err(CryptoError::InvalidKeyLength);
+    }
+    let hk = Hkdf::<Sha256>::new(Some(recovery_kdf_salt), recovery_bytes);
+    let mut wrapping_key = Zeroizing::new([0u8; 32]);
+    hk.expand(RECOVERY_WRAP_INFO, &mut *wrapping_key)
+        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+    Ok(wrapping_key)
+}

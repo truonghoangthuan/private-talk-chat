@@ -84,6 +84,8 @@ fn sample_session(user_id: Uuid, access_token: String, refresh_token: String) ->
         wrapped_priv_keys: None,
         kdf_salt: None,
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
     }
 }
 

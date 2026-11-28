@@ -198,7 +198,7 @@ async fn muted_unread_exclusion_and_locked_sealed_notification_override() {
     let sess_before = alice_state.ensure_active_session().await.unwrap();
     assert_eq!(compute_total_unread(&alice_state, &sess_before).await.unwrap(), 1);
 
-    preferences_update_core(&alice_state, None, None, Some(vec![conv.id.clone()]))
+    preferences_update_core(&alice_state, None, None, None, None, None, Some(vec![conv.id.clone()]), None)
         .await
         .unwrap();
     let sess_after = alice_state.ensure_active_session().await.unwrap();
@@ -293,6 +293,8 @@ fn make_locked_session_with_avatar(
         wrapped_priv_keys: Some(wrapped),
         kdf_salt: Some(salt.to_vec()),
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
     }
 }
 

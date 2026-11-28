@@ -1,20 +1,21 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { AtSign, Check, Copy, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus, Trash2, X } from "lucide-react";
+import { AlertTriangle, AtSign, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus, Trash2, X } from "lucide-react";
+import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto } from "../../lib/types";
 import { CURATED_REACTION_EMOJIS, QUICK_REACTION_EMOJIS } from "../../lib/reactions";
 import {
+  formatAttachmentSize,
   formatClockTime,
   formatFullMessageTimestamp,
   formatMessageTimestamp,
+  getAttachmentExtensionBadge,
   getMessageCopyText,
   messageMentionsUser,
   resolveMessageBubbleEscapeAction,
   shouldSubmitMessageEditOnKeyDown,
-  splitMessageTextIntoFormatSegments,
-  splitMessageTextIntoLinkSegments,
-  splitTextForSearchHighlight,
 } from "../../lib/ui-polish";
 import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
+import { FormattedMessageText } from "./FormattedMessageText";
 import { MediaViewer } from "./MediaViewer";
 
 interface MessageBubbleProps {
@@ -39,6 +40,12 @@ interface MessageBubbleProps {
   isAutoEdit?: boolean;
   /** Called once `isAutoEdit` has been consumed, so the parent can clear it and avoid re-triggering. */
   onAutoEditConsumed?: () => void;
+  onRetryOutbox?: (clientId: string) => void;
+  onCancelOutbox?: (clientId: string) => void;
+  selectionMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (messageId: string) => void;
+  onForwardMessage?: (message: MessageDto) => void;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -58,6 +65,12 @@ export const MessageBubble = memo(function MessageBubble({
   onJumpToMessage,
   isAutoEdit = false,
   onAutoEditConsumed,
+  onRetryOutbox,
+  onCancelOutbox,
+  selectionMode = false,
+  isSelected = false,
+  onToggleSelect,
+  onForwardMessage,
 }: MessageBubbleProps) {
   const [editing, setEditing] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -69,6 +82,9 @@ export const MessageBubble = memo(function MessageBubble({
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [showAllReactions, setShowAllReactions] = useState(false);
+  const [savingFile, setSavingFile] = useState(false);
+  const [confirmExecSave, setConfirmExecSave] = useState(false);
+  const [fileSaveError, setFileSaveError] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const reactionPickerRef = useRef<HTMLDivElement | null>(null);
 
@@ -153,22 +169,6 @@ export const MessageBubble = memo(function MessageBubble({
     () => !isOwn && messageMentionsUser(message.text, currentUsername),
     [isOwn, message.text, currentUsername]
   );
-
-  const parsedTextSegments = useMemo(() => {
-    if (!message.text) return null;
-    return splitMessageTextIntoLinkSegments(message.text).map((segment) => {
-      if (segment.isLink) {
-        return { kind: "link" as const, text: segment.text };
-      }
-      return {
-        kind: "text" as const,
-        formatSegments: splitMessageTextIntoFormatSegments(segment.text).map((fseg) => ({
-          ...fseg,
-          highlighted: splitTextForSearchHighlight(fseg.text, searchQuery),
-        })),
-      };
-    });
-  }, [message.text, searchQuery]);
 
   const submitEdit = async () => {
     const trimmed = draftText.trim();
@@ -293,6 +293,26 @@ export const MessageBubble = memo(function MessageBubble({
       icon: message.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />,
       onSelect: () => void onTogglePin(message),
     },
+    ...(onForwardMessage
+      ? [
+          {
+            id: "forward",
+            label: "Forward",
+            icon: <Forward className="w-3.5 h-3.5" />,
+            onSelect: () => onForwardMessage(message),
+          },
+        ]
+      : []),
+    ...(onToggleSelect
+      ? [
+          {
+            id: "select",
+            label: isSelected ? "Deselect" : "Select",
+            icon: <Check className="w-3.5 h-3.5" />,
+            onSelect: () => onToggleSelect(message.id),
+          },
+        ]
+      : []),
     ...(isOwn && message.text
       ? [
           {
@@ -319,13 +339,15 @@ export const MessageBubble = memo(function MessageBubble({
       : []),
   ];
 
+  const isOutbox = Boolean(message.outboxStatus);
+
   return (
     <div
       id={`msg-${message.id}`}
       tabIndex={0}
       onKeyDown={handleBubbleKeyDown}
       onContextMenu={(e) => {
-        if (editing || message.pending) return;
+        if (editing || message.pending || isOutbox) return;
         e.preventDefault();
         setMenuPos({ x: e.clientX, y: e.clientY });
       }}
@@ -338,6 +360,15 @@ export const MessageBubble = memo(function MessageBubble({
       )}
 
       <div className="flex items-end gap-1.5 max-w-[75%]">
+        {selectionMode && onToggleSelect && !isOutbox && (
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={() => onToggleSelect(message.id)}
+            aria-label="Select message"
+            className="mb-2 w-4 h-4 accent-[var(--accent-primary)] cursor-pointer shrink-0"
+          />
+        )}
         {!isOwn && (
           <div className="w-7 shrink-0 flex justify-center">
             {!isGroupedWithNext &&
@@ -358,7 +389,7 @@ export const MessageBubble = memo(function MessageBubble({
               ))}
           </div>
         )}
-        {isOwn && !editing && !message.pending && (
+        {isOwn && !editing && !message.pending && !isOutbox && (
           <div
             className={`${
               confirmingRemove ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
@@ -516,6 +547,16 @@ export const MessageBubble = memo(function MessageBubble({
             </form>
           ) : (
             <>
+              {message.is_forwarded && (
+                <div
+                  className={`mb-1 inline-flex items-center gap-1 text-[10px] font-medium italic ${
+                    isOwn ? "text-white/80" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  <Forward className="w-3 h-3" />
+                  <span>Forwarded</span>
+                </div>
+              )}
               {message.reply_to && (
                 <button
                   type="button"
@@ -546,67 +587,123 @@ export const MessageBubble = memo(function MessageBubble({
                   </div>
                 </button>
               )}
-              {parsedTextSegments && (
-                <p className="whitespace-pre-wrap break-words select-text">
-                  {parsedTextSegments.map((segment, i) =>
-                    segment.kind === "link" ? (
-                      <a
-                        key={i}
-                        href={segment.text}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className={`underline underline-offset-2 [overflow-wrap:break-word] ${
-                          isOwn ? "text-white hover:text-white/80" : "text-[var(--accent-text)] hover:opacity-80"
-                        }`}
-                      >
-                        {segment.text}
-                      </a>
-                    ) : (
-                      <span key={i}>
-                        {segment.formatSegments.map((fseg, k) => {
-                          const highlighted = fseg.highlighted.map((hseg, j) =>
-                            hseg.isMatch ? (
-                              <mark
-                                key={j}
-                                className="rounded-sm px-0.5 bg-[#F59E0B] text-[#1A1A1A]"
-                              >
-                                {hseg.text}
-                              </mark>
-                            ) : (
-                              <span key={j}>{hseg.text}</span>
-                            )
-                          );
-                          const formatClassName = [
-                            fseg.bold && "font-semibold",
-                            fseg.italic && "italic",
-                            fseg.strikethrough && "line-through",
-                            fseg.code &&
-                              `font-mono text-[0.85em] px-1 py-0.5 rounded ${
-                                isOwn ? "bg-black/20" : "bg-[var(--bg-canvas)]"
-                              }`,
-                          ]
-                            .filter(Boolean)
-                            .join(" ");
-                          return (
-                            <span key={k} className={formatClassName || undefined}>
-                              {highlighted}
-                            </span>
-                          );
-                        })}
-                      </span>
-                    )
-                  )}
-                </p>
-              )}
-              {message.attachment && (
-                <MediaViewer
-                  conversationId={message.conversation_id}
-                  messageId={message.id}
-                  attachment={message.attachment}
+              {message.text && (
+                <FormattedMessageText
+                  text={message.text}
+                  searchQuery={searchQuery}
                   isOwn={isOwn}
                 />
               )}
+              {message.attachment &&
+                (message.attachment.kind === "file" ? (
+                  <div
+                    className={`mt-1.5 rounded-xl border px-3 py-2.5 max-w-xs ${
+                      isOwn
+                        ? "border-white/25 bg-black/20 text-white"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                          isOwn ? "bg-white/15" : "bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
+                        }`}
+                      >
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium truncate" title={message.attachment.file_name}>
+                          {message.attachment.file_name}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5 text-[10px] opacity-80">
+                          <span className="px-1.5 py-0.2 rounded bg-black/15 font-mono uppercase">
+                            {getAttachmentExtensionBadge(message.attachment.file_name)}
+                          </span>
+                          <span>{formatAttachmentSize(message.attachment.size_bytes)}</span>
+                          {message.attachment.is_executable && (
+                            <span className="inline-flex items-center gap-0.5 text-[#F59E0B] font-semibold">
+                              <AlertTriangle className="w-3 h-3" />
+                              Executable
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingFile}
+                        onClick={async () => {
+                          if (message.attachment?.is_executable && !confirmExecSave) {
+                            setConfirmExecSave(true);
+                            return;
+                          }
+                          setConfirmExecSave(false);
+                          setFileSaveError(null);
+                          setSavingFile(true);
+                          try {
+                            await tauriClient.messageSaveAttachment(message.conversation_id, message.id);
+                          } catch (err) {
+                            setFileSaveError(extractErrorMessage(err));
+                          } finally {
+                            setSavingFile(false);
+                          }
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors disabled:opacity-50 ${
+                          isOwn
+                            ? "bg-white/20 hover:bg-white/30 text-white"
+                            : "bg-[var(--accent-primary)] hover:opacity-90 text-white"
+                        }`}
+                        title="Save encrypted file to disk"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{savingFile ? "Saving..." : "Save"}</span>
+                      </button>
+                    </div>
+                    {confirmExecSave && (
+                      <div className="mt-2 pt-2 border-t border-white/15 text-[11px] flex flex-col gap-1.5">
+                        <span className="text-[#F59E0B] font-medium">
+                          Executable file ({message.attachment.file_name}). Only save files from trusted senders.
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setConfirmExecSave(false);
+                              setFileSaveError(null);
+                              setSavingFile(true);
+                              try {
+                                await tauriClient.messageSaveAttachment(message.conversation_id, message.id);
+                              } catch (err) {
+                                setFileSaveError(extractErrorMessage(err));
+                              } finally {
+                                setSavingFile(false);
+                              }
+                            }}
+                            className="px-2 py-1 rounded bg-[#F59E0B] text-[#1A1A1A] font-semibold hover:opacity-90"
+                          >
+                            Confirm Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmExecSave(false)}
+                            className="px-2 py-1 rounded bg-black/20 hover:bg-black/30"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {fileSaveError && (
+                      <div className="mt-1.5 text-[11px] text-[#EF4444]">{fileSaveError}</div>
+                    )}
+                  </div>
+                ) : (
+                  <MediaViewer
+                    conversationId={message.conversation_id}
+                    messageId={message.id}
+                    attachment={message.attachment}
+                    isOwn={isOwn}
+                  />
+                ))}
             </>
           )}
         </div>
@@ -728,10 +825,37 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
       )}
 
-      {(!isGroupedWithNext || message.is_edited || message.is_pinned || mentionsMe || message.seen_by.length > 0 || message.pending) && (
-        <div className={`mt-1 flex items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
+      {(!isGroupedWithNext || message.is_edited || message.is_pinned || mentionsMe || message.seen_by.length > 0 || message.pending || message.outboxStatus) && (
+        <div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
           {!isGroupedWithNext && <span title={fullTimestamp}>{timestampDisplay}</span>}
-          {message.pending && <span className="italic opacity-80">Sending...</span>}
+          {message.outboxStatus === "queued" && <span className="italic opacity-80">Queued (offline)</span>}
+          {message.outboxStatus === "sending" && <span className="italic opacity-80">Sending...</span>}
+          {message.outboxStatus === "failed" && (
+            <span className="inline-flex items-center gap-1.5 text-[#EF4444]">
+              <span className="font-medium">
+                Failed{message.outboxError ? `: ${message.outboxError}` : ""}
+              </span>
+              {onRetryOutbox && (
+                <button
+                  type="button"
+                  onClick={() => onRetryOutbox(message.id)}
+                  className="px-1.5 py-0.5 rounded bg-[#EF4444]/15 hover:bg-[#EF4444]/25 font-semibold"
+                >
+                  Retry
+                </button>
+              )}
+              {onCancelOutbox && (
+                <button
+                  type="button"
+                  onClick={() => onCancelOutbox(message.id)}
+                  className="px-1.5 py-0.5 rounded bg-black/10 hover:bg-black/20 text-[var(--text-muted)]"
+                >
+                  Cancel
+                </button>
+              )}
+            </span>
+          )}
+          {message.pending && !message.outboxStatus && <span className="italic opacity-80">Sending...</span>}
           {message.is_edited && <span className="italic">Edited</span>}
           {message.is_pinned && (
             <span className="inline-flex items-center gap-1 text-[var(--accent-text)] font-medium">

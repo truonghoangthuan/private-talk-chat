@@ -7,13 +7,18 @@ use serde::Deserialize;
 use tauri::{AppHandle, Runtime, State};
 use zeroize::Zeroizing;
 
-use crate::crypto::kdf::{derive_key_wrapping_key, derive_supabase_auth_password};
+use crate::crypto::kdf::{
+    derive_key_wrapping_key, derive_recovery_auth_token, derive_recovery_wrapping_key,
+    derive_supabase_auth_password, generate_recovery_key, parse_recovery_key,
+};
 use crate::crypto::keys::{
     compute_identity_fingerprint, generate_kdf_salt, unwrap_private_key_bundle,
-    wrap_private_key_bundle, IdentityKeyPair,
+    unwrap_recovery_private_key_bundle, wrap_private_key_bundle, wrap_recovery_private_key_bundle,
+    IdentityKeyPair,
 };
 use crate::platform::dpapi::{
-    delete_session_at_path, load_session_from_path, save_session_to_path, DpapiProtectedSession,
+    delete_session_at_path, load_session_from_path, save_session_to_path, ConversationAlertMode,
+    DpapiProtectedSession,
 };
 use crate::platform::taskbar::update_taskbar_unread_badge;
 use crate::supabase::auth::jwt_is_expiring;
@@ -21,8 +26,8 @@ use crate::supabase::{ProfileKeyBackupRow, ProfileRow, SupabaseError};
 
 use super::{
     connect_realtime_for_session, profile_to_dto, refresh_taskbar_badge, resolve_avatar_url,
-    validate_display_name, validate_username, AppError, AppState, SessionRestoreDto,
-    SessionRestoreStatus, UserProfileDto,
+    validate_display_name, validate_username, AppError, AppState, GeneratedRecoveryKeyDto,
+    RecoveryKeyStatusDto, SessionRestoreDto, SessionRestoreStatus, UserProfileDto,
 };
 
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024; // 5 MB (5,242,880 bytes)
@@ -130,6 +135,12 @@ pub async fn auth_register_core(
         wrapped_priv_keys: wrapped_priv_keys.clone(),
         kdf_salt: kdf_salt.to_vec(),
         updated_at: now,
+        recovery_wrapped_priv_keys: None,
+        recovery_kdf_salt: None,
+        recovery_auth_hash: None,
+        recovery_updated_at: None,
+        recovery_failed_attempts: 0,
+        recovery_locked_until: None,
     };
 
     state
@@ -155,6 +166,8 @@ pub async fn auth_register_core(
         wrapped_priv_keys: Some(wrapped_priv_keys),
         kdf_salt: Some(kdf_salt.to_vec()),
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
     };
 
     let session_path = state.session_path.clone();
@@ -229,6 +242,8 @@ pub async fn auth_login_core(
         wrapped_priv_keys: Some(backup.wrapped_priv_keys),
         kdf_salt: Some(backup.kdf_salt),
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
     };
 
     let session_path = state.session_path.clone();
@@ -270,6 +285,25 @@ async fn try_refresh_restored_session(
     Ok(())
 }
 
+fn alert_modes_dto(restored: &DpapiProtectedSession) -> HashMap<String, ConversationAlertMode> {
+    restored
+        .conversation_alert_modes
+        .iter()
+        .map(|(cid, mode)| (cid.to_string(), *mode))
+        .collect()
+}
+
+fn unauthenticated_restore_dto() -> SessionRestoreDto {
+    SessionRestoreDto {
+        status: SessionRestoreStatus::Unauthenticated,
+        profile: None,
+        locked_username: None,
+        locked_display_name: None,
+        muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+    }
+}
+
 fn cached_profile_dto(restored: &DpapiProtectedSession) -> UserProfileDto {
     let keys = IdentityKeyPair::from_private_bytes(
         restored.x25519_private_key,
@@ -308,16 +342,14 @@ pub async fn auth_restore_session_state_core(
 
     let mut restored = match loaded {
         Some(s) => s,
-        None => {
-            return Ok(SessionRestoreDto {
-                status: SessionRestoreStatus::Unauthenticated,
-                profile: None,
-                locked_username: None,
-                locked_display_name: None,
-                muted_conversation_ids: Vec::new(),
-            })
-        }
+        None => return Ok(unauthenticated_restore_dto()),
     };
+
+    for entry in &mut restored.outbox {
+        if entry.status == crate::platform::dpapi::OutboxStatus::Sending {
+            entry.status = crate::platform::dpapi::OutboxStatus::Queued;
+        }
+    }
 
     if restored.is_locked {
         let dto = SessionRestoreDto {
@@ -326,6 +358,7 @@ pub async fn auth_restore_session_state_core(
             locked_username: Some(restored.username.clone()),
             locked_display_name: Some(restored.display_name.clone()),
             muted_conversation_ids: Vec::new(),
+            conversation_alert_modes: HashMap::new(),
         };
         *state.session.lock().expect("session mutex") = Some(restored);
         return Ok(dto);
@@ -336,6 +369,7 @@ pub async fn auth_restore_session_state_core(
         .iter()
         .map(ToString::to_string)
         .collect();
+    let alert_modes = alert_modes_dto(&restored);
 
     if jwt_is_expiring(&restored.supabase_access_token, 60) {
         if let Err(SupabaseError::AuthRejected(_)) =
@@ -350,13 +384,7 @@ pub async fn auth_restore_session_state_core(
                 let _ = delete_session_at_path(&session_path);
             })
             .await;
-            return Ok(SessionRestoreDto {
-                status: SessionRestoreStatus::Unauthenticated,
-                profile: None,
-                locked_username: None,
-                locked_display_name: None,
-                muted_conversation_ids: Vec::new(),
-            });
+            return Ok(unauthenticated_restore_dto());
         }
     }
 
@@ -384,13 +412,7 @@ pub async fn auth_restore_session_state_core(
                             let _ = delete_session_at_path(&session_path);
                         })
                         .await;
-                        return Ok(SessionRestoreDto {
-                            status: SessionRestoreStatus::Unauthenticated,
-                            profile: None,
-                            locked_username: None,
-                            locked_display_name: None,
-                            muted_conversation_ids: Vec::new(),
-                        });
+                        return Ok(unauthenticated_restore_dto());
                     }
                     Err(_) => {
                         let dto = cached_profile_dto(&restored);
@@ -401,6 +423,7 @@ pub async fn auth_restore_session_state_core(
                             locked_username: None,
                             locked_display_name: None,
                             muted_conversation_ids: muted_ids,
+                            conversation_alert_modes: alert_modes,
                         });
                     }
                 },
@@ -414,13 +437,7 @@ pub async fn auth_restore_session_state_core(
                         let _ = delete_session_at_path(&session_path);
                     })
                     .await;
-                    return Ok(SessionRestoreDto {
-                        status: SessionRestoreStatus::Unauthenticated,
-                        profile: None,
-                        locked_username: None,
-                        locked_display_name: None,
-                        muted_conversation_ids: Vec::new(),
-                    });
+                    return Ok(unauthenticated_restore_dto());
                 }
                 Err(_) => {
                     let dto = cached_profile_dto(&restored);
@@ -431,6 +448,7 @@ pub async fn auth_restore_session_state_core(
                         locked_username: None,
                         locked_display_name: None,
                         muted_conversation_ids: muted_ids,
+                        conversation_alert_modes: alert_modes,
                     });
                 }
             }
@@ -444,6 +462,7 @@ pub async fn auth_restore_session_state_core(
                 locked_username: None,
                 locked_display_name: None,
                 muted_conversation_ids: muted_ids,
+                conversation_alert_modes: alert_modes,
             });
         }
     };
@@ -455,6 +474,7 @@ pub async fn auth_restore_session_state_core(
         locked_username: None,
         locked_display_name: None,
         muted_conversation_ids: muted_ids,
+        conversation_alert_modes: alert_modes,
     })
 }
 
@@ -472,8 +492,10 @@ pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
     state.realtime.disconnect();
     state.media_cache.clear();
     state.media_descriptor_cache.clear();
+    state.search_index.clear();
     state.profile_cache.clear();
     state.avatar_cache.clear();
+    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let session_arc = std::sync::Arc::clone(&state.session);
     let session_path = state.session_path.clone();
@@ -593,10 +615,15 @@ pub async fn auth_register<R: Runtime>(
     if let Ok(sess) = state.active_session() {
         connect_realtime_for_session(&app, &state, &sess);
         refresh_taskbar_badge(&app, &state).await;
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri::Manager;
+            let st = app_clone.state::<AppState>();
+            let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+        });
     }
     Ok(dto)
 }
-
 #[tauri::command]
 pub async fn auth_login<R: Runtime>(
     app: AppHandle<R>,
@@ -608,10 +635,15 @@ pub async fn auth_login<R: Runtime>(
     if let Ok(sess) = state.active_session() {
         connect_realtime_for_session(&app, &state, &sess);
         refresh_taskbar_badge(&app, &state).await;
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri::Manager;
+            let st = app_clone.state::<AppState>();
+            let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+        });
     }
     Ok(dto)
 }
-
 #[tauri::command]
 pub async fn auth_restore_session<R: Runtime>(
     app: AppHandle<R>,
@@ -623,6 +655,12 @@ pub async fn auth_restore_session<R: Runtime>(
             if let Ok(sess) = state.active_session() {
                 connect_realtime_for_session(&app, &state, &sess);
                 refresh_taskbar_badge(&app, &state).await;
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    use tauri::Manager;
+                    let st = app_clone.state::<AppState>();
+                    let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+                });
             }
         }
         SessionRestoreStatus::Locked => {
@@ -708,11 +746,42 @@ pub async fn avatar_preview_file(
     avatar_preview_file_core(&state, &file_path).await
 }
 
+/// Synchronously zeroizes all in-RAM private/epoch keys and clears transient caches
+/// so OS lock events (`Win+L` / suspend) seal the vault in <500 ms before async DPAPI persistence.
+pub fn seal_session_keys_immediately(state: &AppState) -> bool {
+    use zeroize::Zeroize;
+    state.media_cache.clear();
+    state.media_descriptor_cache.clear();
+    state.search_index.clear();
+    state.profile_cache.clear();
+    state.avatar_cache.clear();
+    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
+    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
+
+    let mut guard = state.session.lock().expect("session mutex");
+    let Some(cur) = guard.as_mut() else {
+        return false;
+    };
+    if cur.is_locked {
+        return false;
+    }
+    cur.x25519_private_key.zeroize();
+    cur.ed25519_private_key.zeroize();
+    for key in cur.cached_epoch_keys.values_mut() {
+        key.zeroize();
+    }
+    cur.cached_epoch_keys.clear();
+    cur.is_locked = true;
+    true
+}
+
 pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDto, AppError> {
     state.media_cache.clear();
     state.media_descriptor_cache.clear();
+    state.search_index.clear();
     state.profile_cache.clear();
     state.avatar_cache.clear();
+    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
 
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let session_arc = std::sync::Arc::clone(&state.session);
@@ -748,6 +817,7 @@ pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDt
         locked_username: Some(username),
         locked_display_name: Some(display_name),
         muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
     })
 }
 
@@ -778,12 +848,14 @@ pub async fn auth_unlock_session_core(
             .iter()
             .map(ToString::to_string)
             .collect();
+        let alert_modes = alert_modes_dto(&current);
         return Ok(SessionRestoreDto {
             status: SessionRestoreStatus::Unlocked,
             profile: Some(profile),
             locked_username: None,
             locked_display_name: None,
             muted_conversation_ids: muted,
+            conversation_alert_modes: alert_modes,
         });
     };
 
@@ -802,6 +874,11 @@ pub async fn auth_unlock_session_core(
             cur.x25519_private_key = keys.x25519_private;
             cur.ed25519_private_key = keys.ed25519_private;
             cur.is_locked = false;
+            for entry in &mut cur.outbox {
+                if entry.status == crate::platform::dpapi::OutboxStatus::Sending {
+                    entry.status = crate::platform::dpapi::OutboxStatus::Queued;
+                }
+            }
         })
         .await?
         .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
@@ -839,6 +916,7 @@ pub async fn auth_unlock_session_core(
         .iter()
         .map(ToString::to_string)
         .collect();
+    let alert_modes = alert_modes_dto(&updated);
     let dto = cached_profile_dto(&updated);
     let profile_dto = match state
         .supabase
@@ -883,6 +961,7 @@ pub async fn auth_unlock_session_core(
         locked_username: None,
         locked_display_name: None,
         muted_conversation_ids: muted_ids,
+        conversation_alert_modes: alert_modes,
     })
 }
 
@@ -903,6 +982,285 @@ pub async fn auth_unlock_session<R: Runtime>(
     password: String,
 ) -> Result<SessionRestoreDto, AppError> {
     let dto = auth_unlock_session_core(&state, &password).await?;
+    if let Ok(sess) = state.active_session() {
+        connect_realtime_for_session(&app, &state, &sess);
+        refresh_taskbar_badge(&app, &state).await;
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri::Manager;
+            let st = app_clone.state::<AppState>();
+            let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+        });
+    }
+    Ok(dto)
+}
+
+async fn verify_current_password_against_session(
+    sess: &DpapiProtectedSession,
+    current_password: &str,
+) -> Result<IdentityKeyPair, AppError> {
+    if current_password.is_empty() {
+        return Err(AppError::new("INVALID_CREDENTIALS", "Current password is required."));
+    }
+    let (Some(wrapped), Some(salt)) = (
+        sess.wrapped_priv_keys.clone(),
+        sess.kdf_salt.clone(),
+    ) else {
+        return Err(AppError::new(
+            "INVALID_CREDENTIALS",
+            "Missing local key backup; please sign out and sign back in.",
+        ));
+    };
+    let pw = current_password.to_string();
+    tokio::task::spawn_blocking(move || {
+        let wrapping_key = derive_key_wrapping_key(&pw, &salt)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+        unwrap_private_key_bundle(&wrapped, &wrapping_key)
+            .map_err(|_| AppError::new("INVALID_CREDENTIALS", "Current password is incorrect."))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))?
+}
+
+pub async fn auth_change_password_core(
+    state: &AppState,
+    current_password: &str,
+    new_password: &str,
+) -> Result<(), AppError> {
+    let sess = state.ensure_active_session().await?;
+    validate_password(new_password)?;
+    let keys = verify_current_password_against_session(&sess, current_password).await?;
+
+    let uname = sess.username.clone();
+    let old_pw = current_password.to_string();
+    let new_pw = new_password.to_string();
+    let (old_auth_pw, new_auth_pw, new_salt, new_wrapped) =
+        tokio::task::spawn_blocking(move || {
+            let old_auth_pw = derive_supabase_auth_password(&uname, &old_pw)
+                .map(Zeroizing::new)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))?;
+            let new_auth_pw = derive_supabase_auth_password(&uname, &new_pw)
+                .map(Zeroizing::new)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))?;
+            let new_salt = generate_kdf_salt();
+            let wrapping_key = derive_key_wrapping_key(&new_pw, &new_salt)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+            let new_wrapped = wrap_private_key_bundle(&keys, &wrapping_key)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Private key wrapping failed"))?;
+            Ok::<_, AppError>((old_auth_pw, new_auth_pw, new_salt.to_vec(), new_wrapped))
+        })
+        .await
+        .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
+
+    state
+        .supabase
+        .auth_update_password(&sess.supabase_access_token, sess.user_id, &new_auth_pw)
+        .await?;
+
+    if let Err(err) = state
+        .supabase
+        .update_profile_key_backup(
+            &sess.supabase_access_token,
+            sess.user_id,
+            &new_wrapped,
+            &new_salt,
+        )
+        .await
+    {
+        let _ = state
+            .supabase
+            .auth_update_password(&sess.supabase_access_token, sess.user_id, &old_auth_pw)
+            .await;
+        return Err(AppError::from(err));
+    }
+
+    state
+        .mutate_session_for_user(sess.user_id, move |cur| {
+            cur.wrapped_priv_keys = Some(new_wrapped);
+            cur.kdf_salt = Some(new_salt);
+        })
+        .await?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn auth_change_password(
+    state: State<'_, AppState>,
+    current_password: String,
+    new_password: String,
+) -> Result<(), AppError> {
+    auth_change_password_core(&state, &current_password, &new_password).await
+}
+
+pub async fn auth_recovery_key_status_core(
+    state: &AppState,
+) -> Result<RecoveryKeyStatusDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let (has_recovery_key, updated_at) = state
+        .supabase
+        .rpc_get_recovery_key_status(&sess.supabase_access_token, sess.user_id)
+        .await?;
+    Ok(RecoveryKeyStatusDto {
+        has_recovery_key,
+        updated_at,
+    })
+}
+
+#[tauri::command]
+pub async fn auth_recovery_key_status(
+    state: State<'_, AppState>,
+) -> Result<RecoveryKeyStatusDto, AppError> {
+    auth_recovery_key_status_core(&state).await
+}
+
+pub async fn auth_generate_recovery_key_core(
+    state: &AppState,
+    current_password: &str,
+) -> Result<GeneratedRecoveryKeyDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let keys = verify_current_password_against_session(&sess, current_password).await?;
+
+    let uname = sess.username.clone();
+    let (formatted_key, rec_wrapped, rec_salt, rec_auth_token) =
+        tokio::task::spawn_blocking(move || {
+            let (rec_bytes, formatted) = generate_recovery_key();
+            let rec_salt = generate_kdf_salt();
+            let rec_wrap_key = derive_recovery_wrapping_key(&rec_bytes, &rec_salt)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery KDF failed"))?;
+            let rec_wrapped = wrap_recovery_private_key_bundle(&keys, &rec_wrap_key)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery key wrapping failed"))?;
+            let rec_auth_token = derive_recovery_auth_token(&uname, &rec_bytes)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery auth token failed"))?;
+            Ok::<_, AppError>((formatted, rec_wrapped, rec_salt.to_vec(), rec_auth_token))
+        })
+        .await
+        .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery generation task failed"))??;
+
+    let updated_at = state
+        .supabase
+        .rpc_set_recovery_key_backup(
+            &sess.supabase_access_token,
+            sess.user_id,
+            &rec_wrapped,
+            &rec_salt,
+            &rec_auth_token,
+        )
+        .await?;
+
+    Ok(GeneratedRecoveryKeyDto {
+        recovery_key: formatted_key.to_string(),
+        updated_at,
+    })
+}
+
+#[tauri::command]
+pub async fn auth_generate_recovery_key(
+    state: State<'_, AppState>,
+    current_password: String,
+) -> Result<GeneratedRecoveryKeyDto, AppError> {
+    auth_generate_recovery_key_core(&state, &current_password).await
+}
+
+pub async fn auth_recover_account_core(
+    state: &AppState,
+    username: &str,
+    recovery_key: &str,
+    new_password: &str,
+) -> Result<UserProfileDto, AppError> {
+    let username = validate_username(username)?;
+    validate_password(new_password)?;
+
+    let rec_bytes = parse_recovery_key(recovery_key).map_err(|_| {
+        AppError::new(
+            "INVALID_RECOVERY_KEY",
+            "Recovery key is invalid or account recovery is unavailable.",
+        )
+    })?;
+    let rec_auth_token = derive_recovery_auth_token(&username, &rec_bytes)
+        .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery auth derivation failed"))?;
+
+    let (_uid, rec_wrapped, rec_salt) = state
+        .supabase
+        .rpc_fetch_recovery_backup(&username, &rec_auth_token)
+        .await
+        .map_err(|err| match err {
+            SupabaseError::Forbidden(_) => AppError::new(
+                "RECOVERY_RATE_LIMITED",
+                "Too many failed recovery attempts. Try again in 15 minutes.",
+            ),
+            SupabaseError::AuthRejected(_) => AppError::new(
+                "INVALID_RECOVERY_KEY",
+                "Recovery key is invalid or account recovery is unavailable.",
+            ),
+            other => AppError::from(other),
+        })?;
+
+    let uname = username.clone();
+    let new_pw = new_password.to_string();
+    let (new_auth_pw, new_wrapped, new_salt) = tokio::task::spawn_blocking(move || {
+        let rec_wrap_key = derive_recovery_wrapping_key(&rec_bytes, &rec_salt)
+            .map_err(|_| AppError::new("INVALID_RECOVERY_KEY", "Recovery key is invalid."))?;
+        let keys = unwrap_recovery_private_key_bundle(&rec_wrapped, &rec_wrap_key).map_err(|_| {
+            AppError::new(
+                "INVALID_RECOVERY_KEY",
+                "Recovery key is invalid or backup integrity check failed.",
+            )
+        })?;
+        let new_salt = generate_kdf_salt();
+        let new_wrap_key = derive_key_wrapping_key(&new_pw, &new_salt)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+        let new_wrapped = wrap_private_key_bundle(&keys, &new_wrap_key)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Private key wrapping failed"))?;
+        let new_auth_pw = derive_supabase_auth_password(&uname, &new_pw)
+            .map(Zeroizing::new)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))?;
+        Ok::<_, AppError>((new_auth_pw, new_wrapped, new_salt.to_vec()))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery KDF task failed"))??;
+
+    state
+        .supabase
+        .rpc_complete_account_recovery(
+            &username,
+            &rec_auth_token,
+            &new_auth_pw,
+            &new_wrapped,
+            &new_salt,
+        )
+        .await
+        .map_err(|err| match err {
+            SupabaseError::Forbidden(_) => AppError::new(
+                "RECOVERY_RATE_LIMITED",
+                "Too many failed recovery attempts. Try again in 15 minutes.",
+            ),
+            SupabaseError::AuthRejected(_) => AppError::new(
+                "INVALID_RECOVERY_KEY",
+                "Recovery key is invalid or account recovery is unavailable.",
+            ),
+            other => AppError::from(other),
+        })?;
+
+    auth_login_core(
+        state,
+        LoginArgs {
+            username,
+            password: new_password.to_string(),
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn auth_recover_account<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    username: String,
+    recovery_key: String,
+    new_password: String,
+) -> Result<UserProfileDto, AppError> {
+    let dto = auth_recover_account_core(&state, &username, &recovery_key, &new_password).await?;
     if let Ok(sess) = state.active_session() {
         connect_realtime_for_session(&app, &state, &sess);
         refresh_taskbar_badge(&app, &state).await;

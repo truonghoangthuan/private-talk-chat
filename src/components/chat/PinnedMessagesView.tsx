@@ -4,6 +4,7 @@ import type { PinnedMessageDto } from "../../lib/types";
 import { formatPinnedTimestamp } from "../../lib/formatting";
 import { filterPinnedMessages } from "../../lib/ui-polish";
 import { MediaViewer } from "./MediaViewer";
+import { FormattedMessageText } from "./FormattedMessageText";
 
 interface PinnedMessagesViewProps {
   pinnedMessages: PinnedMessageDto[];
@@ -111,9 +112,9 @@ export function PinnedMessagesView({
             </div>
 
             {message.text && (
-              <p className="text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words select-text">
-                {message.text}
-              </p>
+              <div className="text-sm leading-relaxed text-[var(--text-primary)]">
+                <FormattedMessageText text={message.text} isOwn={false} />
+              </div>
             )}
 
             {message.attachment && (

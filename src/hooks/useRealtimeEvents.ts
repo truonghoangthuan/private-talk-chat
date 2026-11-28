@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
+import { playNotificationChime } from "../lib/sound";
 import { tauriClient } from "../lib/tauri-client";
 import type {
+  ConversationAlertMode,
   ConversationDto,
   MessageDto,
   PinnedMessageDto,
@@ -24,6 +26,9 @@ interface UseRealtimeEventsOptions {
   selectedConversationIdRef: React.MutableRefObject<string | null>;
   conversationsRef: React.MutableRefObject<ConversationDto[]>;
   mutedConversationIdsRef: React.MutableRefObject<string[]>;
+  conversationAlertModesRef?: React.MutableRefObject<Record<string, ConversationAlertMode>>;
+  notificationSoundEnabledRef?: React.MutableRefObject<boolean>;
+  isWindowFocusedRef?: React.MutableRefObject<boolean>;
   setOnlineUserIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setTypingByConv: React.Dispatch<React.SetStateAction<Record<string, TypingUserDto[]>>>;
   setMessages: React.Dispatch<React.SetStateAction<MessageDto[]>>;
@@ -41,6 +46,9 @@ export function useRealtimeEvents({
   selectedConversationIdRef,
   conversationsRef,
   mutedConversationIdsRef,
+  conversationAlertModesRef,
+  notificationSoundEnabledRef,
+  isWindowFocusedRef,
   setOnlineUserIds,
   setTypingByConv,
   setMessages,
@@ -82,9 +90,14 @@ export function useRealtimeEvents({
             msg,
             currentUser.id,
             activeConvId,
-            mutedConversationIdsRef.current
+            mutedConversationIdsRef.current,
+            conversationAlertModesRef?.current[msg.conversation_id],
+            currentUser.username
           )
         ) {
+          if (isWindowFocusedRef?.current && notificationSoundEnabledRef?.current) {
+            playNotificationChime();
+          }
           const conv = conversationsRef.current.find((c) => c.id === msg.conversation_id);
           if (conv) {
             setMessageToasts((prev) =>

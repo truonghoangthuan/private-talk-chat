@@ -17,6 +17,7 @@ function makeMessage(overrides: Partial<MessageDto> = {}): MessageDto {
     text: "Hello world",
     attachment: null,
     reply_to: null,
+    is_forwarded: false,
     is_pinned: false,
     pinned_at: null,
     pinned_by_display_name: null,

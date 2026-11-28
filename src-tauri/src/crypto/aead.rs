@@ -41,12 +41,18 @@ pub struct AttachmentMetadata {
     pub media_sha256: String,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EncryptedMessageEnvelope {
     pub text: Option<String>,
     pub attachment: Option<AttachmentMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_forwarded: bool,
 }
 
 #[derive(Debug, Clone)]

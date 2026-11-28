@@ -68,7 +68,7 @@ export function AppShell({ sidebar, stage, inspector }: AppShellProps) {
 
   return (
     <div
-      className={`flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none ${
+      className={`flex flex-1 min-h-0 w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none ${
         isResizing ? "cursor-col-resize" : ""
       }`}
     >

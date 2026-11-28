@@ -28,6 +28,7 @@ describe("PinnedMessagesView", () => {
               text: "Pinned note",
               attachment: null,
               reply_to: null,
+              is_forwarded: false,
               is_pinned: true,
               pinned_at: createdAt,
               pinned_by_display_name: "Alice",

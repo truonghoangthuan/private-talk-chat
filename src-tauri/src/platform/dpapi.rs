@@ -2,11 +2,46 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::PlatformError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationAlertMode {
+    #[default]
+    All,
+    MentionsOnly,
+    Muted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutboxStatus {
+    Queued,
+    Sending,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxEntry {
+    pub client_id: Uuid,
+    pub conversation_id: Uuid,
+    pub text: Option<String>,
+    pub attachment_path: Option<String>,
+    pub attachment_file_name: Option<String>,
+    #[serde(default)]
+    pub has_pasted_attachment: bool,
+    pub reply_to_message_id: Option<Uuid>,
+    pub status: OutboxStatus,
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub retry_count: u32,
+    pub created_at: DateTime<Utc>,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DpapiProtectedSession {
@@ -27,6 +62,10 @@ pub struct DpapiProtectedSession {
     pub kdf_salt: Option<Vec<u8>>,
     #[serde(default)]
     pub muted_conversation_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub conversation_alert_modes: HashMap<Uuid, ConversationAlertMode>,
+    #[serde(default)]
+    pub outbox: Vec<OutboxEntry>,
 }
 
 impl Drop for DpapiProtectedSession {
@@ -46,6 +85,21 @@ impl Drop for DpapiProtectedSession {
             key.zeroize();
         }
         self.cached_epoch_keys.clear();
+        for entry in &mut self.outbox {
+            if let Some(ref mut text) = entry.text {
+                text.zeroize();
+            }
+            if let Some(ref mut path) = entry.attachment_path {
+                path.zeroize();
+            }
+            if let Some(ref mut file_name) = entry.attachment_file_name {
+                file_name.zeroize();
+            }
+            if let Some(ref mut err) = entry.error_message {
+                err.zeroize();
+            }
+        }
+        self.outbox.clear();
     }
 }
 
@@ -217,8 +271,14 @@ pub fn load_session_from_path(
         return Err(PlatformError::DpapiUnprotectFailed);
     }
     let plain = dpapi_unprotect(&encrypted)?;
-    let session = serde_json::from_slice::<DpapiProtectedSession>(&plain)
+    let mut session = serde_json::from_slice::<DpapiProtectedSession>(&plain)
         .map_err(|_| PlatformError::DpapiUnprotectFailed)?;
+    for cid in &session.muted_conversation_ids {
+        session
+            .conversation_alert_modes
+            .entry(*cid)
+            .or_insert(ConversationAlertMode::Muted);
+    }
     Ok(Some(session))
 }
 
