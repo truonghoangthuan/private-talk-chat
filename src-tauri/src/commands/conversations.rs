@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Utc;
@@ -188,7 +189,7 @@ async fn build_conversation_dto_with_unread(
 
     let latest_msgs = state
         .supabase
-        .list_messages(&sess.supabase_access_token, conv.id, 1, None)
+        .list_messages(&sess.supabase_access_token, conv.id, 1, None, None)
         .await?;
 
     let mut latest_preview: Option<String> = None;
@@ -785,30 +786,29 @@ pub async fn conversation_add_group_member_core(
     // Grant all historical epoch keys 1..=current_epoch so the new member decrypts full history (FR-008).
     let mut historical_keys = Vec::with_capacity(conv.current_epoch as usize);
     for epoch in 1..=conv.current_epoch {
-        if let Ok(ep_key) = ensure_epoch_key(state, cid, epoch).await {
-            let bundle = wrap_epoch_key_for_recipient(
-                cid,
-                epoch,
-                &ep_key,
-                target_id,
-                &target_pub,
-                sess.user_id,
-                &sess.ed25519_private_key,
-            )
-            .map_err(|_| AppError::new("CRYPTO_ERROR", "Historical key wrapping failed"))?;
+        let ep_key = ensure_epoch_key(state, cid, epoch).await?;
+        let bundle = wrap_epoch_key_for_recipient(
+            cid,
+            epoch,
+            &ep_key,
+            target_id,
+            &target_pub,
+            sess.user_id,
+            &sess.ed25519_private_key,
+        )
+        .map_err(|_| AppError::new("CRYPTO_ERROR", "Historical key wrapping failed"))?;
 
-            historical_keys.push(ConversationMemberKeyRow {
-                conversation_id: cid,
-                epoch,
-                recipient_id: target_id,
-                distributor_id: sess.user_id,
-                ephemeral_pub_key: bundle.ephemeral_pub_key.to_vec(),
-                nonce: bundle.nonce.to_vec(),
-                wrapped_key: bundle.wrapped_key.to_vec(),
-                signature: bundle.signature.to_vec(),
-                created_at: now,
-            });
-        }
+        historical_keys.push(ConversationMemberKeyRow {
+            conversation_id: cid,
+            epoch,
+            recipient_id: target_id,
+            distributor_id: sess.user_id,
+            ephemeral_pub_key: bundle.ephemeral_pub_key.to_vec(),
+            nonce: bundle.nonce.to_vec(),
+            wrapped_key: bundle.wrapped_key.to_vec(),
+            signature: bundle.signature.to_vec(),
+            created_at: now,
+        });
     }
 
     let member_row = ConversationMemberRow {
@@ -932,10 +932,53 @@ pub async fn conversation_remove_group_member_core(
         .ok_or_else(|| AppError::new("GROUP_CLOSED", "Group closed"))
 }
 
+pub async fn purge_local_conversation_state(
+    state: &AppState,
+    user_id: Uuid,
+    cid: Uuid,
+) -> Result<bool, AppError> {
+    state.media_cache.remove_conversation(cid);
+    state.media_descriptor_cache.remove_conversation(cid);
+    state.search_index.remove_conversation(cid);
+
+    let prefix = format!("{cid}:");
+    let removed_ids: Arc<std::sync::Mutex<Vec<Uuid>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let removed_ids_ref = Arc::clone(&removed_ids);
+    state
+        .mutate_session_for_user(user_id, move |cur| {
+            cur.cached_epoch_keys
+                .retain(|k, _| !k.starts_with(&prefix));
+            let mut ids = removed_ids_ref.lock().expect("removed_ids");
+            cur.outbox.retain(|e| {
+                if e.conversation_id == cid {
+                    ids.push(e.client_id);
+                    false
+                } else {
+                    true
+                }
+            });
+        })
+        .await?;
+
+    let ids = removed_ids.lock().expect("removed_ids");
+    if !ids.is_empty() {
+        let mut blobs = state
+            .outbox_pasted_blobs
+            .lock()
+            .expect("outbox pasted blobs");
+        for id in ids.iter() {
+            blobs.remove(id);
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub async fn conversation_leave_group_core(
     state: &AppState,
     conversation_id: &str,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
@@ -953,18 +996,7 @@ pub async fn conversation_leave_group_core(
         )
         .await?;
 
-    state.media_cache.remove_conversation(cid);
-    state.media_descriptor_cache.remove_conversation(cid);
-    state.search_index.remove_conversation(cid);
-
-    let prefix = format!("{cid}:");
-    state
-        .mutate_session_for_user(sess.user_id, move |cur| {
-            cur.cached_epoch_keys
-                .retain(|k, _| !k.starts_with(&prefix));
-        })
-        .await?;
-    Ok(())
+    purge_local_conversation_state(state, sess.user_id, cid).await
 }
 
 #[tauri::command]
@@ -1036,11 +1068,21 @@ pub async fn conversation_remove_group_member<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn conversation_leave_group(
+pub async fn conversation_leave_group<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     conversation_id: String,
 ) -> Result<(), AppError> {
-    conversation_leave_group_core(&state, &conversation_id).await
+    let outbox_changed = conversation_leave_group_core(&state, &conversation_id).await?;
+    if outbox_changed {
+        let _ = app.emit("outbox:updated", serde_json::json!({}));
+    }
+    let _ = app.emit(
+        "realtime:conversation_removed",
+        serde_json::json!({ "conversation_id": conversation_id }),
+    );
+    super::refresh_taskbar_badge(&app, &state).await;
+    Ok(())
 }
 
 pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, AppError> {

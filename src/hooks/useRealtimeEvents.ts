@@ -36,6 +36,9 @@ interface UseRealtimeEventsOptions {
   setMessageToasts: React.Dispatch<React.SetStateAction<MessageNotificationToast[]>>;
   setConversations: React.Dispatch<React.SetStateAction<ConversationDto[]>>;
   onRefreshContactsAndConversations: () => Promise<void>;
+  onConversationRemoved?: (conversationId: string) => void;
+  isViewingHistoricalRef?: React.MutableRefObject<boolean>;
+  onHistoricalNewMessage?: () => void;
 }
 
 const MAX_COUNTED_UNREAD_IDS = 500;
@@ -56,6 +59,9 @@ export function useRealtimeEvents({
   setMessageToasts,
   setConversations,
   onRefreshContactsAndConversations,
+  onConversationRemoved,
+  isViewingHistoricalRef,
+  onHistoricalNewMessage,
 }: UseRealtimeEventsOptions) {
   const countedUnreadIdsRef = useRef<Set<string>>(new Set());
 
@@ -80,7 +86,17 @@ export function useRealtimeEvents({
         const activeConvId = selectedConversationIdRef.current;
 
         if (msg.conversation_id === activeConvId) {
-          setMessages((prev) => upsertMessageWithReplySync(prev, msg));
+          if (isViewingHistoricalRef?.current) {
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === msg.id)) {
+                return upsertMessageWithReplySync(prev, msg);
+              }
+              queueMicrotask(() => onHistoricalNewMessage?.());
+              return prev;
+            });
+          } else {
+            setMessages((prev) => upsertMessageWithReplySync(prev, msg));
+          }
           setPinnedMessages((prev) => syncPinnedMessage(prev, msg));
           if (msg.sender_id !== currentUser.id && !msg.is_removed) {
             tauriClient.messageMarkSeen(msg.conversation_id, msg.id).catch(() => {});
@@ -172,6 +188,10 @@ export function useRealtimeEvents({
           );
         }
       }),
+      tauriClient.onConversationRemoved(({ conversation_id }) => {
+        setConversations((prev) => prev.filter((c) => c.id !== conversation_id));
+        onConversationRemoved?.(conversation_id);
+      }),
     ]);
 
     unlisteners.then((fns) => {
@@ -197,5 +217,8 @@ export function useRealtimeEvents({
     setMessageToasts,
     setConversations,
     onRefreshContactsAndConversations,
+    onConversationRemoved,
+    isViewingHistoricalRef,
+    onHistoricalNewMessage,
   ]);
 }

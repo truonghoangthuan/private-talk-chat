@@ -4,7 +4,8 @@ use std::path::Path;
 
 use chrono::Utc;
 use serde::Deserialize;
-use tauri::{AppHandle, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime, State};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::crypto::kdf::{
@@ -87,6 +88,30 @@ fn detect_avatar_mime_and_ext(path: &Path, bytes: &[u8]) -> Result<(&'static str
     }
 }
 
+fn hydrate_alert_modes_for_user(
+    state: &AppState,
+    user_id: Uuid,
+) -> (
+    Vec<Uuid>,
+    HashMap<Uuid, crate::platform::dpapi::ConversationAlertMode>,
+) {
+    let modes = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .conversation_alert_modes_by_user
+        .get(&user_id)
+        .cloned()
+        .unwrap_or_default();
+    let muted = modes
+        .iter()
+        .filter_map(|(cid, mode)| {
+            (*mode == crate::platform::dpapi::ConversationAlertMode::Muted).then_some(*cid)
+        })
+        .collect();
+    (muted, modes)
+}
+
 pub async fn auth_register_core(
     state: &AppState,
     args: RegisterArgs,
@@ -152,6 +177,10 @@ pub async fn auth_register_core(
         .insert_profile_key_backup(&tokens.access_token, &backup)
         .await?;
 
+    state.clear_ephemeral_caches();
+    let (muted_conversation_ids, conversation_alert_modes) =
+        hydrate_alert_modes_for_user(state, tokens.user_id);
+
     let dpapi_session = DpapiProtectedSession {
         user_id: tokens.user_id,
         username: profile.username.clone(),
@@ -165,8 +194,8 @@ pub async fn auth_register_core(
         is_locked: false,
         wrapped_priv_keys: Some(wrapped_priv_keys),
         kdf_salt: Some(kdf_salt.to_vec()),
-        muted_conversation_ids: Vec::new(),
-        conversation_alert_modes: HashMap::new(),
+        muted_conversation_ids,
+        conversation_alert_modes,
         outbox: Vec::new(),
     };
 
@@ -228,6 +257,10 @@ pub async fn auth_login_core(
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
 
+    state.clear_ephemeral_caches();
+    let (muted_conversation_ids, conversation_alert_modes) =
+        hydrate_alert_modes_for_user(state, profile.id);
+
     let dpapi_session = DpapiProtectedSession {
         user_id: profile.id,
         username: profile.username.clone(),
@@ -241,8 +274,8 @@ pub async fn auth_login_core(
         is_locked: false,
         wrapped_priv_keys: Some(backup.wrapped_priv_keys),
         kdf_salt: Some(backup.kdf_salt),
-        muted_conversation_ids: Vec::new(),
-        conversation_alert_modes: HashMap::new(),
+        muted_conversation_ids,
+        conversation_alert_modes,
         outbox: Vec::new(),
     };
 
@@ -478,24 +511,9 @@ pub async fn auth_restore_session_state_core(
     })
 }
 
-pub async fn auth_restore_session_core(
-    state: &AppState,
-) -> Result<Option<UserProfileDto>, AppError> {
-    let restored = auth_restore_session_state_core(state).await?;
-    Ok(match restored.status {
-        SessionRestoreStatus::Unlocked => restored.profile,
-        SessionRestoreStatus::Locked | SessionRestoreStatus::Unauthenticated => None,
-    })
-}
-
 pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
     state.realtime.disconnect();
-    state.media_cache.clear();
-    state.media_descriptor_cache.clear();
-    state.search_index.clear();
-    state.profile_cache.clear();
-    state.avatar_cache.clear();
-    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
+    state.clear_ephemeral_caches();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let session_arc = std::sync::Arc::clone(&state.session);
     let session_path = state.session_path.clone();
@@ -750,13 +768,7 @@ pub async fn avatar_preview_file(
 /// so OS lock events (`Win+L` / suspend) seal the vault in <500 ms before async DPAPI persistence.
 pub fn seal_session_keys_immediately(state: &AppState) -> bool {
     use zeroize::Zeroize;
-    state.media_cache.clear();
-    state.media_descriptor_cache.clear();
-    state.search_index.clear();
-    state.profile_cache.clear();
-    state.avatar_cache.clear();
-    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
-    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
+    state.clear_ephemeral_caches();
 
     let mut guard = state.session.lock().expect("session mutex");
     let Some(cur) = guard.as_mut() else {
@@ -776,12 +788,7 @@ pub fn seal_session_keys_immediately(state: &AppState) -> bool {
 }
 
 pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDto, AppError> {
-    state.media_cache.clear();
-    state.media_descriptor_cache.clear();
-    state.search_index.clear();
-    state.profile_cache.clear();
-    state.avatar_cache.clear();
-    state.outbox_pasted_blobs.lock().expect("outbox pasted blobs").clear();
+    state.clear_ephemeral_caches();
 
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let session_arc = std::sync::Arc::clone(&state.session);
@@ -1054,25 +1061,15 @@ pub async fn auth_change_password_core(
 
     state
         .supabase
-        .auth_update_password(&sess.supabase_access_token, sess.user_id, &new_auth_pw)
-        .await?;
-
-    if let Err(err) = state
-        .supabase
-        .update_profile_key_backup(
+        .rpc_change_account_password(
             &sess.supabase_access_token,
             sess.user_id,
+            &old_auth_pw,
+            &new_auth_pw,
             &new_wrapped,
             &new_salt,
         )
-        .await
-    {
-        let _ = state
-            .supabase
-            .auth_update_password(&sess.supabase_access_token, sess.user_id, &old_auth_pw)
-            .await;
-        return Err(AppError::from(err));
-    }
+        .await?;
 
     state
         .mutate_session_for_user(sess.user_id, move |cur| {
@@ -1180,7 +1177,7 @@ pub async fn auth_recover_account_core(
     let rec_auth_token = derive_recovery_auth_token(&username, &rec_bytes)
         .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery auth derivation failed"))?;
 
-    let (_uid, rec_wrapped, rec_salt) = state
+    let (recovered_uid, rec_wrapped, rec_salt) = state
         .supabase
         .rpc_fetch_recovery_backup(&username, &rec_auth_token)
         .await
@@ -1242,14 +1239,43 @@ pub async fn auth_recover_account_core(
             other => AppError::from(other),
         })?;
 
-    auth_login_core(
+    let preserved_outbox: Vec<crate::platform::dpapi::OutboxEntry> = state
+        .active_session()
+        .ok()
+        .or_else(|| load_session_from_path(&state.session_path).ok().flatten())
+        .filter(|s| s.user_id == recovered_uid)
+        .map(|s| {
+            s.outbox
+                .iter()
+                .cloned()
+                .map(|mut e| {
+                    if e.status == crate::platform::dpapi::OutboxStatus::Sending {
+                        e.status = crate::platform::dpapi::OutboxStatus::Queued;
+                    }
+                    e
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let dto = auth_login_core(
         state,
         LoginArgs {
             username,
             password: new_password.to_string(),
         },
     )
-    .await
+    .await?;
+
+    if !preserved_outbox.is_empty() {
+        state
+            .mutate_session_for_user(recovered_uid, move |cur| {
+                cur.outbox = preserved_outbox;
+            })
+            .await?;
+    }
+
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -1264,6 +1290,11 @@ pub async fn auth_recover_account<R: Runtime>(
     if let Ok(sess) = state.active_session() {
         connect_realtime_for_session(&app, &state, &sess);
         refresh_taskbar_badge(&app, &state).await;
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let st = app_clone.state::<AppState>();
+            let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+        });
     }
     Ok(dto)
 }

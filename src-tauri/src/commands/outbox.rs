@@ -1,5 +1,8 @@
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Utc;
@@ -10,17 +13,77 @@ use zeroize::Zeroizing;
 use crate::platform::clipboard::sanitize_download_filename;
 use crate::platform::dpapi::{OutboxEntry, OutboxStatus};
 
-use super::messages::{message_send_core, PastedAttachmentInput};
-use super::{AppError, AppState, OutboxItemDto};
+use super::messages::{
+    classify_attachment_kind, detect_attachment_mime, message_send_core, PastedAttachmentInput,
+};
+use super::{AppError, AppState, AttachmentKind, OutboxItemDto};
 
 const MAX_OUTBOX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
+fn kind_to_str(kind: AttachmentKind) -> &'static str {
+    match kind {
+        AttachmentKind::Image => "image",
+        AttachmentKind::Video => "video",
+        AttachmentKind::File => "file",
+    }
+}
+
+fn str_to_kind(raw: &str) -> Option<AttachmentKind> {
+    match raw {
+        "image" => Some(AttachmentKind::Image),
+        "video" => Some(AttachmentKind::Video),
+        "file" => Some(AttachmentKind::File),
+        _ => None,
+    }
+}
+
+pub fn compute_outbox_retry_delay(base_delay: Duration, retry_count: u32) -> Duration {
+    let shift = retry_count.saturating_sub(1).min(4);
+    base_delay.saturating_mul(1u32 << shift)
+}
+
+pub fn schedule_outbox_retry_for_state(state: Arc<AppState>, retry_count: u32) {
+    if state.outbox_retry_scheduled.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let delay = compute_outbox_retry_delay(state.outbox_retry_base_delay, retry_count);
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        state.outbox_retry_scheduled.store(false, Ordering::SeqCst);
+        let Ok(sess) = state.active_session() else {
+            return;
+        };
+        if sess.is_locked {
+            return;
+        }
+        let _ = outbox_flush_headless(&state).await;
+    });
+}
+
 fn outbox_entry_to_dto(entry: &OutboxEntry) -> OutboxItemDto {
+    let attachment_kind = entry
+        .attachment_kind
+        .as_deref()
+        .and_then(str_to_kind)
+        .or_else(|| {
+            entry
+                .attachment_file_name
+                .as_deref()
+                .map(|name| classify_attachment_kind(detect_attachment_mime(Path::new(name))))
+        });
+    let attachment_mime_type = entry.attachment_mime_type.clone().or_else(|| {
+        entry
+            .attachment_file_name
+            .as_deref()
+            .map(|name| detect_attachment_mime(Path::new(name)).to_string())
+    });
     OutboxItemDto {
         client_id: entry.client_id.to_string(),
         conversation_id: entry.conversation_id.to_string(),
         text: entry.text.clone(),
         attachment_file_name: entry.attachment_file_name.clone(),
+        attachment_mime_type,
+        attachment_kind,
         reply_to_message_id: entry.reply_to_message_id.map(|id| id.to_string()),
         status: entry.status,
         error_message: entry.error_message.clone(),
@@ -93,6 +156,8 @@ pub async fn outbox_enqueue_core(
 
     let client_id = Uuid::new_v4();
     let mut attachment_file_name: Option<String> = None;
+    let mut attachment_mime_type: Option<String> = None;
+    let mut attachment_kind: Option<String> = None;
     let mut has_pasted_attachment = false;
 
     if let Some(ref path_str) = attachment_path {
@@ -115,7 +180,11 @@ pub async fn outbox_enqueue_core(
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("attachment");
+        let mime = detect_attachment_mime(path).to_string();
+        let kind = kind_to_str(classify_attachment_kind(&mime)).to_string();
         attachment_file_name = Some(sanitize_download_filename(raw_name));
+        attachment_mime_type = Some(mime);
+        attachment_kind = Some(kind);
     } else if let Some(pasted) = pasted_attachment {
         let raw_bytes = Zeroizing::new(
             B64.decode(pasted.bytes_base64.trim())
@@ -134,6 +203,12 @@ pub async fn outbox_enqueue_core(
             ));
         }
         let safe_name = sanitize_download_filename(&pasted.file_name);
+        let mime = if pasted.mime_type.trim().is_empty() {
+            detect_attachment_mime(Path::new(&safe_name)).to_string()
+        } else {
+            pasted.mime_type.clone()
+        };
+        let kind = kind_to_str(classify_attachment_kind(&mime)).to_string();
         {
             let mut blobs = state.outbox_pasted_blobs.lock().expect("outbox pasted blobs");
             let current_total: usize = blobs.values().map(|(_, _, b)| b.len()).sum();
@@ -143,9 +218,11 @@ pub async fn outbox_enqueue_core(
                     "Pending pasted attachments exceed the 50 MB RAM limit.",
                 ));
             }
-            blobs.insert(client_id, (safe_name.clone(), pasted.mime_type, raw_bytes));
+            blobs.insert(client_id, (safe_name.clone(), mime.clone(), raw_bytes));
         }
         attachment_file_name = Some(safe_name);
+        attachment_mime_type = Some(mime);
+        attachment_kind = Some(kind);
         has_pasted_attachment = true;
     }
 
@@ -155,6 +232,8 @@ pub async fn outbox_enqueue_core(
         text: trimmed_text,
         attachment_path,
         attachment_file_name,
+        attachment_mime_type,
+        attachment_kind,
         has_pasted_attachment,
         reply_to_message_id: reply_uuid,
         status: OutboxStatus::Queued,
@@ -174,33 +253,67 @@ pub async fn outbox_enqueue_core(
 }
 
 pub async fn outbox_flush_headless(state: &AppState) -> Result<(), AppError> {
-    outbox_flush_inner(state, &|_, _| {}).await
+    outbox_flush_inner(state, &|_, _| {}).await.map(|_| ())
 }
 
 pub async fn outbox_flush_core<R: Runtime>(
     state: &AppState,
     app: Option<&AppHandle<R>>,
 ) -> Result<(), AppError> {
-    outbox_flush_inner(state, &|event, payload| {
+    let retry_needed = outbox_flush_inner(state, &|event, payload| {
         if let Some(handle) = app {
             let _ = handle.emit(event, payload);
         }
     })
-    .await
+    .await?;
+    if let (Some(mut next_retry), Some(app_handle)) = (retry_needed, app) {
+        if !state.outbox_retry_scheduled.swap(true, Ordering::SeqCst) {
+            let app_clone = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let st = app_clone.state::<AppState>();
+                    let delay = compute_outbox_retry_delay(st.outbox_retry_base_delay, next_retry);
+                    tokio::time::sleep(delay).await;
+                    let Ok(s) = st.active_session() else {
+                        st.outbox_retry_scheduled.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    if s.is_locked {
+                        st.outbox_retry_scheduled.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    let again = outbox_flush_inner(&st, &|event, payload| {
+                        let _ = app_clone.emit(event, payload);
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    match again {
+                        Some(r) => next_retry = r,
+                        None => {
+                            st.outbox_retry_scheduled.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    }
+    Ok(())
 }
 
 async fn outbox_flush_inner(
     state: &AppState,
     emit: &(dyn Fn(&str, serde_json::Value) + Send + Sync),
-) -> Result<(), AppError> {
+) -> Result<Option<u32>, AppError> {
     let _flush_guard = state.outbox_flush_lock.lock().await;
 
     loop {
         let Ok(sess) = state.active_session() else {
-            return Ok(());
+            return Ok(None);
         };
         if sess.is_locked {
-            return Ok(());
+            return Ok(None);
         }
 
         let mut queued: Vec<OutboxEntry> = sess
@@ -211,7 +324,7 @@ async fn outbox_flush_inner(
             .collect();
         queued.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         let Some(next) = queued.into_iter().next() else {
-            return Ok(());
+            return Ok(None);
         };
 
         let target_cid = next.client_id;
@@ -316,7 +429,7 @@ async fn outbox_flush_inner(
                     emit("outbox:updated", serde_json::json!({ "items": items }));
                 }
                 if is_transient {
-                    return Ok(());
+                    return Ok(Some(next.retry_count.saturating_add(1)));
                 }
             }
         }

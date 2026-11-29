@@ -214,7 +214,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         .await
         .unwrap();
 
-    let listed = message_list_core(&bob_state, &conv.id, 50, None)
+    let listed = message_list_core(&bob_state, &conv.id, 50, None, None)
         .await
         .expect("list messages");
     let forged_dto = listed.iter().find(|m| m.id == forged_id.to_string()).unwrap();
@@ -232,7 +232,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
     message_remove_core(&alice_state, &parent.id)
         .await
         .expect("remove parent");
-    let listed_after_remove = message_list_core(&bob_state, &conv.id, 50, None)
+    let listed_after_remove = message_list_core(&bob_state, &conv.id, 50, None, None)
         .await
         .expect("list after remove");
     let reply_after = listed_after_remove
@@ -496,7 +496,7 @@ async fn edit_tampered_message_and_missing_media_path_fail_closed() {
         .await
         .unwrap();
 
-    let listed = message_list_core(&bob_state, &conv.id, 50, None)
+    let listed = message_list_core(&bob_state, &conv.id, 50, None, None)
         .await
         .unwrap();
     let bad_dto = listed.iter().find(|m| m.id == bad_att_id.to_string()).unwrap();

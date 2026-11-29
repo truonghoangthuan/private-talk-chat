@@ -16,6 +16,8 @@ use crate::commands::AppError;
 
 pub const DEFAULT_UPDATE_FEED_URL: &str =
     "https://github.com/truonghoangthuan/private-talk-chat/releases/latest/download/latest.json";
+pub const OFFICIAL_RELEASE_URL_PREFIX: &str =
+    "https://github.com/truonghoangthuan/private-talk-chat/releases/download/";
 
 /// Compile-time embedded 32-byte Ed25519 public key (hex or base64 via `PRIVATE_TALK_UPDATER_PUBKEY`).
 const COMPILE_TIME_PUBKEY: Option<&str> = option_env!("PRIVATE_TALK_UPDATER_PUBKEY");
@@ -210,8 +212,14 @@ pub fn canonical_signing_payload(
     version: &SemanticVersion,
     installer_sha256: &str,
     installer_size_bytes: u64,
+    installer_file_name: &str,
+    installer_url: &str,
+    notes: &str,
 ) -> String {
-    format!("privatetalk-update-v1\n{version}\n{installer_sha256}\n{installer_size_bytes}")
+    let notes_sha256 = hex::encode(Sha256::digest(notes.trim().as_bytes()));
+    format!(
+        "privatetalk-update-v2\n{version}\n{installer_sha256}\n{installer_size_bytes}\n{installer_file_name}\n{installer_url}\n{notes_sha256}"
+    )
 }
 
 pub fn sign_release_payload(
@@ -219,9 +227,19 @@ pub fn sign_release_payload(
     version: &SemanticVersion,
     installer_sha256: &str,
     installer_size_bytes: u64,
+    installer_file_name: &str,
+    installer_url: &str,
+    notes: &str,
 ) -> String {
     let signing_key = SigningKey::from_bytes(signing_seed);
-    let payload = canonical_signing_payload(version, installer_sha256, installer_size_bytes);
+    let payload = canonical_signing_payload(
+        version,
+        installer_sha256,
+        installer_size_bytes,
+        installer_file_name,
+        installer_url,
+        notes,
+    );
     let signature: Signature = signing_key.sign(payload.as_bytes());
     B64.encode(signature.to_bytes())
 }
@@ -239,12 +257,21 @@ pub fn build_signed_manifest(
     let sha256_hex = hex::encode(Sha256::digest(installer_bytes));
     let size_bytes = u64::try_from(installer_bytes.len())
         .map_err(|_| AppError::new("UPDATE_MANIFEST_INVALID", "Installer size overflow."))?;
-    let signature = sign_release_payload(signing_seed, &parsed_version, &sha256_hex, size_bytes);
+    let trimmed_notes = notes.trim().to_string();
+    let signature = sign_release_payload(
+        signing_seed,
+        &parsed_version,
+        &sha256_hex,
+        size_bytes,
+        installer_file_name,
+        installer_url,
+        &trimmed_notes,
+    );
 
     let manifest = ReleaseManifest {
         version: parsed_version.to_string(),
         published_at,
-        notes: notes.trim().to_string(),
+        notes: trimmed_notes,
         draft: false,
         prerelease: false,
         installer_url: installer_url.to_string(),
@@ -269,15 +296,40 @@ fn is_loopback_http_url(url: &str) -> bool {
 }
 
 fn validate_installer_url(url: &str, allow_loopback_http: bool) -> Result<(), AppError> {
-    if url.starts_with("https://") && url.len() > "https://".len() {
+    let parsed = reqwest::Url::parse(url).map_err(|_| {
+        AppError::new(
+            "UPDATE_MANIFEST_INVALID",
+            "Update installer URL is malformed.",
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::new(
+            "UPDATE_MANIFEST_INVALID",
+            "Update installer URL must not contain userinfo.",
+        ));
+    }
+    if url.contains("..") || parsed.path().contains("..") {
+        return Err(AppError::new(
+            "UPDATE_MANIFEST_INVALID",
+            "Update installer URL contains disallowed path traversal.",
+        ));
+    }
+    if allow_loopback_http
+        && is_loopback_http_url(url)
+        && parsed.scheme() == "http"
+        && matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost"))
+    {
         return Ok(());
     }
-    if allow_loopback_http && is_loopback_http_url(url) {
+    if url.starts_with(OFFICIAL_RELEASE_URL_PREFIX)
+        && parsed.scheme() == "https"
+        && parsed.host_str() == Some("github.com")
+    {
         return Ok(());
     }
     Err(AppError::new(
         "UPDATE_MANIFEST_INVALID",
-        "Update installer URL must use HTTPS.",
+        "Update installer URL must point to the official release origin.",
     ))
 }
 
@@ -357,6 +409,9 @@ pub fn validate_and_verify_manifest(
         &version,
         &manifest.installer_sha256,
         manifest.installer_size_bytes,
+        &manifest.installer_file_name,
+        &manifest.installer_url,
+        &manifest.notes,
     );
     verifying_key
         .verify(payload.as_bytes(), &signature)

@@ -40,6 +40,9 @@ interface MessageTimelineProps {
   onRetryOutbox?: (clientId: string) => void;
   onCancelOutbox?: (clientId: string) => void;
   onForwardMessages?: (messageIds: string[]) => void;
+  isViewingHistorical?: boolean;
+  historicalNewCount?: number;
+  onJumpToPresent?: () => void;
 }
 
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
@@ -79,6 +82,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   onRetryOutbox,
   onCancelOutbox,
   onForwardMessages,
+  isViewingHistorical = false,
+  historicalNewCount = 0,
+  onJumpToPresent,
 }: MessageTimelineProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
@@ -306,11 +312,28 @@ export const MessageTimeline = memo(function MessageTimeline({
         <div ref={bottomRef} />
       </div>
 
-      {unseenCount > 0 && (
+      {isViewingHistorical && onJumpToPresent && (
+        <div className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[var(--bg-surface)] border border-[var(--accent-primary)]/40 shadow-lg text-xs">
+          <span className="text-[var(--text-secondary)] font-medium">
+            Viewing older messages
+            {historicalNewCount > 0 ? ` • ${historicalNewCount} new` : ""}
+          </span>
+          <button
+            type="button"
+            onClick={onJumpToPresent}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent-primary)] text-white font-semibold hover:bg-[var(--accent-primary)]/90 transition-colors"
+          >
+            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+            Jump to present
+          </button>
+        </div>
+      )}
+
+      {!isViewingHistorical && unseenCount > 0 && (
         <NewMessageJumpButton count={unseenCount} onClick={jumpToLatest} />
       )}
 
-      {showScrollToBottomButton && (
+      {!isViewingHistorical && showScrollToBottomButton && (
         <button
           type="button"
           onClick={jumpToLatest}

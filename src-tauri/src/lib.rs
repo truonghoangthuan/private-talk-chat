@@ -51,75 +51,78 @@ fn is_avatar_uri_path(uri_path: &str) -> bool {
     trimmed == "avatar" || trimmed.starts_with("avatar/")
 }
 
-/// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` and
-/// `/avatar/<user_id>/<filename>` synchronously from RAM caches.
-pub fn handle_media_protocol(
-    state: &AppState,
-    uri_path: &str,
-) -> Response<Vec<u8>> {
+pub enum MediaProtocolSync {
+    Ready(Response<Vec<u8>>),
+    FetchAvatar(String),
+    FetchMedia(Uuid, Uuid),
+}
+
+fn empty_status_response(status: StatusCode) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .body(Vec::new())
+        .expect("valid response")
+}
+
+/// Shared synchronous session-gating, URI validation, MIME allowlist, and RAM cache lookup
+/// used by both `privatetalk-media://` runtime protocol and tests.
+pub fn resolve_media_protocol_sync(state: &AppState, uri_path: &str) -> MediaProtocolSync {
     match state.active_session() {
         Ok(sess) if !sess.is_locked => {}
-        _ => {
-            return Response::builder()
-                .status(StatusCode::FORBIDDEN)
-                .body(Vec::new())
-                .expect("valid response");
-        }
+        _ => return MediaProtocolSync::Ready(empty_status_response(StatusCode::FORBIDDEN)),
     }
 
     if is_avatar_uri_path(uri_path) {
         let avatar_key = match parse_avatar_uri_path(uri_path) {
             Ok(k) => k,
-            Err(status) => {
-                return Response::builder()
-                    .status(status)
-                    .body(Vec::new())
-                    .expect("valid response");
-            }
+            Err(status) => return MediaProtocolSync::Ready(empty_status_response(status)),
         };
         return match state.avatar_cache.get(&avatar_key) {
-            Some(entry) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, entry.mime_type)
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(entry.bytes)
-                .expect("valid response"),
-            None => Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .body(Vec::new())
-                .expect("valid response"),
+            Some(entry) => MediaProtocolSync::Ready(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, entry.mime_type)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(entry.bytes)
+                    .expect("valid response"),
+            ),
+            None => MediaProtocolSync::FetchAvatar(avatar_key),
         };
     }
 
     let (conv_id, msg_id) = match parse_media_uri_path(uri_path) {
         Ok(ids) => ids,
-        Err(status) => {
-            return Response::builder()
-                .status(status)
-                .body(Vec::new())
-                .expect("valid response");
-        }
+        Err(status) => return MediaProtocolSync::Ready(empty_status_response(status)),
     };
 
     match state.media_cache.get(conv_id, msg_id) {
         Some(entry) => {
             if !commands::messages::is_inline_media_mime(&entry.mime_type) {
-                return Response::builder()
-                    .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
-                    .body(Vec::new())
-                    .expect("valid response");
+                return MediaProtocolSync::Ready(empty_status_response(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                ));
             }
-            Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, entry.mime_type)
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(entry.bytes.to_vec())
-                .expect("valid response")
+            MediaProtocolSync::Ready(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, entry.mime_type)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(entry.bytes.to_vec())
+                    .expect("valid response"),
+            )
         }
-        None => Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Vec::new())
-            .expect("valid response"),
+        None => MediaProtocolSync::FetchMedia(conv_id, msg_id),
+    }
+}
+
+/// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` and
+/// `/avatar/<user_id>/<filename>` synchronously from RAM caches.
+pub fn handle_media_protocol(state: &AppState, uri_path: &str) -> Response<Vec<u8>> {
+    match resolve_media_protocol_sync(state, uri_path) {
+        MediaProtocolSync::Ready(resp) => resp,
+        MediaProtocolSync::FetchAvatar(_) | MediaProtocolSync::FetchMedia(_, _) => {
+            empty_status_response(StatusCode::NOT_FOUND)
+        }
     }
 }
 
@@ -239,113 +242,42 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("privatetalk-media", |ctx, request, responder| {
             let app_handle = ctx.app_handle().clone();
             let state = app_handle.state::<AppState>();
-            match state.active_session() {
-                Ok(sess) if !sess.is_locked => {}
-                _ => {
-                    responder.respond(
-                        Response::builder()
-                            .status(StatusCode::FORBIDDEN)
-                            .body(Vec::new())
-                            .expect("valid response"),
-                    );
-                    return;
-                }
-            }
-            let uri_path = request.uri().path();
-            if is_avatar_uri_path(uri_path) {
-                let avatar_key = match parse_avatar_uri_path(uri_path) {
-                    Ok(k) => k,
-                    Err(status) => {
-                        responder.respond(
-                            Response::builder()
-                                .status(status)
-                                .body(Vec::new())
+            match resolve_media_protocol_sync(&state, request.uri().path()) {
+                MediaProtocolSync::Ready(resp) => responder.respond(resp),
+                MediaProtocolSync::FetchAvatar(avatar_key) => {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app_handle.state::<AppState>();
+                        let resp = match commands::load_verified_avatar_bytes(&state, &avatar_key).await {
+                            Ok(entry) => Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, entry.mime_type)
+                                .header(header::CACHE_CONTROL, "no-store")
+                                .body(entry.bytes)
                                 .expect("valid response"),
-                        );
-                        return;
-                    }
-                };
-                if let Some(entry) = state.avatar_cache.get(&avatar_key) {
-                    responder.respond(
-                        Response::builder()
-                            .status(StatusCode::OK)
-                            .header(header::CONTENT_TYPE, entry.mime_type)
-                            .header(header::CACHE_CONTROL, "no-store")
-                            .body(entry.bytes)
-                            .expect("valid response"),
-                    );
-                    return;
+                            Err(_) => empty_status_response(StatusCode::NOT_FOUND),
+                        };
+                        responder.respond(resp);
+                    });
                 }
-                tauri::async_runtime::spawn(async move {
-                    let state = app_handle.state::<AppState>();
-                    let resp = match commands::load_verified_avatar_bytes(&state, &avatar_key).await {
-                        Ok(entry) => Response::builder()
-                            .status(StatusCode::OK)
-                            .header(header::CONTENT_TYPE, entry.mime_type)
-                            .header(header::CACHE_CONTROL, "no-store")
-                            .body(entry.bytes)
-                            .expect("valid response"),
-                        Err(_) => Response::builder()
-                            .status(StatusCode::NOT_FOUND)
-                            .body(Vec::new())
-                            .expect("valid response"),
-                    };
-                    responder.respond(resp);
-                });
-                return;
-            }
-            let (conv_id, msg_id) = match parse_media_uri_path(uri_path) {
-                Ok(ids) => ids,
-                Err(status) => {
-                    responder.respond(
-                        Response::builder()
-                            .status(status)
-                            .body(Vec::new())
-                            .expect("valid response"),
-                    );
-                    return;
+                MediaProtocolSync::FetchMedia(conv_id, msg_id) => {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app_handle.state::<AppState>();
+                        let resp = match commands::messages::load_verified_media_bytes(&state, conv_id, msg_id).await {
+                            Ok((entry, _)) if !commands::messages::is_inline_media_mime(&entry.mime_type) => {
+                                empty_status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                            }
+                            Ok((entry, _)) => Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, entry.mime_type)
+                                .header(header::CACHE_CONTROL, "no-store")
+                                .body(entry.bytes.to_vec())
+                                .expect("valid response"),
+                            Err(_) => empty_status_response(StatusCode::NOT_FOUND),
+                        };
+                        responder.respond(resp);
+                    });
                 }
-            };
-            if let Some(entry) = state.media_cache.get(conv_id, msg_id) {
-                let resp = if !commands::messages::is_inline_media_mime(&entry.mime_type) {
-                    Response::builder()
-                        .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
-                        .body(Vec::new())
-                        .expect("valid response")
-                } else {
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_TYPE, entry.mime_type)
-                        .header(header::CACHE_CONTROL, "no-store")
-                        .body(entry.bytes.to_vec())
-                        .expect("valid response")
-                };
-                responder.respond(resp);
-                return;
             }
-
-            tauri::async_runtime::spawn(async move {
-                let state = app_handle.state::<AppState>();
-                let resp = match commands::messages::load_verified_media_bytes(&state, conv_id, msg_id).await {
-                    Ok((entry, _)) if !commands::messages::is_inline_media_mime(&entry.mime_type) => {
-                        Response::builder()
-                            .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
-                            .body(Vec::new())
-                            .expect("valid response")
-                    }
-                    Ok((entry, _)) => Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_TYPE, entry.mime_type)
-                        .header(header::CACHE_CONTROL, "no-store")
-                        .body(entry.bytes.to_vec())
-                        .expect("valid response"),
-                    Err(_) => Response::builder()
-                        .status(StatusCode::NOT_FOUND)
-                        .body(Vec::new())
-                        .expect("valid response"),
-                };
-                responder.respond(resp);
-            });
         })
         .invoke_handler(tauri::generate_handler![
             commands::auth::auth_register,

@@ -49,11 +49,16 @@ export function useConversationMessages({
   const [autoEditMessageId, setAutoEditMessageId] = useState<string | null>(null);
   const [unreadDividerMessageId, setUnreadDividerMessageId] = useState<string | null>(null);
   const [outboxItems, setOutboxItems] = useState<OutboxItemDto[]>([]);
+  const [isViewingHistorical, setIsViewingHistorical] = useState(false);
+  const [historicalNewCount, setHistoricalNewCount] = useState(0);
 
   const selectedConvRef = useRef<string | null>(selectedConversationId);
   selectedConvRef.current = selectedConversationId;
   const messagesRef = useRef<MessageDto[]>(messages);
   messagesRef.current = messages;
+  const isViewingHistoricalRef = useRef<boolean>(isViewingHistorical);
+  isViewingHistoricalRef.current = isViewingHistorical;
+  const latestKnownMessageIdRef = useRef<string | null>(null);
   const replyingToRef = useRef<MessageDto | null>(replyingTo);
   replyingToRef.current = replyingTo;
 
@@ -120,6 +125,9 @@ export function useConversationMessages({
     setUnreadDividerMessageId(null);
     setHasMoreHistory(false);
     setLoadingEarlierMessages(false);
+    setIsViewingHistorical(false);
+    setHistoricalNewCount(0);
+    latestKnownMessageIdRef.current = null;
     if (!user || !selectedConversationId) {
       tauriClient.realtimeSetActiveConversation(null).catch(() => {});
       setMessages([]);
@@ -145,10 +153,17 @@ export function useConversationMessages({
     ])
       .then(([{ messages: list, pinned_messages: pins }, around]) => {
         if (cancelled) return;
+        const latestId = list[list.length - 1]?.id ?? null;
+        latestKnownMessageIdRef.current = latestId;
+        const detached = Boolean(
+          around && around.length > 0 && latestId && !around.some((m) => m.id === latestId)
+        );
         const resolved = around && around.length > 0 ? around : list;
         messagesRef.current = resolved;
         setMessages(resolved);
         setPinnedMessages(pins);
+        setIsViewingHistorical(detached);
+        setHistoricalNewCount(0);
         setHasMoreHistory(around && around.length > 0 ? true : hasMoreOlderMessages(list.length, 50));
         setUnreadDividerMessageId(findUnreadDividerMessageId(list, unreadSnapshot, user.id));
         const lastIncoming = [...list]
@@ -193,7 +208,14 @@ export function useConversationMessages({
         try {
           const around = await tauriClient.messageListAround(cid, messageId, 50);
           if (selectedConvRef.current === cid && around.length > 0) {
+            const latestId = latestKnownMessageIdRef.current;
+            const detached = Boolean(latestId && !around.some((m) => m.id === latestId));
+            messagesRef.current = around;
             setMessages(around);
+            setIsViewingHistorical(detached);
+            if (detached) {
+              setHistoricalNewCount(0);
+            }
             setHasMoreHistory(true);
           }
         } catch {
@@ -228,13 +250,37 @@ export function useConversationMessages({
     setAutoEditMessageId(targetId);
   }, [messages, user, scrollToMessage]);
 
+  const handleJumpToPresent = useCallback(async () => {
+    const cid = selectedConvRef.current;
+    if (!cid) return;
+    try {
+      const { messages: list, pinned_messages: pins } =
+        await tauriClient.messageLoadInitial(cid, 50);
+      if (selectedConvRef.current !== cid) return;
+      latestKnownMessageIdRef.current = list[list.length - 1]?.id ?? null;
+      messagesRef.current = list;
+      setMessages(list);
+      setPinnedMessages(pins);
+      setHasMoreHistory(hasMoreOlderMessages(list.length, 50));
+      setIsViewingHistorical(false);
+      setHistoricalNewCount(0);
+    } catch {
+      // Leave current slice intact on transient failure.
+    }
+  }, []);
+
   const handleLoadEarlierMessages = useCallback(async () => {
     if (!selectedConversationId || loadingEarlierMessages) return;
     const oldest = messages[0];
     if (!oldest) return;
     setLoadingEarlierMessages(true);
     try {
-      const older = await tauriClient.messageList(selectedConversationId, 50, oldest.created_at);
+      const older = await tauriClient.messageList(
+        selectedConversationId,
+        50,
+        oldest.created_at,
+        oldest.id
+      );
       setMessages((prev) => mergeOlderMessages(prev, older));
       setHasMoreHistory(hasMoreOlderMessages(older.length, 50));
     } catch {
@@ -437,6 +483,9 @@ export function useConversationMessages({
     setUnreadDividerMessageId(null);
     setHighlightedMessageId(null);
     setAutoEditMessageId(null);
+    setIsViewingHistorical(false);
+    setHistoricalNewCount(0);
+    latestKnownMessageIdRef.current = null;
   }, [cancelPendingScroll]);
 
   const mergedMessages = useMemo(() => {
@@ -444,44 +493,61 @@ export function useConversationMessages({
     const convOutbox = outboxItems.filter((item) => item.conversation_id === selectedConversationId);
     if (convOutbox.length === 0) return messages;
     const existingIds = new Set(messages.map((m) => m.id));
+    const messageById = new Map(messages.map((m) => [m.id, m]));
     const extras: MessageDto[] = convOutbox
       .filter((item) => !existingIds.has(item.client_id))
-      .map((item) => ({
-        id: item.client_id,
-        conversation_id: item.conversation_id,
-        sender_id: user.id,
-        sender_username: user.username,
-        sender_display_name: user.display_name,
-        sender_avatar_url: user.avatar_url,
-        epoch: 1,
-        status: "verified",
-        text: item.text,
-        attachment: item.attachment_file_name
-          ? {
-              mime_type: "application/octet-stream",
-              file_name: item.attachment_file_name,
-              size_bytes: 0,
-              kind: "file",
-              is_executable: false,
-              media_url: null,
-            }
-          : null,
-        reply_to: null,
-        is_forwarded: false,
-        is_pinned: false,
-        pinned_at: null,
-        pinned_by_display_name: null,
-        is_edited: false,
-        edited_at: null,
-        is_removed: false,
-        removed_at: null,
-        created_at: item.created_at,
-        seen_by: [],
-        reactions: [],
-        pending: item.status !== "failed",
-        outboxStatus: item.status,
-        outboxError: item.error_message,
-      }));
+      .map((item) => {
+        const replyParent = item.reply_to_message_id
+          ? messageById.get(item.reply_to_message_id)
+          : undefined;
+        return {
+          id: item.client_id,
+          conversation_id: item.conversation_id,
+          sender_id: user.id,
+          sender_username: user.username,
+          sender_display_name: user.display_name,
+          sender_avatar_url: user.avatar_url,
+          epoch: 1,
+          status: "verified",
+          text: item.text,
+          attachment: item.attachment_file_name
+            ? {
+                mime_type: item.attachment_mime_type ?? "application/octet-stream",
+                file_name: item.attachment_file_name,
+                size_bytes: 0,
+                kind: item.attachment_kind ?? "file",
+                is_executable: false,
+                media_url: null,
+              }
+            : null,
+          reply_to: replyParent
+            ? {
+                message_id: replyParent.id,
+                sender_id: replyParent.sender_id,
+                sender_display_name: replyParent.sender_display_name,
+                status: replyParent.status,
+                text: replyParent.text,
+                has_attachment: Boolean(replyParent.attachment),
+                attachment_mime: replyParent.attachment?.mime_type ?? null,
+                is_edited: replyParent.is_edited,
+              }
+            : null,
+          is_forwarded: false,
+          is_pinned: false,
+          pinned_at: null,
+          pinned_by_display_name: null,
+          is_edited: false,
+          edited_at: null,
+          is_removed: false,
+          removed_at: null,
+          created_at: item.created_at,
+          seen_by: [],
+          reactions: [],
+          pending: item.status !== "failed",
+          outboxStatus: item.status,
+          outboxError: item.error_message,
+        };
+      });
     return extras.length > 0 ? [...messages, ...extras] : messages;
   }, [messages, outboxItems, user, selectedConversationId]);
 
@@ -496,6 +562,10 @@ export function useConversationMessages({
     setPinnedMessages,
     hasMoreHistory,
     loadingEarlierMessages,
+    isViewingHistorical,
+    isViewingHistoricalRef,
+    historicalNewCount,
+    setHistoricalNewCount,
     replyingTo,
     setReplyingTo,
     highlightedMessageId,
@@ -503,6 +573,7 @@ export function useConversationMessages({
     unreadDividerMessageId,
     scrollToMessage,
     scheduleJumpToMessage,
+    handleJumpToPresent,
     handleEditLastMessage,
     handleLoadEarlierMessages,
     handleSendMessage,

@@ -193,6 +193,8 @@ export interface OutboxItemDto {
   conversation_id: string;
   text: string | null;
   attachment_file_name: string | null;
+  attachment_mime_type: string | null;
+  attachment_kind: AttachmentKind | null;
   reply_to_message_id: string | null;
   status: OutboxStatus;
   error_message: string | null;

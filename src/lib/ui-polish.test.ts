@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  loadConversationAlertModes,
+  reconcileConversationAlertModes,
+  saveConversationAlertModes,
+} from "./preferences";
+import {
   assessPasswordStrength,
   getPasswordVisibilityToggleLabel,
   resolvePasswordInputType,
@@ -3347,5 +3352,55 @@ describe("shouldShowMessageNotificationToast with alertMode", () => {
     ).toBe(true);
     expect(shouldShowMessageNotificationToast(baseMsg, "u1", "c1", [], "muted", "alice")).toBe(false);
     expect(shouldShowMessageNotificationToast(baseMsg, "u1", "c1", [], "all", "alice")).toBe(true);
+  });
+});
+
+describe("per-user conversation alert mode persistence", () => {
+  let store: Record<string, string>;
+
+  beforeEach(() => {
+    store = {};
+    (globalThis as { localStorage?: Storage }).localStorage = {
+      getItem: (key: string) => (key in store ? store[key] : null),
+      setItem: (key: string, value: string) => {
+        store[key] = value;
+      },
+      removeItem: (key: string) => {
+        delete store[key];
+      },
+      clear: () => {
+        store = {};
+      },
+      get length() {
+        return Object.keys(store).length;
+      },
+      key: (index: number) => Object.keys(store)[index] ?? null,
+    } as Storage;
+  });
+
+  afterEach(() => {
+    delete (globalThis as { localStorage?: Storage }).localStorage;
+  });
+
+  it("persists mentions_only per user ID across sign-out and sign-in", () => {
+    saveConversationAlertModes("u1", { c1: "mentions_only", c2: "muted" });
+    saveConversationAlertModes("u2", { c1: "all" });
+
+    expect(loadConversationAlertModes("u1")).toEqual({
+      c1: "mentions_only",
+      c2: "muted",
+    });
+    expect(loadConversationAlertModes("u2")).toEqual({ c1: "all" });
+
+    const rec = reconcileConversationAlertModes("u1", {});
+    expect(rec.alertModes).toEqual({ c1: "mentions_only", c2: "muted" });
+    expect(rec.needsRustSync).toBe(true);
+
+    const recFromRust = reconcileConversationAlertModes("u1", {
+      c1: "mentions_only",
+      c2: "muted",
+    });
+    expect(recFromRust.alertModes).toEqual({ c1: "mentions_only", c2: "muted" });
+    expect(recFromRust.needsRustSync).toBe(false);
   });
 });

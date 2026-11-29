@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::dpapi::default_session_path;
+use super::dpapi::{default_session_path, ConversationAlertMode};
 use super::PlatformError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -24,6 +25,8 @@ pub struct DesktopPreferences {
     pub lock_on_windows_lock: bool,
     pub idle_lock_minutes: u32,
     pub notification_sound_enabled: bool,
+    #[serde(default)]
+    pub conversation_alert_modes_by_user: HashMap<Uuid, HashMap<Uuid, ConversationAlertMode>>,
 }
 
 impl Default for DesktopPreferences {
@@ -34,6 +37,7 @@ impl Default for DesktopPreferences {
             lock_on_windows_lock: true,
             idle_lock_minutes: 15,
             notification_sound_enabled: true,
+            conversation_alert_modes_by_user: HashMap::new(),
         }
     }
 }
@@ -71,34 +75,9 @@ pub fn save_preferences_to_path(
     );
     let tmp_path = path.with_file_name(tmp_name);
     fs::write(&tmp_path, json).map_err(|_| PlatformError::IoError)?;
-    if let Err(err) = atomic_replace_preferences(&tmp_path, path) {
+    if let Err(err) = super::atomic_replace_file(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn atomic_replace_preferences(src: &Path, dst: &Path) -> Result<(), PlatformError> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-
-    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(
-            PCWSTR(src_w.as_ptr()),
-            PCWSTR(dst_w.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-        .map_err(|_| PlatformError::IoError)
-    }
-}
-
-#[cfg(not(windows))]
-fn atomic_replace_preferences(src: &Path, dst: &Path) -> Result<(), PlatformError> {
-    fs::rename(src, dst).map_err(|_| PlatformError::IoError)
 }

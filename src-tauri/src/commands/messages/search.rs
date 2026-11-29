@@ -1,0 +1,189 @@
+use std::collections::{HashMap, HashSet};
+
+use futures_util::stream::{self, StreamExt};
+use tauri::State;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::state::search_index::IndexedMessage;
+use crate::supabase::ProfileRow;
+
+use crate::commands::{get_profiles_cached, AppError, AppState, SearchResultsDto};
+
+use super::{decrypt_envelope_in_memory, preload_conversation_epochs};
+
+const GLOBAL_HYDRATE_CAP_PER_CONV: usize = 200;
+const SINGLE_CONV_MAX_PAGES_PER_CALL: usize = 5;
+const GLOBAL_HYDRATE_CONCURRENCY: usize = 4;
+
+async fn hydrate_conversation_for_search(
+    state: &AppState,
+    sess: &crate::platform::dpapi::DpapiProtectedSession,
+    cid: Uuid,
+    max_pages: usize,
+    max_total_hydrated: Option<usize>,
+) -> Result<(), AppError> {
+    if state.search_index.is_fully_synced(cid) {
+        return Ok(());
+    }
+    for _ in 0..max_pages {
+        if let Some(cap) = max_total_hydrated {
+            if state.search_index.hydrated_count(cid) >= cap {
+                break;
+            }
+        }
+        let cursor = state.search_index.oldest_cursor(cid);
+        let (before_ts, before_id) = match cursor {
+            Some((ts, id)) => (Some(ts), Some(id)),
+            None => (None, None),
+        };
+        let rows = state
+            .supabase
+            .list_messages(&sess.supabase_access_token, cid, 100, before_ts, before_id)
+            .await?;
+        let page_len = rows.len();
+        let reached_end = page_len < 100;
+        let oldest = rows
+            .iter()
+            .map(|r| (r.created_at, r.id))
+            .min();
+
+        if !rows.is_empty() {
+            let user_ids: Vec<Uuid> = rows
+                .iter()
+                .map(|r| r.sender_id)
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let needed_epochs: Vec<i32> = rows
+                .iter()
+                .filter(|r| !r.is_removed)
+                .map(|r| r.epoch)
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let (profiles, epoch_keys): (HashMap<Uuid, ProfileRow>, HashMap<i32, [u8; 32]>) =
+                tokio::try_join!(
+                    get_profiles_cached(state, &sess.supabase_access_token, &user_ids),
+                    preload_conversation_epochs(state, sess, cid, &needed_epochs),
+                )?;
+
+            for row in rows {
+                if row.is_removed {
+                    continue;
+                }
+                let Some(env) = decrypt_envelope_in_memory(&row, &epoch_keys, &profiles) else {
+                    continue;
+                };
+                let sender_display_name = profiles
+                    .get(&row.sender_id)
+                    .map(|p| p.display_name.clone())
+                    .unwrap_or_default();
+                let text_raw = env.text.as_deref().unwrap_or("");
+                let file_raw = env.attachment.as_ref().map(|a| a.file_name.as_str());
+                if text_raw.is_empty() && file_raw.is_none() {
+                    continue;
+                }
+                state.search_index.upsert_indexed(IndexedMessage {
+                    message_id: row.id,
+                    conversation_id: row.conversation_id,
+                    sender_id: row.sender_id,
+                    sender_display_name,
+                    created_at: row.created_at,
+                    text: Zeroizing::new(text_raw.to_string()),
+                    text_lower: Zeroizing::new(text_raw.to_lowercase()),
+                    file_name: file_raw.map(|f| Zeroizing::new(f.to_string())),
+                    file_name_lower: file_raw.map(|f| Zeroizing::new(f.to_lowercase())),
+                });
+            }
+        }
+        state
+            .search_index
+            .mark_page_synced(cid, oldest, page_len, reached_end);
+        if reached_end {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub async fn search_messages_core(
+    state: &AppState,
+    query: &str,
+    conversation_id: Option<&str>,
+    limit: usize,
+) -> Result<SearchResultsDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let trimmed = query.trim();
+    let target_cid = match conversation_id {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            Uuid::parse_str(raw.trim())
+                .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?,
+        ),
+        _ => None,
+    };
+    if trimmed.is_empty() {
+        return Ok(SearchResultsDto {
+            hits: Vec::new(),
+            total_matches: 0,
+            synced_conversations: 0,
+        });
+    }
+
+    let conv_ids: Vec<Uuid> = match target_cid {
+        Some(cid) => vec![cid],
+        None => state
+            .supabase
+            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+            .await?
+            .into_iter()
+            .map(|c| c.id)
+            .collect(),
+    };
+
+    let synced_conversations = conv_ids.len();
+    if let Some(cid) = target_cid {
+        hydrate_conversation_for_search(state, &sess, cid, SINGLE_CONV_MAX_PAGES_PER_CALL, None)
+            .await?;
+    } else {
+        let results: Vec<Result<(), AppError>> = stream::iter(conv_ids.into_iter().map(|cid| {
+            hydrate_conversation_for_search(
+                state,
+                &sess,
+                cid,
+                2,
+                Some(GLOBAL_HYDRATE_CAP_PER_CONV),
+            )
+        }))
+        .buffer_unordered(GLOBAL_HYDRATE_CONCURRENCY)
+        .collect()
+        .await;
+        for res in results {
+            res?;
+        }
+    }
+
+    let clamped_limit = limit.clamp(1, 200);
+    let (hits, total_matches) = state.search_index.search(trimmed, target_cid, clamped_limit);
+    Ok(SearchResultsDto {
+        hits,
+        total_matches,
+        synced_conversations,
+    })
+}
+
+#[tauri::command]
+pub async fn search_messages(
+    state: State<'_, AppState>,
+    query: String,
+    conversation_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<SearchResultsDto, AppError> {
+    search_messages_core(
+        &state,
+        &query,
+        conversation_id.as_deref(),
+        limit.unwrap_or(50),
+    )
+    .await
+}

@@ -1,0 +1,311 @@
+use std::fs;
+use std::path::Path;
+
+use tauri::{AppHandle, Runtime, State};
+use uuid::Uuid;
+
+use crate::crypto::aead::{
+    decrypt_media_attachment, verify_and_decrypt_message,
+    AttachmentMetadata,
+};
+use crate::platform::clipboard::{copy_image_bytes, sanitize_download_filename};
+use crate::state::media_cache::{MediaCacheEntry, MediaDescriptor};
+
+use crate::commands::conversations::ensure_epoch_key;
+use crate::commands::{
+    get_profile_cached,
+    AppError, AppState, AttachmentKind, MediaAttachmentDto,
+};
+
+use super::to_fixed_32;
+
+pub(crate) const MAX_CHAT_MEDIA_BYTES: usize = 50 * 1024 * 1024; // 50 MB (52,428,800 bytes)
+pub(crate) const MAX_PASTE_B64_LEN: usize = MAX_CHAT_MEDIA_BYTES.div_ceil(3) * 4;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PastedAttachmentInput {
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes_base64: String,
+}
+
+pub(crate) fn detect_pasted_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
+
+pub fn is_inline_media_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "video/mp4" | "video/webm"
+    )
+}
+
+pub fn classify_attachment_kind(mime: &str) -> AttachmentKind {
+    match mime {
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" => AttachmentKind::Image,
+        "video/mp4" | "video/webm" => AttachmentKind::Video,
+        _ => AttachmentKind::File,
+    }
+}
+
+pub fn is_executable_filename(file_name: &str) -> bool {
+    let trimmed = file_name.trim().trim_end_matches('.');
+    let ext = Path::new(trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "msi"
+            | "vbs"
+            | "scr"
+            | "com"
+            | "pif"
+            | "lnk"
+            | "hta"
+            | "jar"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "reg"
+    )
+}
+
+pub fn detect_attachment_mime(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        "txt" | "log" | "md" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "toml" | "yaml"
+        | "yml" | "sql" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn build_attachment_dto(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    att_meta: &AttachmentMetadata,
+) -> MediaAttachmentDto {
+    let kind = classify_attachment_kind(&att_meta.mime_type);
+    let media_url = if kind == AttachmentKind::File {
+        None
+    } else {
+        Some(crate::commands::media_protocol_url(&format!(
+            "/{conversation_id}/{message_id}"
+        )))
+    };
+    MediaAttachmentDto {
+        mime_type: att_meta.mime_type.clone(),
+        file_name: att_meta.file_name.clone(),
+        size_bytes: att_meta.size_bytes,
+        kind,
+        is_executable: is_executable_filename(&att_meta.file_name),
+        media_url,
+    }
+}
+
+pub async fn load_verified_media_bytes(
+    state: &AppState,
+    conversation_id: Uuid,
+    message_id: Uuid,
+) -> Result<(MediaCacheEntry, String), AppError> {
+    let sess = state.ensure_active_session().await?;
+
+    let desc = match state.media_descriptor_cache.get(conversation_id, message_id) {
+        Some(d) => d,
+        None => {
+            let row = state
+                .supabase
+                .get_message(&sess.supabase_access_token, message_id)
+                .await?;
+            if row.conversation_id != conversation_id || row.is_removed {
+                return Err(AppError::new("NOT_FOUND", "Attachment not available."));
+            }
+            let (Some(n), Some(c), Some(s), Some(obj_path)) = (
+                &row.nonce,
+                &row.ciphertext,
+                &row.signature,
+                &row.media_object_path,
+            ) else {
+                return Err(AppError::new("VERIFICATION_FAILED", "Attachment verification failed."));
+            };
+            let epoch_key = ensure_epoch_key(state, conversation_id, row.epoch).await?;
+            let sender = get_profile_cached(state, &sess.supabase_access_token, row.sender_id).await?;
+            let sender_pub = to_fixed_32(&sender.public_sign_key)?;
+            let envelope = verify_and_decrypt_message(
+                row.conversation_id,
+                row.id,
+                row.epoch,
+                &epoch_key,
+                &sender_pub,
+                n,
+                c,
+                s,
+            )
+            .map_err(|_| AppError::new("VERIFICATION_FAILED", "Attachment message failed verification."))?;
+            let att_meta = envelope
+                .attachment
+                .ok_or_else(|| AppError::new("NOT_FOUND", "Message has no attachment."))?;
+            let d = MediaDescriptor {
+                epoch: row.epoch,
+                media_object_path: obj_path.clone(),
+                attachment: att_meta,
+            };
+            state
+                .media_descriptor_cache
+                .insert(conversation_id, message_id, d.clone());
+            d
+        }
+    };
+
+    if let Some(entry) = state.media_cache.get(conversation_id, message_id) {
+        return Ok((entry, desc.attachment.file_name));
+    }
+
+    let members = state
+        .supabase
+        .list_conversation_members(&sess.supabase_access_token, conversation_id)
+        .await?;
+    if !members.iter().any(|m| m.user_id == sess.user_id) {
+        return Err(AppError::new("FORBIDDEN", "Not a conversation member."));
+    }
+
+    let epoch_key = ensure_epoch_key(state, conversation_id, desc.epoch).await?;
+    let enc_blob = state
+        .supabase
+        .download_storage_object(&sess.supabase_access_token, "chat-media", &desc.media_object_path)
+        .await?;
+    let desc_epoch = desc.epoch;
+    let desc_attachment = desc.attachment.clone();
+    let plain_media = tokio::task::spawn_blocking(move || {
+        decrypt_media_attachment(
+            conversation_id,
+            message_id,
+            desc_epoch,
+            &epoch_key,
+            &desc_attachment,
+            &enc_blob,
+        )
+        .map_err(|_| AppError::new("VERIFICATION_FAILED", "Attachment decryption verification failed."))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "Media decryption task failed"))??;
+
+    state.media_cache.insert(
+        conversation_id,
+        message_id,
+        desc.attachment.mime_type.clone(),
+        plain_media.clone(),
+    );
+
+    Ok((
+        MediaCacheEntry {
+            mime_type: desc.attachment.mime_type,
+            bytes: plain_media,
+        },
+        desc.attachment.file_name,
+    ))
+}
+
+#[tauri::command]
+pub async fn message_save_attachment<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+) -> Result<bool, AppError> {
+    let cid = Uuid::parse_str(&conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let mid = Uuid::parse_str(&message_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid message ID"))?;
+
+    let (entry, raw_name) = load_verified_media_bytes(&state, cid, mid).await?;
+    let safe_name = sanitize_download_filename(&raw_name);
+
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&safe_name)
+        .save_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+    let chosen = rx
+        .await
+        .map_err(|_| AppError::new("DIALOG_ERROR", "Save dialog aborted."))?;
+    let Some(file_path) = chosen else {
+        return Ok(false);
+    };
+    let dest = file_path
+        .into_path()
+        .map_err(|_| AppError::new("IO_ERROR", "Unsupported destination file path."))?;
+    fs::write(&dest, &*entry.bytes)
+        .map_err(|_| AppError::new("IO_ERROR", "Failed writing attachment to destination."))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn message_copy_image(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+) -> Result<(), AppError> {
+    let cid = Uuid::parse_str(&conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let mid = Uuid::parse_str(&message_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid message ID"))?;
+
+    let (entry, _) = load_verified_media_bytes(&state, cid, mid).await?;
+    if !matches!(
+        entry.mime_type.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        return Err(AppError::new(
+            "UNSUPPORTED_MEDIA",
+            "Only PNG, JPEG, WEBP, and GIF images can be copied to the clipboard.",
+        ));
+    }
+
+    copy_image_bytes(&entry.mime_type, &entry.bytes)
+}
+

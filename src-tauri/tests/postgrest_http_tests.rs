@@ -143,7 +143,7 @@ async fn postgrest_pagination_scoped_reads_and_rpc_requests_match_contract() {
     // 1. list_messages encodes `before` with UTC `Z` suffix and zero raw `+` chars.
     let cursor = Utc.with_ymd_and_hms(2026, 5, 10, 14, 30, 0).unwrap();
     client
-        .list_messages("tok", cid, 50, Some(cursor))
+        .list_messages("tok", cid, 50, Some(cursor), None)
         .await
         .expect("list_messages");
 

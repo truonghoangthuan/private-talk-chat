@@ -1,3 +1,5 @@
+import type { ConversationAlertMode } from "./types";
+
 export interface UserIdListStorage {
   toggle: (ids: string[], conversationId: string) => string[];
   load: (userId: string) => string[];
@@ -54,6 +56,58 @@ export function reconcileMutedConversationIds(
   }
   const localMuted = loadMutedConversationIds(userId);
   return { mutedIds: localMuted, needsRustSync: localMuted.length > 0 };
+}
+
+const ALERT_MODES_PREFIX = "bloop:alert-modes:";
+
+export function loadConversationAlertModes(
+  userId: string
+): Record<string, ConversationAlertMode> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(`${ALERT_MODES_PREFIX}${userId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, ConversationAlertMode> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v === "all" || v === "mentions_only" || v === "muted") {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveConversationAlertModes(
+  userId: string,
+  modes: Record<string, ConversationAlertMode>
+): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(`${ALERT_MODES_PREFIX}${userId}`, JSON.stringify(modes));
+  } catch {
+    // Storage unavailable or full; preference just won't persist this session.
+  }
+}
+
+export function reconcileConversationAlertModes(
+  userId: string,
+  rustModes: Record<string, ConversationAlertMode>
+): { alertModes: Record<string, ConversationAlertMode>; needsRustSync: boolean } {
+  const localModes = loadConversationAlertModes(userId);
+  if (Object.keys(rustModes).length > 0) {
+    const merged = { ...localModes, ...rustModes };
+    saveConversationAlertModes(userId, merged);
+    const needsRustSync = Object.keys(localModes).some((k) => !(k in rustModes));
+    return { alertModes: merged, needsRustSync };
+  }
+  return {
+    alertModes: localModes,
+    needsRustSync: Object.keys(localModes).length > 0,
+  };
 }
 
 const manuallyUnreadStorage = createUserIdListStorage("bloop:manually-unread-conversations:");
