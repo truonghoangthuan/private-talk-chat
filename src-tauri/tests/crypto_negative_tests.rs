@@ -202,6 +202,11 @@ async fn media_protocol_blocks_unauthenticated_and_evicted_requests_and_badge_re
     .await
     .expect("register");
 
+    // Register clears prior pre-session caches; re-insert for authenticated 200 check
+    assert_eq!(handle_media_protocol(&state, &format!("/{cid}/{mid}")).status().as_u16(), 404);
+    state
+        .media_cache
+        .insert(cid, mid, "image/png".into(), Zeroizing::new(vec![1, 2, 3]));
     let ok_resp = handle_media_protocol(&state, &format!("/{cid}/{mid}"));
     assert_eq!(ok_resp.status().as_u16(), 200);
     assert_eq!(ok_resp.body(), &vec![1u8, 2, 3]);

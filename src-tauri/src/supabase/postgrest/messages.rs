@@ -1,0 +1,1483 @@
+use chrono::Utc;
+use uuid::Uuid;
+
+use super::*;
+use crate::supabase::{
+    ConversationMemberKeyRow, ConversationMemberRow,
+    ConversationRow, MessageReactionRow, MessageReadRow, MessageRow, PinnedMessageRow, ProfileRow, SupabaseClient, SupabaseError,
+};
+
+impl SupabaseClient {
+    pub async fn insert_message(
+        &self,
+        access_token: &str,
+        msg: &MessageRow,
+    ) -> Result<MessageRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let body = serde_json::json!({
+                "id": msg.id,
+                "conversation_id": msg.conversation_id,
+                "sender_id": msg.sender_id,
+                "epoch": msg.epoch,
+                "nonce": msg.nonce.as_deref().map(vec_to_pg_bytea),
+                "ciphertext": msg.ciphertext.as_deref().map(vec_to_pg_bytea),
+                "signature": msg.signature.as_deref().map(vec_to_pg_bytea),
+                "media_object_path": msg.media_object_path,
+            });
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/messages", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .header("Prefer", "return=representation")
+                .bearer_auth(access_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::Forbidden("message send rejected"));
+            }
+            let mut rows: Vec<RemoteMessageDto> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let row = rows.pop().ok_or(SupabaseError::InvalidResponse)?;
+            return row.try_into();
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if is_direct_conversation_blocked(&store, msg.conversation_id, msg.sender_id) {
+            return Err(SupabaseError::Forbidden("direct conversation is blocked"));
+        }
+        if let Some(conv) = store.conversations.get(&msg.conversation_id) {
+            if conv.needs_rekey {
+                return Err(SupabaseError::Forbidden(
+                    "group requires rekey before sending messages",
+                ));
+            }
+        }
+        store.messages.push(msg.clone());
+        if let Some(conv) = store.conversations.get_mut(&msg.conversation_id) {
+            conv.updated_at = msg.created_at;
+        }
+        Ok(msg.clone())
+    }
+
+    pub async fn list_messages(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        limit: u32,
+        before: Option<chrono::DateTime<Utc>>,
+        before_id: Option<Uuid>,
+    ) -> Result<Vec<MessageRow>, SupabaseError> {
+        let clamped_limit = limit.clamp(1, 100);
+        if let Some(cfg) = &self.config {
+            let conv_filter = format!("eq.{conversation_id}");
+            let limit_str = clamped_limit.to_string();
+            let mut params: Vec<(&str, String)> = vec![
+                ("conversation_id", conv_filter),
+                ("order", "created_at.desc,id.desc".to_string()),
+                ("limit", limit_str),
+            ];
+            if let Some(b) = before {
+                let ts = b.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+                if let Some(bid) = before_id {
+                    params.push((
+                        "or",
+                        format!("(created_at.lt.{ts},and(created_at.eq.{ts},id.lt.{bid}))"),
+                    ));
+                } else {
+                    params.push(("created_at", format!("lt.{ts}")));
+                }
+            }
+            let resp = self
+                .http
+                .get(format!("{}/rest/v1/messages", cfg.url))
+                .query(&params)
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let rows: Vec<RemoteMessageDto> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let mut out: Vec<MessageRow> = rows
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?;
+            out.reverse();
+            return Ok(out);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let mut msgs: Vec<MessageRow> = store
+            .messages
+            .iter()
+            .filter(|m| m.conversation_id == conversation_id)
+            .filter(|m| match (before, before_id) {
+                (Some(b), Some(bid)) => {
+                    m.created_at < b || (m.created_at == b && m.id < bid)
+                }
+                (Some(b), None) => m.created_at < b,
+                (None, _) => true,
+            })
+            .cloned()
+            .collect();
+        msgs.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        if msgs.len() > clamped_limit as usize {
+            msgs = msgs.split_off(msgs.len() - clamped_limit as usize);
+        }
+        Ok(msgs)
+    }
+
+    pub async fn list_messages_around(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        target_message_id: Uuid,
+        window: u32,
+    ) -> Result<Vec<MessageRow>, SupabaseError> {
+        let clamped = window.clamp(10, 100);
+        let half_before = (clamped / 2).max(1);
+        let half_after = (clamped - half_before).max(1);
+
+        let target = self.get_message(access_token, target_message_id).await?;
+        if target.conversation_id != conversation_id {
+            return Err(SupabaseError::NotFound("message not in conversation"));
+        }
+
+        if let Some(cfg) = &self.config {
+            let target_ts = target
+                .created_at
+                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+            let conv_filter = format!("eq.{conversation_id}");
+            let before_params: Vec<(&str, String)> = vec![
+                ("conversation_id", conv_filter.clone()),
+                (
+                    "or",
+                    format!(
+                        "(created_at.lt.{target_ts},and(created_at.eq.{target_ts},id.lte.{}))",
+                        target.id
+                    ),
+                ),
+                ("order", "created_at.desc,id.desc".to_string()),
+                ("limit", half_before.to_string()),
+            ];
+            let after_params: Vec<(&str, String)> = vec![
+                ("conversation_id", conv_filter),
+                (
+                    "or",
+                    format!(
+                        "(created_at.gt.{target_ts},and(created_at.eq.{target_ts},id.gt.{}))",
+                        target.id
+                    ),
+                ),
+                ("order", "created_at.asc,id.asc".to_string()),
+                ("limit", half_after.to_string()),
+            ];
+            let (before_resp, after_resp) = tokio::try_join!(
+                async {
+                    self.http
+                        .get(format!("{}/rest/v1/messages", cfg.url))
+                        .query(&before_params)
+                        .header("apikey", &cfg.anon_key)
+                        .bearer_auth(access_token)
+                        .send()
+                        .await
+                        .map_err(|_| SupabaseError::NetworkError)
+                },
+                async {
+                    self.http
+                        .get(format!("{}/rest/v1/messages", cfg.url))
+                        .query(&after_params)
+                        .header("apikey", &cfg.anon_key)
+                        .bearer_auth(access_token)
+                        .send()
+                        .await
+                        .map_err(|_| SupabaseError::NetworkError)
+                }
+            )?;
+            if !before_resp.status().is_success() || !after_resp.status().is_success() {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let before_dtos: Vec<RemoteMessageDto> = before_resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let after_dtos: Vec<RemoteMessageDto> = after_resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+
+            let mut out: Vec<MessageRow> = before_dtos
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?;
+            out.reverse();
+            for dto in after_dtos {
+                let row: MessageRow = dto.try_into()?;
+                if !out.iter().any(|r| r.id == row.id) {
+                    out.push(row);
+                }
+            }
+            return Ok(out);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let mut before: Vec<MessageRow> = store
+            .messages
+            .iter()
+            .filter(|m| {
+                m.conversation_id == conversation_id
+                    && (m.created_at < target.created_at
+                        || (m.created_at == target.created_at && m.id <= target.id))
+            })
+            .cloned()
+            .collect();
+        before.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        if before.len() > half_before as usize {
+            before = before.split_off(before.len() - half_before as usize);
+        }
+        let mut after: Vec<MessageRow> = store
+            .messages
+            .iter()
+            .filter(|m| {
+                m.conversation_id == conversation_id
+                    && (m.created_at > target.created_at
+                        || (m.created_at == target.created_at && m.id > target.id))
+            })
+            .cloned()
+            .collect();
+        after.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        after.truncate(half_after as usize);
+        for row in after {
+            if !before.iter().any(|r| r.id == row.id) {
+                before.push(row);
+            }
+        }
+        Ok(before)
+    }
+
+    pub async fn rpc_get_latest_messages_for_user(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+    ) -> Result<Vec<MessageRow>, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/get_latest_messages_for_user", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let rows: Vec<RemoteMessageDto> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return rows.into_iter().map(TryInto::try_into).collect();
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let my_convs: std::collections::HashSet<Uuid> = store
+            .members
+            .iter()
+            .filter(|m| m.user_id == caller_id)
+            .map(|m| m.conversation_id)
+            .collect();
+        let mut latest_by_conv: std::collections::HashMap<Uuid, MessageRow> =
+            std::collections::HashMap::new();
+        for msg in &store.messages {
+            if !my_convs.contains(&msg.conversation_id) {
+                continue;
+            }
+            let replace = match latest_by_conv.get(&msg.conversation_id) {
+                None => true,
+                Some(cur) => (msg.created_at, msg.id) > (cur.created_at, cur.id),
+            };
+            if replace {
+                latest_by_conv.insert(msg.conversation_id, msg.clone());
+            }
+        }
+        Ok(latest_by_conv.into_values().collect())
+    }
+
+    pub async fn get_message(
+        &self,
+        access_token: &str,
+        message_id: Uuid,
+    ) -> Result<MessageRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .get(format!("{}/rest/v1/messages?id=eq.{}", cfg.url, message_id))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::NotFound("message"));
+            }
+            let mut rows: Vec<RemoteMessageDto> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let row = rows.pop().ok_or(SupabaseError::NotFound("message"))?;
+            return row.try_into();
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        store
+            .messages
+            .iter()
+            .find(|m| m.id == message_id)
+            .cloned()
+            .ok_or(SupabaseError::NotFound("message"))
+    }
+
+    pub async fn update_edited_message(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        message_id: Uuid,
+        nonce: &[u8; 12],
+        ciphertext: &[u8],
+        signature: &[u8; 64],
+    ) -> Result<MessageRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let patch = serde_json::json!({
+                "nonce": vec_to_pg_bytea(nonce),
+                "ciphertext": vec_to_pg_bytea(ciphertext),
+                "signature": vec_to_pg_bytea(signature),
+                "is_edited": true,
+                "edited_at": Utc::now(),
+            });
+            let resp = self
+                .http
+                .patch(format!(
+                    "{}/rest/v1/messages?id=eq.{}&sender_id=eq.{}&is_removed=eq.false",
+                    cfg.url, message_id, caller_id
+                ))
+                .header("apikey", &cfg.anon_key)
+                .header("Prefer", "return=representation")
+                .bearer_auth(access_token)
+                .json(&patch)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::Forbidden("cannot edit message"));
+            }
+            let mut rows: Vec<RemoteMessageDto> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let row = rows.pop().ok_or(SupabaseError::Forbidden("cannot edit message"))?;
+            return row.try_into();
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let msg = store
+            .messages
+            .iter_mut()
+            .find(|m| m.id == message_id)
+            .ok_or(SupabaseError::NotFound("message"))?;
+        if msg.sender_id != caller_id {
+            return Err(SupabaseError::Forbidden("cannot edit another user's message"));
+        }
+        if msg.is_removed {
+            return Err(SupabaseError::Conflict("cannot edit removed message"));
+        }
+        msg.nonce = Some(nonce.to_vec());
+        msg.ciphertext = Some(ciphertext.to_vec());
+        msg.signature = Some(signature.to_vec());
+        msg.is_edited = true;
+        msg.edited_at = Some(Utc::now());
+        Ok(msg.clone())
+    }
+
+    pub async fn rpc_remove_sent_message(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        message_id: Uuid,
+    ) -> Result<Option<String>, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/remove_sent_message", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({ "msg_id": message_id }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::Forbidden("cannot remove message"));
+            }
+            let old_path: Option<String> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(old_path);
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let msg = store
+            .messages
+            .iter_mut()
+            .find(|m| m.id == message_id)
+            .ok_or(SupabaseError::NotFound("message"))?;
+        if msg.sender_id != caller_id {
+            return Err(SupabaseError::Forbidden("cannot remove another user's message"));
+        }
+        let old_path = msg.media_object_path.take();
+        msg.ciphertext = None;
+        msg.nonce = None;
+        msg.signature = None;
+        msg.media_object_path = None;
+        msg.is_removed = true;
+        msg.removed_at = Some(Utc::now());
+        store.pinned_messages.retain(|p| p.message_id != message_id);
+        store.reactions.retain(|r| r.message_id != message_id);
+        Ok(old_path)
+    }
+
+    pub async fn upsert_message_reads(
+        &self,
+        access_token: &str,
+        reads: &[MessageReadRow],
+    ) -> Result<(), SupabaseError> {
+        if reads.is_empty() {
+            return Ok(());
+        }
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/message_reads", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .header("Prefer", "resolution=ignore-duplicates")
+                .bearer_auth(access_token)
+                .json(reads)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        for row in reads {
+            if !store.reads.iter().any(|r| {
+                r.conversation_id == row.conversation_id
+                    && r.message_id == row.message_id
+                    && r.user_id == row.user_id
+            }) {
+                store.reads.push(row.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn list_message_reads_for_messages(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        message_ids: &[Uuid],
+    ) -> Result<Vec<MessageReadRow>, SupabaseError> {
+        if message_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        if let Some(cfg) = &self.config {
+            let mut all = Vec::new();
+            for chunk in message_ids.chunks(50) {
+                let ids_joined: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/message_reads", cfg.url))
+                    .query(&[
+                        ("conversation_id", format!("eq.{conversation_id}")),
+                        ("message_id", format!("in.({})", ids_joined.join(","))),
+                    ])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let mut rows: Vec<MessageReadRow> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                all.append(&mut rows);
+            }
+            return Ok(all);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(store
+            .reads
+            .iter()
+            .filter(|r| r.conversation_id == conversation_id && id_set.contains(&r.message_id))
+            .cloned()
+            .collect())
+    }
+
+    pub async fn rpc_mark_conversation_read_up_to(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        up_to_message_id: Uuid,
+    ) -> Result<u32, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/rest/v1/rpc/mark_conversation_read_up_to",
+                    cfg.url
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_conversation_id": conversation_id,
+                    "p_up_to_message_id": up_to_message_id,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if status == 403 || text.contains("NOT_A_MEMBER") {
+                    return Err(SupabaseError::Forbidden("not a member of conversation"));
+                }
+                if status == 404 || text.contains("MESSAGE_NOT_FOUND") {
+                    return Err(SupabaseError::NotFound("message not found in conversation"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let count: i64 = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(count.max(0) as u32);
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("not a member of conversation"));
+        }
+        let cutoff_ts = store
+            .messages
+            .iter()
+            .find(|m| m.id == up_to_message_id && m.conversation_id == conversation_id)
+            .map(|m| m.created_at)
+            .ok_or(SupabaseError::NotFound("message not found in conversation"))?;
+
+        let existing: std::collections::HashSet<Uuid> = store
+            .reads
+            .iter()
+            .filter(|r| r.conversation_id == conversation_id && r.user_id == caller_id)
+            .map(|r| r.message_id)
+            .collect();
+        let to_insert: Vec<Uuid> = store
+            .messages
+            .iter()
+            .filter(|m| {
+                m.conversation_id == conversation_id
+                    && m.sender_id != caller_id
+                    && !m.is_removed
+                    && !existing.contains(&m.id)
+                    && (m.created_at < cutoff_ts
+                        || (m.created_at == cutoff_ts && m.id <= up_to_message_id))
+            })
+            .map(|m| m.id)
+            .collect();
+        let inserted = to_insert.len() as u32;
+        let now = Utc::now();
+        for mid in to_insert {
+            store.reads.push(MessageReadRow {
+                conversation_id,
+                message_id: mid,
+                user_id: caller_id,
+                seen_at: now,
+            });
+        }
+        Ok(inserted)
+    }
+
+    pub async fn rpc_mark_all_conversations_read(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+    ) -> Result<u32, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/mark_all_conversations_read", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let count: i64 = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(count.max(0) as u32);
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let my_convs: std::collections::HashSet<Uuid> = store
+            .members
+            .iter()
+            .filter(|m| m.user_id == caller_id)
+            .map(|m| m.conversation_id)
+            .collect();
+        let already_read: std::collections::HashSet<(Uuid, Uuid)> = store
+            .reads
+            .iter()
+            .filter(|r| r.user_id == caller_id)
+            .map(|r| (r.conversation_id, r.message_id))
+            .collect();
+        let now = Utc::now();
+        let to_insert: Vec<MessageReadRow> = store
+            .messages
+            .iter()
+            .filter(|m| {
+                my_convs.contains(&m.conversation_id)
+                    && m.sender_id != caller_id
+                    && !m.is_removed
+                    && !already_read.contains(&(m.conversation_id, m.id))
+            })
+            .map(|m| MessageReadRow {
+                conversation_id: m.conversation_id,
+                message_id: m.id,
+                user_id: caller_id,
+                seen_at: now,
+            })
+            .collect();
+        let inserted = to_insert.len() as u32;
+        store.reads.extend(to_insert);
+        Ok(inserted)
+    }
+
+    pub async fn rpc_get_unread_counts(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+    ) -> Result<std::collections::HashMap<Uuid, u32>, SupabaseError> {
+        #[derive(Deserialize)]
+        struct UnreadCountRow {
+            conversation_id: Uuid,
+            unread_count: i64,
+        }
+
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/get_unread_counts", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let rows: Vec<UnreadCountRow> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(rows
+                .into_iter()
+                .map(|r| (r.conversation_id, r.unread_count.max(0) as u32))
+                .collect());
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let my_convs: Vec<Uuid> = store
+            .members
+            .iter()
+            .filter(|m| m.user_id == caller_id)
+            .map(|m| m.conversation_id)
+            .collect();
+        let read_set: std::collections::HashSet<(Uuid, Uuid)> = store
+            .reads
+            .iter()
+            .filter(|r| r.user_id == caller_id)
+            .map(|r| (r.conversation_id, r.message_id))
+            .collect();
+
+        let mut map: std::collections::HashMap<Uuid, u32> =
+            my_convs.iter().map(|&id| (id, 0)).collect();
+        for m in &store.messages {
+            if map.contains_key(&m.conversation_id)
+                && m.sender_id != caller_id
+                && !m.is_removed
+                && !read_set.contains(&(m.conversation_id, m.id))
+            {
+                *map.entry(m.conversation_id).or_insert(0) += 1;
+            }
+        }
+        Ok(map)
+    }
+
+    pub async fn get_profiles_by_ids(
+        &self,
+        access_token: &str,
+        user_ids: &[Uuid],
+    ) -> Result<Vec<ProfileRow>, SupabaseError> {
+        if user_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        if let Some(cfg) = &self.config {
+            let mut out = Vec::new();
+            for chunk in user_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/profiles", cfg.url))
+                    .query(&[("id", format!("in.({})", ids.join(",")))])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let rows: Vec<RemoteProfileDto> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                for r in rows {
+                    out.push(r.try_into()?);
+                }
+            }
+            return Ok(out);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(user_ids
+            .iter()
+            .filter_map(|id| store.profiles.get(id).cloned())
+            .collect())
+    }
+
+    pub async fn pin_message(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+    ) -> Result<PinnedMessageRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/rest/v1/pinned_messages?on_conflict=conversation_id,message_id",
+                    cfg.url
+                ))
+                .header("apikey", &cfg.anon_key)
+                .header("Prefer", "resolution=merge-duplicates,return=representation")
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "conversation_id": conversation_id,
+                    "message_id": message_id,
+                    "pinned_by": caller_id,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::Forbidden("cannot pin message"));
+            }
+            let mut rows: Vec<PinnedMessageRow> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return rows.pop().ok_or(SupabaseError::InvalidResponse);
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        let msg = store
+            .messages
+            .iter()
+            .find(|m| m.id == message_id)
+            .ok_or(SupabaseError::NotFound("message"))?;
+        if msg.conversation_id != conversation_id {
+            return Err(SupabaseError::Forbidden("message belongs to another conversation"));
+        }
+        if msg.is_removed {
+            return Err(SupabaseError::Conflict("cannot pin removed message"));
+        }
+        let now = Utc::now();
+        if let Some(existing) = store
+            .pinned_messages
+            .iter_mut()
+            .find(|p| p.conversation_id == conversation_id && p.message_id == message_id)
+        {
+            existing.pinned_by = caller_id;
+            existing.pinned_at = now;
+            return Ok(existing.clone());
+        }
+        let row = PinnedMessageRow {
+            conversation_id,
+            message_id,
+            pinned_by: caller_id,
+            pinned_at: now,
+        };
+        store.pinned_messages.push(row.clone());
+        Ok(row)
+    }
+
+    pub async fn unpin_message(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .delete(format!(
+                    "{}/rest/v1/pinned_messages?conversation_id=eq.{}&message_id=eq.{}",
+                    cfg.url, conversation_id, message_id
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::Forbidden("cannot unpin message"));
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        store
+            .pinned_messages
+            .retain(|p| !(p.conversation_id == conversation_id && p.message_id == message_id));
+        Ok(())
+    }
+
+    pub async fn list_pinned_messages(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+    ) -> Result<Vec<PinnedMessageRow>, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .get(format!(
+                    "{}/rest/v1/pinned_messages?conversation_id=eq.{}&order=pinned_at.desc",
+                    cfg.url, conversation_id
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::Forbidden("cannot list pinned messages"));
+            }
+            return resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        let mut rows: Vec<PinnedMessageRow> = store
+            .pinned_messages
+            .iter()
+            .filter(|p| p.conversation_id == conversation_id)
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.pinned_at.cmp(&a.pinned_at));
+        Ok(rows)
+    }
+
+    pub async fn get_conversation_by_id(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+    ) -> Result<ConversationRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .get(format!(
+                    "{}/rest/v1/conversations?id=eq.{}",
+                    cfg.url, conversation_id
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::NotFound("conversation"));
+            }
+            let mut rows: Vec<ConversationRow> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return rows
+                .pop()
+                .ok_or(SupabaseError::NotFound("conversation"));
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        store
+            .conversations
+            .get(&conversation_id)
+            .cloned()
+            .ok_or(SupabaseError::NotFound("conversation"))
+    }
+
+    pub async fn list_conversation_members_for_conversations(
+        &self,
+        access_token: &str,
+        conversation_ids: &[Uuid],
+    ) -> Result<Vec<ConversationMemberRow>, SupabaseError> {
+        if conversation_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        if let Some(cfg) = &self.config {
+            let mut out = Vec::new();
+            for chunk in conversation_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/conversation_members", cfg.url))
+                    .query(&[
+                        ("conversation_id", format!("in.({})", ids.join(","))),
+                        ("order", "joined_at.asc,user_id.asc".to_string()),
+                    ])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let mut rows: Vec<ConversationMemberRow> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                out.append(&mut rows);
+            }
+            return Ok(out);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = conversation_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        let mut rows: Vec<_> = store
+            .members
+            .iter()
+            .filter(|m| id_set.contains(&m.conversation_id))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| a.joined_at.cmp(&b.joined_at).then(a.user_id.cmp(&b.user_id)));
+        Ok(rows)
+    }
+
+    pub async fn list_member_keys_for_conversations(
+        &self,
+        access_token: &str,
+        conversation_ids: &[Uuid],
+        recipient_id: Uuid,
+    ) -> Result<Vec<ConversationMemberKeyRow>, SupabaseError> {
+        if conversation_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        if let Some(cfg) = &self.config {
+            let mut out = Vec::new();
+            for chunk in conversation_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/conversation_member_keys", cfg.url))
+                    .query(&[
+                        ("conversation_id", format!("in.({})", ids.join(","))),
+                        ("recipient_id", format!("eq.{recipient_id}")),
+                        ("order", "epoch.asc".to_string()),
+                    ])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let dtos: Vec<RemoteKeyDto> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                for dto in dtos {
+                    out.push(dto.try_into()?);
+                }
+            }
+            return Ok(out);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = conversation_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        let mut rows: Vec<_> = store
+            .member_keys
+            .iter()
+            .filter(|k| id_set.contains(&k.conversation_id) && k.recipient_id == recipient_id)
+            .cloned()
+            .collect();
+        rows.sort_by_key(|k| k.epoch);
+        Ok(rows)
+    }
+
+    pub async fn get_messages_by_ids(
+        &self,
+        access_token: &str,
+        message_ids: &[Uuid],
+    ) -> Result<Vec<MessageRow>, SupabaseError> {
+        if message_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        if let Some(cfg) = &self.config {
+            let mut out = Vec::new();
+            for chunk in message_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/messages", cfg.url))
+                    .query(&[("id", format!("in.({})", ids.join(",")))])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let dtos: Vec<RemoteMessageDto> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                for dto in dtos {
+                    out.push(dto.try_into()?);
+                }
+            }
+            return Ok(out);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(store
+            .messages
+            .iter()
+            .filter(|m| id_set.contains(&m.id))
+            .cloned()
+            .collect())
+    }
+
+    pub async fn list_user_read_message_ids(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        user_id: Uuid,
+        message_ids: &[Uuid],
+    ) -> Result<std::collections::HashSet<Uuid>, SupabaseError> {
+        if message_ids.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        if let Some(cfg) = &self.config {
+            #[derive(Deserialize)]
+            struct ReadIdRow {
+                message_id: Uuid,
+            }
+            let mut out = std::collections::HashSet::new();
+            for chunk in message_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/message_reads", cfg.url))
+                    .query(&[
+                        ("conversation_id", format!("eq.{conversation_id}")),
+                        ("user_id", format!("eq.{user_id}")),
+                        ("message_id", format!("in.({})", ids.join(","))),
+                        ("select", "message_id".to_string()),
+                    ])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let rows: Vec<ReadIdRow> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                out.extend(rows.into_iter().map(|r| r.message_id));
+            }
+            return Ok(out);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(store
+            .reads
+            .iter()
+            .filter(|r| {
+                r.conversation_id == conversation_id
+                    && r.user_id == user_id
+                    && id_set.contains(&r.message_id)
+            })
+            .map(|r| r.message_id)
+            .collect())
+    }
+
+    pub async fn list_reactions_for_messages(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        message_ids: &[Uuid],
+    ) -> Result<Vec<MessageReactionRow>, SupabaseError> {
+        #[derive(Deserialize)]
+        struct RemoteReactionDto {
+            conversation_id: Uuid,
+            message_id: Uuid,
+            user_id: Uuid,
+            epoch: i32,
+            nonce: String,
+            ciphertext: String,
+            signature: String,
+            updated_at: chrono::DateTime<Utc>,
+        }
+
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if let Some(cfg) = &self.config {
+            let mut out = Vec::new();
+            for chunk in message_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/message_reactions", cfg.url))
+                    .query(&[
+                        ("conversation_id", format!("eq.{conversation_id}")),
+                        ("message_id", format!("in.({})", ids.join(","))),
+                        ("select", "*".to_string()),
+                    ])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let dtos: Vec<RemoteReactionDto> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                for dto in dtos {
+                    out.push(MessageReactionRow {
+                        conversation_id: dto.conversation_id,
+                        message_id: dto.message_id,
+                        user_id: dto.user_id,
+                        epoch: dto.epoch,
+                        nonce: pg_bytea_to_vec(&dto.nonce)?,
+                        ciphertext: pg_bytea_to_vec(&dto.ciphertext)?,
+                        signature: pg_bytea_to_vec(&dto.signature)?,
+                        updated_at: dto.updated_at,
+                    });
+                }
+            }
+            return Ok(out);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(store
+            .reactions
+            .iter()
+            .filter(|r| r.conversation_id == conversation_id && id_set.contains(&r.message_id))
+            .cloned()
+            .collect())
+    }
+
+    pub async fn upsert_message_reaction(
+        &self,
+        access_token: &str,
+        row: &MessageReactionRow,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let body = serde_json::json!({
+                "conversation_id": row.conversation_id,
+                "message_id": row.message_id,
+                "user_id": row.user_id,
+                "epoch": row.epoch,
+                "nonce": vec_to_pg_bytea(&row.nonce),
+                "ciphertext": vec_to_pg_bytea(&row.ciphertext),
+                "signature": vec_to_pg_bytea(&row.signature),
+                "updated_at": row.updated_at,
+            });
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/message_reactions", cfg.url))
+                .query(&[("on_conflict", "conversation_id,message_id,user_id")])
+                .header("apikey", &cfg.anon_key)
+                .header("Prefer", "resolution=merge-duplicates")
+                .bearer_auth(access_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if status == 403 {
+                    return Err(SupabaseError::Forbidden("reaction not permitted"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let is_member = store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == row.conversation_id && m.user_id == row.user_id);
+        if !is_member {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        if is_direct_conversation_blocked(&store, row.conversation_id, row.user_id) {
+            return Err(SupabaseError::Forbidden("direct conversation is blocked"));
+        }
+        let needs_rekey = store
+            .conversations
+            .get(&row.conversation_id)
+            .map(|c| c.needs_rekey)
+            .unwrap_or(true);
+        if needs_rekey {
+            return Err(SupabaseError::Forbidden("conversation needs rekey"));
+        }
+        let msg_valid = store.messages.iter().any(|m| {
+            m.id == row.message_id
+                && m.conversation_id == row.conversation_id
+                && !m.is_removed
+        });
+        if !msg_valid {
+            return Err(SupabaseError::Forbidden("target message unavailable or removed"));
+        }
+        if let Some(existing) = store.reactions.iter_mut().find(|r| {
+            r.conversation_id == row.conversation_id
+                && r.message_id == row.message_id
+                && r.user_id == row.user_id
+        }) {
+            *existing = row.clone();
+        } else {
+            store.reactions.push(row.clone());
+        }
+        Ok(())
+    }
+
+    pub async fn delete_message_reaction(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .delete(format!("{}/rest/v1/message_reactions", cfg.url))
+                .query(&[
+                    ("conversation_id", format!("eq.{conversation_id}")),
+                    ("message_id", format!("eq.{message_id}")),
+                    ("user_id", format!("eq.{user_id}")),
+                ])
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::Forbidden("cannot delete reaction"));
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let is_member = store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == user_id);
+        if !is_member {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        store.reactions.retain(|r| {
+            !(r.conversation_id == conversation_id
+                && r.message_id == message_id
+                && r.user_id == user_id)
+        });
+        Ok(())
+    }
+}

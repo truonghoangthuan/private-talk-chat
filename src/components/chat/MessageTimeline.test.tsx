@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { MessageBubble } from "./MessageBubble";
+import { MessageTimeline } from "./MessageTimeline";
 import { formatClockTime } from "../../lib/formatting";
 import type { MessageDto } from "../../lib/types";
 
@@ -74,5 +75,48 @@ describe("MessageBubble timeline polish", () => {
       />
     );
     expect(html).toContain(`Seen by Bob • ${expectedTime}`);
+  });
+});
+
+describe("MessageTimeline historical jump-to-present banner", () => {
+  it("renders Viewing older messages and Jump to present with new count when detached", () => {
+    const html = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[makeMessage()]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+        isViewingHistorical
+        historicalNewCount={3}
+        onJumpToPresent={() => {}}
+      />
+    );
+    expect(html).toContain("Viewing older messages");
+    expect(html).toContain("3 new");
+    expect(html).toContain("Jump to present");
+  });
+
+  it("does not render historical banner when anchored to present", () => {
+    const html = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[makeMessage()]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+        isViewingHistorical={false}
+        historicalNewCount={0}
+        onJumpToPresent={() => {}}
+      />
+    );
+    expect(html).not.toContain("Viewing older messages");
+    expect(html).not.toContain("Jump to present");
   });
 });

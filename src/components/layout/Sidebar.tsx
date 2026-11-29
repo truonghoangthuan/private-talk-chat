@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useId, useRef, useState, type ReactNode } from "react";
 import {
   Ban,
   Bell,
@@ -35,11 +35,8 @@ import {
   getConversationTitle,
   getDraft,
   isConversationUnreadForDisplay,
-  loadPinnedConversationIds,
-  savePinnedConversationIds,
   sortContactsForSidebar,
   sortConversationsForSidebar,
-  togglePinnedConversationId,
 } from "../../lib/ui-polish";
 
 export type SidebarTab = "conversations" | "contacts";
@@ -91,7 +88,7 @@ export const Sidebar = memo(function Sidebar({
   onlineUserIds,
   typingByConversation,
   mutedConversationIds,
-  pinnedConversationIds,
+  pinnedConversationIds = [],
   manuallyUnreadConversationIds,
   drafts,
   use24Hour = false,
@@ -134,34 +131,12 @@ export const Sidebar = memo(function Sidebar({
     y: number;
     conv: ConversationDto;
   } | null>(null);
-  const [localPinnedIds, setLocalPinnedIds] = useState<string[]>(() =>
-    loadPinnedConversationIds(currentUserId)
-  );
-  const pinnedIds = pinnedConversationIds ?? localPinnedIds;
-
-  // Reload the pinned set if the signed-in user changes (e.g. switching
-  // accounts without restarting the app), so one user's pinned chats never
-  // bleed into another's sidebar.
-  useEffect(() => {
-    setLocalPinnedIds(loadPinnedConversationIds(currentUserId));
-  }, [currentUserId]);
-
-  const togglePin = (conversationId: string) => {
-    if (onTogglePinned) {
-      onTogglePinned(conversationId);
-      return;
-    }
-    setLocalPinnedIds((prev) => {
-      const next = togglePinnedConversationId(prev, conversationId);
-      savePinnedConversationIds(currentUserId, next);
-      return next;
-    });
-  };
+  const pinnedIds = pinnedConversationIds;
 
   const handleTogglePinned = (e: React.MouseEvent, conversationId: string) => {
     e.preventDefault();
     e.stopPropagation();
-    togglePin(conversationId);
+    onTogglePinned?.(conversationId);
   };
 
   const handleToggleMuted = (e: React.MouseEvent, conversationId: string) => {
@@ -938,7 +913,7 @@ export const Sidebar = memo(function Sidebar({
             id: "toggle-pin",
             label: isPinned ? "Unpin conversation" : "Pin to top",
             icon: <Pin className="w-3.5 h-3.5" />,
-            onSelect: () => togglePin(conv.id),
+            onSelect: () => onTogglePinned?.(conv.id),
           },
           ...(onSetConversationAlertMode
             ? [

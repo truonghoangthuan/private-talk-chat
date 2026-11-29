@@ -1,5 +1,5 @@
 use private_talk_lib::commands::auth::{
-    auth_register_core, auth_restore_session_core, RegisterArgs,
+    auth_register_core, auth_restore_session_state_core, RegisterArgs,
 };
 use private_talk_lib::commands::contacts::{
     contact_add_by_username_core, contact_respond_request_core,
@@ -181,13 +181,13 @@ async fn concurrent_direct_chat_race_does_not_poison_losing_initiator_key_cache(
 
     let alice_restarted = AppState::new_for_test(alice_dpapi, shared_backend.clone());
     let bob_restarted = AppState::new_for_test(bob_dpapi, shared_backend);
-    auth_restore_session_core(&alice_restarted).await.unwrap().unwrap();
-    auth_restore_session_core(&bob_restarted).await.unwrap().unwrap();
+    assert!(auth_restore_session_state_core(&alice_restarted).await.unwrap().profile.is_some());
+    assert!(auth_restore_session_state_core(&bob_restarted).await.unwrap().profile.is_some());
 
-    let a_msgs = message_list_core(&alice_restarted, &c_a.id, 50, None)
+    let a_msgs = message_list_core(&alice_restarted, &c_a.id, 50, None, None)
         .await
         .unwrap();
-    let b_msgs = message_list_core(&bob_restarted, &c_b.id, 50, None)
+    let b_msgs = message_list_core(&bob_restarted, &c_b.id, 50, None, None)
         .await
         .unwrap();
     assert_eq!(a_msgs.len(), 2);

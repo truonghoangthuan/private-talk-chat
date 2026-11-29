@@ -1,5 +1,5 @@
 use private_talk_lib::commands::auth::{
-    auth_login_core, auth_register_core, auth_restore_session_core, profile_update_core,
+    auth_login_core, auth_register_core, auth_restore_session_state_core, profile_update_core,
     LoginArgs, ProfileUpdateArgs, RegisterArgs,
 };
 use private_talk_lib::commands::contacts::{
@@ -102,7 +102,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
             .expect("add charlie");
     assert_eq!(updated_group.current_epoch, 1);
 
-    let charlie_msgs_before = message_list_core(&charlie_state, &group.id, 50, None)
+    let charlie_msgs_before = message_list_core(&charlie_state, &group.id, 50, None, None)
         .await
         .expect("charlie reads epoch 1 history");
     assert_eq!(charlie_msgs_before.len(), 1);
@@ -152,7 +152,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
     .expect("send msg2");
 
     // Bob receives and decrypts epoch 2 message
-    let bob_msgs = message_list_core(&bob_state, &group.id, 50, None)
+    let bob_msgs = message_list_core(&bob_state, &group.id, 50, None, None)
         .await
         .expect("bob reads epoch 2");
     assert_eq!(bob_msgs.len(), 2);
@@ -162,7 +162,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
     );
 
     // Even if Charlie inspects raw store / queries messages directly, Charlie fails closed on epoch 2
-    let charlie_msgs_after = message_list_core(&charlie_state, &group.id, 50, None)
+    let charlie_msgs_after = message_list_core(&charlie_state, &group.id, 50, None, None)
         .await
         .expect("charlie list");
     let post_removal_msg = charlie_msgs_after
@@ -260,7 +260,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
     }
 
     // Departing Alice fails closed on post-leave epoch 3 message.
-    let alice_msgs_post_leave = message_list_core(&alice_state, &group.id, 50, None)
+    let alice_msgs_post_leave = message_list_core(&alice_state, &group.id, 50, None, None)
         .await
         .expect("alice list");
     let msg3_for_alice = alice_msgs_post_leave
@@ -281,7 +281,7 @@ async fn group_historical_key_grant_epoch_rotation_host_succession_and_message_l
     )
     .await
     .expect("bob relogin");
-    let bob_relogin_msgs = message_list_core(&bob_relogin, &group.id, 50, None)
+    let bob_relogin_msgs = message_list_core(&bob_relogin, &group.id, 50, None, None)
         .await
         .expect("bob relogin reads messages");
     assert_eq!(bob_relogin_msgs[0].text.as_deref(), Some("Epoch 1 edited"));
@@ -374,10 +374,10 @@ async fn concurrent_post_leave_senders_converge_on_single_epoch() {
     assert_eq!(m_bob.epoch, 2);
     assert_eq!(m_charlie.epoch, 2);
 
-    let bob_view = message_list_core(&bob_state, &group.id, 50, None)
+    let bob_view = message_list_core(&bob_state, &group.id, 50, None, None)
         .await
         .unwrap();
-    let charlie_view = message_list_core(&charlie_state, &group.id, 50, None)
+    let charlie_view = message_list_core(&charlie_state, &group.id, 50, None, None)
         .await
         .unwrap();
     assert_eq!(bob_view.len(), 2);
@@ -499,7 +499,7 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
     .expect("send media msg");
     assert!(sent.attachment.is_some());
 
-    let bob_msgs = message_list_core(&bob_state, &conv1.id, 50, None)
+    let bob_msgs = message_list_core(&bob_state, &conv1.id, 50, None, None)
         .await
         .expect("bob reads media msg");
     assert_eq!(bob_msgs.len(), 1);
@@ -525,7 +525,7 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
         .await
         .expect("remove media msg");
     assert!(removed.is_removed);
-    let bob_after_remove = message_list_core(&bob_state, &conv1.id, 50, None)
+    let bob_after_remove = message_list_core(&bob_state, &conv1.id, 50, None, None)
         .await
         .expect("bob after remove");
     assert!(bob_after_remove[0].is_removed);
@@ -533,9 +533,10 @@ async fn direct_chat_media_encryption_size_limits_and_dpapi_restore() {
 
     // Simulate app restart via Windows DPAPI restore
     let restored_state = AppState::new_for_test(alice_dpapi, shared_backend);
-    let restored_user = auth_restore_session_core(&restored_state)
+    let restored_user = auth_restore_session_state_core(&restored_state)
         .await
         .expect("restore dpapi")
+        .profile
         .expect("session exists");
     assert_eq!(restored_user.username, "alice_d");
     assert_eq!(restored_user.display_name, "Alice Renamed");
@@ -599,7 +600,7 @@ async fn leaving_group_immediately_evicts_media_bytes_and_descriptors_and_fails_
     let uri_path = format!("/{cid}/{mid}");
 
     // Member lists and loads the group image into both descriptor & media caches.
-    let _ = message_list_core(&member_state, &group.id, 50, None).await.unwrap();
+    let _ = message_list_core(&member_state, &group.id, 50, None, None).await.unwrap();
     let (loaded, _) = load_verified_media_bytes(&member_state, cid, mid)
         .await
         .expect("member loads group media before leave");

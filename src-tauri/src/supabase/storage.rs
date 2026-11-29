@@ -96,6 +96,19 @@ impl SupabaseClient {
                 store.avatars.insert(object_path.to_string(), bytes);
             }
             "chat-media" => {
+                if let (Some(conv_id), Some(uid)) = (
+                    object_path
+                        .split('/')
+                        .next()
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                    access_token
+                        .strip_prefix("local-access-")
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok()),
+                ) {
+                    if super::postgrest::is_direct_conversation_blocked(&store, conv_id, uid) {
+                        return Err(SupabaseError::Forbidden("direct conversation is blocked"));
+                    }
+                }
                 store.chat_media.insert(object_path.to_string(), bytes);
             }
             _ => return Err(SupabaseError::NotFound("bucket")),

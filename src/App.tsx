@@ -35,7 +35,9 @@ import {
   loadManuallyUnreadConversationIds,
   loadMutedConversationIds,
   loadPinnedConversationIds,
+  reconcileConversationAlertModes,
   reconcileMutedConversationIds,
+  saveConversationAlertModes,
   saveManuallyUnreadConversationIds,
   saveMutedConversationIds,
   savePinnedConversationIds,
@@ -262,6 +264,7 @@ export function App() {
           .map(([id]) => id);
         setMutedConversationIds(nextMuted);
         saveMutedConversationIds(user.id, nextMuted);
+        saveConversationAlertModes(user.id, nextModes);
         void tauriClient
           .preferencesUpdate({ conversationAlertModes: nextModes })
           .catch(() => {});
@@ -283,6 +286,7 @@ export function App() {
             ...modes,
             [conversationId]: nowMuted ? "muted" : "all",
           };
+          saveConversationAlertModes(user.id, nextModes);
           void tauriClient
             .preferencesUpdate({ mutedConversationIds: next, conversationAlertModes: nextModes })
             .catch(() => {});
@@ -316,6 +320,12 @@ export function App() {
     setActiveModal(null);
   }, [clearDrafts]);
 
+  const handleSignOut = useCallback(async () => {
+    await tauriClient.realtimeSetActiveConversation(null).catch(() => {});
+    await tauriClient.authLogout();
+    purgeSessionUiState();
+  }, [purgeSessionUiState]);
+
   const handleLockSession = useCallback(async () => {
     if (!userRef.current) return;
     try {
@@ -330,6 +340,30 @@ export function App() {
     }
   }, [purgeSessionUiState]);
 
+  const hydrateAlertModes = useCallback(
+    (
+      userId: string,
+      rustModes: Record<string, ConversationAlertMode>,
+      rustMutedIds: string[]
+    ) => {
+      const { alertModes, needsRustSync: modesNeedSync } =
+        reconcileConversationAlertModes(userId, rustModes);
+      const { mutedIds, needsRustSync: mutedNeedSync } =
+        reconcileMutedConversationIds(userId, rustMutedIds);
+      setConversationAlertModes(alertModes);
+      setMutedConversationIds(mutedIds);
+      if (modesNeedSync || mutedNeedSync) {
+        void tauriClient
+          .preferencesUpdate({
+            conversationAlertModes: alertModes,
+            mutedConversationIds: mutedIds,
+          })
+          .catch(() => {});
+      }
+    },
+    []
+  );
+
   const handleUnlockSession = useCallback(
     async (password: string) => {
       const dto = await tauriClient.authUnlockSession(password);
@@ -338,21 +372,17 @@ export function App() {
         pendingOpenConversationIdRef.current = null;
         setLockedSession(null);
         setUser(dto.profile);
-        setConversationAlertModes(dto.conversation_alert_modes ?? {});
-        const { mutedIds, needsRustSync } = reconcileMutedConversationIds(
+        hydrateAlertModes(
           dto.profile.id,
+          dto.conversation_alert_modes ?? {},
           dto.muted_conversation_ids
         );
-        setMutedConversationIds(mutedIds);
-        if (needsRustSync) {
-          void tauriClient.preferencesUpdate({ mutedConversationIds: mutedIds }).catch(() => {});
-        }
         if (pendingCid) {
           handleSelectConversationRef.current(pendingCid);
         }
       }
     },
-    []
+    [hydrateAlertModes]
   );
 
   const handleUpdateDesktopPreferences = useCallback(
@@ -652,15 +682,11 @@ export function App() {
           });
         } else if (restored.status === "unlocked" && restored.profile) {
           setUser(restored.profile);
-          setConversationAlertModes(restored.conversation_alert_modes ?? {});
-          const { mutedIds, needsRustSync } = reconcileMutedConversationIds(
+          hydrateAlertModes(
             restored.profile.id,
+            restored.conversation_alert_modes ?? {},
             restored.muted_conversation_ids
           );
-          setMutedConversationIds(mutedIds);
-          if (needsRustSync) {
-            void tauriClient.preferencesUpdate({ mutedConversationIds: mutedIds }).catch(() => {});
-          }
         }
       })
       .finally(() => setBooting(false));
@@ -776,6 +802,11 @@ export function App() {
     setPinnedMessages,
     hasMoreHistory,
     loadingEarlierMessages,
+    isViewingHistorical,
+    isViewingHistoricalRef,
+    historicalNewCount,
+    setHistoricalNewCount,
+    handleJumpToPresent,
     replyingTo,
     setReplyingTo,
     highlightedMessageId,
@@ -902,6 +933,24 @@ export function App() {
     [selectedConversationId]
   );
 
+  const handleConversationRemoved = useCallback((cid: string) => {
+    setTypingByConv((prev) => {
+      if (!(cid in prev)) return prev;
+      const next = { ...prev };
+      delete next[cid];
+      return next;
+    });
+    if (selectedConversationIdRef.current === cid) {
+      setSelectedConversationId(null);
+      setActiveModal((m) => (m === "group_manage" ? null : m));
+      setForwardingMessageIds(null);
+    }
+  }, []);
+
+  const handleHistoricalNewMessage = useCallback(() => {
+    setHistoricalNewCount((c) => c + 1);
+  }, [setHistoricalNewCount]);
+
   useRealtimeEvents({
     userId: user?.id ?? null,
     userRef,
@@ -918,6 +967,9 @@ export function App() {
     setMessageToasts,
     setConversations,
     onRefreshContactsAndConversations: refreshContactsAndConversations,
+    onConversationRemoved: handleConversationRemoved,
+    isViewingHistoricalRef,
+    onHistoricalNewMessage: handleHistoricalNewMessage,
   });
 
   if (booting) {
@@ -958,10 +1010,7 @@ export function App() {
               username={lockedSession.username}
               displayName={lockedSession.displayName}
               onUnlock={handleUnlockSession}
-              onSignOut={async () => {
-                await tauriClient.authLogout();
-                purgeSessionUiState();
-              }}
+              onSignOut={handleSignOut}
             />
           </div>
           {privacyShieldOverlay}
@@ -1013,26 +1062,39 @@ export function App() {
               onLogin={async (u, p) => {
                 const prof = await tauriClient.authLogin(u, p);
                 setUser(prof);
-                const localMuted = loadMutedConversationIds(prof.id);
                 void tauriClient
-                  .preferencesUpdate({ mutedConversationIds: localMuted })
-                  .catch(() => {});
+                  .authRestoreSession()
+                  .then((restored) => {
+                    hydrateAlertModes(
+                      prof.id,
+                      restored.conversation_alert_modes ?? {},
+                      restored.muted_conversation_ids
+                    );
+                  })
+                  .catch(() => {
+                    hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
+                  });
               }}
               onRegister={async (u, p, dn) => {
                 const prof = await tauriClient.authRegister(u, p, dn);
                 setUser(prof);
-                const localMuted = loadMutedConversationIds(prof.id);
-                void tauriClient
-                  .preferencesUpdate({ mutedConversationIds: localMuted })
-                  .catch(() => {});
+                hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
               }}
               onRecoverAccount={async (u, rk, np) => {
                 const prof = await tauriClient.authRecoverAccount(u, rk, np);
                 setUser(prof);
-                const localMuted = loadMutedConversationIds(prof.id);
                 void tauriClient
-                  .preferencesUpdate({ mutedConversationIds: localMuted })
-                  .catch(() => {});
+                  .authRestoreSession()
+                  .then((restored) => {
+                    hydrateAlertModes(
+                      prof.id,
+                      restored.conversation_alert_modes ?? {},
+                      restored.muted_conversation_ids
+                    );
+                  })
+                  .catch(() => {
+                    hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
+                  });
               }}
             />
           </div>
@@ -1242,6 +1304,9 @@ export function App() {
                       onRetryOutbox={(cid) => void tauriClient.outboxRetry(cid)}
                       onCancelOutbox={(cid) => void tauriClient.outboxCancel(cid)}
                       onForwardMessages={(ids) => setForwardingMessageIds(ids)}
+                      isViewingHistorical={isViewingHistorical}
+                      historicalNewCount={historicalNewCount}
+                      onJumpToPresent={() => void handleJumpToPresent()}
                     />
                     <TypingIndicator typingUsers={activeTypingUsers} />
                     <MessageComposer
@@ -1294,11 +1359,7 @@ export function App() {
           onUnblockUser={handleUnblockUser}
           onCheckUpdate={handleCheckUpdate}
           onInstallUpdate={handleInstallUpdate}
-          onLogout={async () => {
-            await tauriClient.realtimeSetActiveConversation(null).catch(() => {});
-            await tauriClient.authLogout();
-            purgeSessionUiState();
-          }}
+          onLogout={handleSignOut}
           onClose={() => setActiveModal(null)}
           onSave={async (dn, avatarPath) => {
             const updated = await tauriClient.profileUpdate(dn, avatarPath);

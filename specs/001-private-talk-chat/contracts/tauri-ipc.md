@@ -132,3 +132,12 @@
 - **Forwarding**: `MessageDto` adds `is_forwarded`; adds `message_forward(sourceConversationId, messageIds, targetConversationId)` (max 50, fail-closed).
 - **Password & Recovery**: Adds `auth_change_password(currentPassword, newPassword)`, `auth_recovery_key_status()`, `auth_generate_recovery_key(currentPassword)`, and `auth_recover_account(username, recoveryKey, newPassword)`.
 - **Titlebar & Sounds**: Adds `window_set_theme(dark)` and `notification:play_sound` event.
+
+## Audit Remediation & Hardening Additions (`012-fix-audit-items`)
+
+- **Composite Pagination**: `message_list({ conversationId, limit, before?, beforeId? })` supports deterministic `(created_at, id)` keyset pagination.
+- **Atomic Password Change & Recovery**: `auth_change_password` uses atomic `change_account_password` RPC; `auth_recover_account` handles status-returning recovery RPCs (`RECOVERY_RATE_LIMITED` / `INVALID_RECOVERY_KEY`), clears ephemeral caches, and spawns `outbox_flush_core`.
+- **Group Membership & Realtime Removal**: `conversation_add_group_member` fails closed if any epoch `1..=current_epoch` is unavailable and commits via `add_group_member_with_keys`. `conversation_leave_group` and Realtime `DELETE` on `conversation_members`/`conversations` purge local caches, epoch keys, and outbox entries for the conversation before emitting `realtime:conversation_removed` (`{ conversation_id }`).
+- **Outbox Backoff & Metadata**: `OutboxItemDto` adds `attachment_mime_type` and `attachment_kind`; `outbox_flush` schedules deduplicated exponential backoff retries (`2s`, `4s`, `8s`, up to 3 attempts) on transient `NETWORK_ERROR` and safely no-ops when locked/signed out.
+- **Bounded Search & Fast Deletion**: `SearchIndex` caps RAM at 10,000 entries / 32 MiB (`lru::LruCache`, oldest-first zeroizing eviction); global search hydrates up to 200 recent messages/conversation; `message_remove` returns wiped `DecryptionStatus::Removed` DTO directly.
+- **Updater v2**: Release manifest signatures upgrade to `privatetalk-update-v2` covering `version`, `installer_sha256`, `installer_size_bytes`, `installer_file_name`, `installer_url`, and `SHA-256(notes.trim())`, with `Url::parse` origin pinning to `https://github.com/truonghoangthuan/private-talk-chat/releases/download/`.

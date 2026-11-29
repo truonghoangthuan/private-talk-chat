@@ -111,3 +111,9 @@ Subscribed by the Rust Realtime manager upon login:
 7. `public.contact_requests` (`*`) & `public.contacts` (`*`): Added in Migration `0007_audit_remediation.sql` alongside `public.blocked_users`, `public.is_blocked_between(uuid, uuid)`, updated `conversation_members_insert_contact_or_self` & `create_conversation_with_keys(...)`, dropped `public.add_mutual_contact(text)`, and `SECURITY DEFINER` RPCs `send_contact_request`, `respond_contact_request`, `remove_contact`, `block_user`, `unblock_user`, `mark_conversation_read_up_to`, and `get_latest_messages_for_user`.
 
 8. `public.blocked_users` (`*`) & `public.profile_key_backups` recovery columns (`recovery_wrapped_priv_keys`, `recovery_kdf_salt`, `recovery_auth_hash`, `recovery_updated_at`, `recovery_failed_attempts`, `recovery_locked_until`): Added in Migration `0008_vault_messaging_expansion.sql` alongside `cancel_contact_request(uuid)`, `set_recovery_key_backup`, `get_recovery_key_status`, `fetch_recovery_backup`, and `complete_account_recovery` RPCs.
+9. **Migration `0009_audit_remediation_hardening.sql` (`012-fix-audit-items`)**:
+   - Status-returning `fetch_recovery_backup` and `complete_account_recovery` (`'ok' | 'invalid_key' | 'rate_limited'`) committing 5-attempt / 15-minute lockouts without rollback and resetting expired lockouts.
+   - Atomic `change_account_password` RPC updating `auth.users` and `profile_key_backups` together.
+   - `is_direct_conversation_blocked(conv_id, uid)` enforced on `messages_insert_sender`, `chat_media_insert_member`, `message_reactions_insert_own`, and `message_reactions_update_own`.
+   - Atomic `add_group_member_with_keys` RPC enforcing `< 100` members, accepted contact, not blocked, and exact `1..=current_epoch` key coverage.
+   - Updated `conversation_members_select_member` (`user_id = auth.uid() OR is_conversation_member(...)`) for Realtime `DELETE` delivery, and composite index `idx_messages_conv_created_id`.

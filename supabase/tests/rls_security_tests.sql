@@ -51,10 +51,15 @@ BEGIN
         RAISE EXCEPTION 'FR-001 FAILED: Bob could not read own profile_key_backups row';
     END IF;
 
-    -- Mutual contacts: Alice <-> Bob, Alice <-> Eve
+    -- Mutual contacts via consent flow: Alice <-> Bob, Alice <-> Eve
     PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
-    PERFORM public.add_mutual_contact('bob_rls');
-    PERFORM public.add_mutual_contact('eve_rls');
+    PERFORM public.send_contact_request('bob_rls');
+    PERFORM public.send_contact_request('eve_rls');
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+    PERFORM public.respond_contact_request(alice_id, 'accept');
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', eve_id::text, 'role', 'authenticated')::text, true);
+    PERFORM public.respond_contact_request(alice_id, 'accept');
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
 
     -- Create Group (Alice host, Bob member)
     PERFORM public.create_conversation_with_keys(
@@ -181,6 +186,111 @@ BEGIN
     IF unread_val <> 1 THEN
         RAISE EXCEPTION 'FR-014 FAILED: expected unread_count = 1 after 1505 reads, got %', unread_val;
     END IF;
+
+    -- 012 FR-003: Direct-chat block enforcement on messages, chat-media, and message_reactions
+    DECLARE
+        dm_msg_id uuid := gen_random_uuid();
+        rec_status text;
+        rec_uid uuid;
+        failed_cnt integer;
+        locked_ts timestamptz;
+        valid_tok text := repeat('a', 64);
+        wrong_tok text := repeat('b', 64);
+        old_pw text := repeat('c', 64);
+        new_pw text := repeat('d', 64);
+    BEGIN
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+        INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
+        VALUES (dm_msg_id, dm_id, alice_id, 1, decode(repeat('44', 12), 'hex'), '\x01'::bytea, decode(repeat('66', 64), 'hex'));
+
+        PERFORM public.block_user(bob_id);
+
+        -- Bob blocked by Alice: DM message insert, chat-media upload, and reaction insert must fail
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+        BEGIN
+            INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
+            VALUES (gen_random_uuid(), dm_id, bob_id, 1, decode(repeat('44', 12), 'hex'), '\x01'::bytea, decode(repeat('66', 64), 'hex'));
+            RAISE EXCEPTION 'FR-003 FAILED: blocked DM message insert succeeded';
+        EXCEPTION WHEN SQLSTATE '42501' THEN
+        END;
+
+        BEGIN
+            INSERT INTO storage.objects (bucket_id, name, owner)
+            VALUES ('chat-media', dm_id::text || '/' || gen_random_uuid()::text || '/x.bin', bob_id);
+            RAISE EXCEPTION 'FR-003 FAILED: blocked DM chat-media upload succeeded';
+        EXCEPTION WHEN SQLSTATE '42501' THEN
+        END;
+
+        BEGIN
+            INSERT INTO public.message_reactions (conversation_id, message_id, user_id, epoch, nonce, ciphertext, signature)
+            VALUES (dm_id, dm_msg_id, bob_id, 1, decode(repeat('44', 12), 'hex'), decode(repeat('55', 20), 'hex'), decode(repeat('66', 64), 'hex'));
+            RAISE EXCEPTION 'FR-003 FAILED: blocked DM reaction succeeded';
+        EXCEPTION WHEN SQLSTATE '42501' THEN
+        END;
+
+        -- Group chat remains unaffected by DM block
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+        INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
+        VALUES (gen_random_uuid(), group_id, alice_id, 2, decode(repeat('44', 12), 'hex'), '\x01'::bytea, decode(repeat('66', 64), 'hex'));
+        PERFORM public.unblock_user(bob_id);
+
+        -- 012 FR-001: 5-attempt persistent recovery lockout
+        PERFORM public.set_recovery_key_backup(dummy_wrapped, dummy_salt, valid_tok);
+        FOR i IN 1..5 LOOP
+            SELECT f.status INTO rec_status FROM public.fetch_recovery_backup('alice_rls', wrong_tok) f;
+            IF rec_status <> 'invalid_key' THEN
+                RAISE EXCEPTION 'FR-001 FAILED: expected invalid_key on attempt %, got %', i, rec_status;
+            END IF;
+        END LOOP;
+
+        SELECT pkb.recovery_failed_attempts, pkb.recovery_locked_until
+        INTO failed_cnt, locked_ts
+        FROM public.profile_key_backups pkb WHERE pkb.id = alice_id;
+        IF failed_cnt <> 5 OR locked_ts IS NULL OR locked_ts <= now() THEN
+            RAISE EXCEPTION 'FR-001 FAILED: lockout state not persisted';
+        END IF;
+
+        SELECT f.status INTO rec_status FROM public.fetch_recovery_backup('alice_rls', valid_tok) f;
+        IF rec_status <> 'rate_limited' THEN
+            RAISE EXCEPTION 'FR-001 FAILED: valid key during lockout must return rate_limited, got %', rec_status;
+        END IF;
+
+        -- 012 FR-002: Atomic change_account_password
+        UPDATE auth.users SET encrypted_password = extensions.crypt(old_pw, extensions.gen_salt('bf', 10)) WHERE id = alice_id;
+        BEGIN
+            PERFORM public.change_account_password(wrong_tok, new_pw, dummy_wrapped, dummy_salt);
+            RAISE EXCEPTION 'FR-002 FAILED: wrong current password accepted';
+        EXCEPTION WHEN SQLSTATE '42501' THEN
+        END;
+        PERFORM public.change_account_password(old_pw, new_pw, dummy_wrapped, dummy_salt);
+
+        -- 012 FR-005: Atomic add_group_member_with_keys (partial epoch rollback + full epoch success)
+        BEGIN
+            PERFORM public.add_group_member_with_keys(
+                group_id,
+                eve_id,
+                jsonb_build_array(
+                    jsonb_build_object('epoch', 1, 'recipient_id', eve_id, 'ephemeral_pub_key_b64', encode(dummy_key, 'base64'), 'nonce_b64', encode(decode(repeat('44', 12), 'hex'), 'base64'), 'wrapped_key_b64', encode(decode(repeat('55', 48), 'hex'), 'base64'), 'signature_b64', encode(decode(repeat('66', 64), 'hex'), 'base64'))
+                )
+            );
+            RAISE EXCEPTION 'FR-005 FAILED: partial epoch coverage accepted';
+        EXCEPTION WHEN SQLSTATE 'P0001' THEN
+        END;
+
+        SELECT count(*) INTO cnt FROM public.conversation_members WHERE conversation_id = group_id AND user_id = eve_id;
+        IF cnt <> 0 THEN
+            RAISE EXCEPTION 'FR-005 FAILED: keyless member left in conversation_members';
+        END IF;
+
+        PERFORM public.add_group_member_with_keys(
+            group_id,
+            eve_id,
+            jsonb_build_array(
+                jsonb_build_object('epoch', 1, 'recipient_id', eve_id, 'ephemeral_pub_key_b64', encode(dummy_key, 'base64'), 'nonce_b64', encode(decode(repeat('44', 12), 'hex'), 'base64'), 'wrapped_key_b64', encode(decode(repeat('55', 48), 'hex'), 'base64'), 'signature_b64', encode(decode(repeat('66', 64), 'hex'), 'base64')),
+                jsonb_build_object('epoch', 2, 'recipient_id', eve_id, 'ephemeral_pub_key_b64', encode(dummy_key, 'base64'), 'nonce_b64', encode(decode(repeat('44', 12), 'hex'), 'base64'), 'wrapped_key_b64', encode(decode(repeat('55', 48), 'hex'), 'base64'), 'signature_b64', encode(decode(repeat('66', 64), 'hex'), 'base64'))
+            )
+        );
+    END;
 END;
 $$;
 

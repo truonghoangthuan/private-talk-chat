@@ -11,11 +11,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use private_talk_lib::commands::auth::auth_restore_session_core;
+use private_talk_lib::commands::auth::auth_restore_session_state_core;
 use private_talk_lib::commands::contacts::{
     contact_add_by_username_core, contact_respond_request_core,
 };
-use private_talk_lib::commands::{AppError, AppState};
+use private_talk_lib::commands::{AppError, AppState, SessionRestoreStatus};
 use private_talk_lib::platform::dpapi::{
     load_session_from_path, save_session_to_path, DpapiProtectedSession,
 };
@@ -144,9 +144,10 @@ async fn restore_session_refreshes_expired_jwt_and_persists_new_tokens() {
     }));
     let state = AppState::new_for_test(session_path.clone(), client);
 
-    let restored = auth_restore_session_core(&state)
+    let restored = auth_restore_session_state_core(&state)
         .await
         .expect("restore ok")
+        .profile
         .expect("session restored");
     assert_eq!(restored.username, "alice");
     assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
@@ -187,10 +188,11 @@ async fn restore_session_fails_closed_and_wipes_dpapi_when_refresh_rejected() {
     }));
     let state = AppState::new_for_test(session_path.clone(), client);
 
-    let restored = auth_restore_session_core(&state)
+    let restored = auth_restore_session_state_core(&state)
         .await
         .expect("fails closed cleanly");
-    assert!(restored.is_none());
+    assert_eq!(restored.status, SessionRestoreStatus::Unauthenticated);
+    assert!(restored.profile.is_none());
     assert!(state.active_session().is_err());
     assert!(!session_path.exists());
 }

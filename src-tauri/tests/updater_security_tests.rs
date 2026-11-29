@@ -72,7 +72,7 @@ fn sample_manifest(seed: &[u8; 32], version: &str, bytes: &[u8]) -> ReleaseManif
         version,
         Utc::now(),
         "Security and auto-update release",
-        "https://github.com/private-talk/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
         "PrivateTalk_0.2.0_x64-setup.exe",
         bytes,
     )
@@ -300,7 +300,7 @@ async fn t010_manifest_signing_roundtrip_and_key_mismatch_fail_closed() {
         "v0.2.0",
         Utc::now(),
         "Signed release",
-        "https://github.com/private-talk/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
         "PrivateTalk_0.2.0_x64-setup.exe",
         &installer,
     )
@@ -578,4 +578,83 @@ async fn slow_multi_chunk_download_succeeds_and_stalled_chunk_times_out() {
         .await
         .expect_err("stalled transfer must time out");
     assert_eq!(err.code, "UPDATE_NETWORK_ERROR");
+}
+
+#[tokio::test]
+async fn v2_manifest_rejects_tampered_url_filename_notes_and_off_origin_urls() {
+    let dir = tempdir().expect("tempdir");
+    let (seed, pubkey) = test_keys(19);
+    let installer = b"MZ-valid-v2-installer-payload".to_vec();
+
+    // 1. Tampering with installer_url (even within official origin) fails signature check
+    let mut tampered_url = sample_manifest(&seed, "0.2.0", &installer);
+    tampered_url.installer_url =
+        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/Other.exe"
+            .to_string();
+    let mgr1 = UpdaterManager::new(
+        test_config(dir.path().join("v2_url"), pubkey, "https://github.com/test/latest.json"),
+        Arc::new(MockTransport {
+            manifest_result: Ok(serde_json::to_vec(&tampered_url).unwrap()),
+            installer_result: Ok(installer.clone()),
+            delay_notify: None,
+        }),
+        Arc::new(|_| Ok(())),
+    );
+    let st1 = mgr1.check_for_updates(false, |_| {}).await.unwrap();
+    assert_eq!(st1.phase, UpdatePhase::VerificationFailed);
+    assert_eq!(st1.error_code.as_deref(), Some("UPDATE_SIGNATURE_INVALID"));
+
+    // 2. Tampering with installer_file_name fails signature check
+    let mut tampered_name = sample_manifest(&seed, "0.2.0", &installer);
+    tampered_name.installer_file_name = "Different_0.2.0_x64-setup.exe".to_string();
+    let mgr2 = UpdaterManager::new(
+        test_config(dir.path().join("v2_name"), pubkey, "https://github.com/test/latest.json"),
+        Arc::new(MockTransport {
+            manifest_result: Ok(serde_json::to_vec(&tampered_name).unwrap()),
+            installer_result: Ok(installer.clone()),
+            delay_notify: None,
+        }),
+        Arc::new(|_| Ok(())),
+    );
+    let st2 = mgr2.check_for_updates(false, |_| {}).await.unwrap();
+    assert_eq!(st2.phase, UpdatePhase::VerificationFailed);
+    assert_eq!(st2.error_code.as_deref(), Some("UPDATE_SIGNATURE_INVALID"));
+
+    // 3. Tampering with release notes fails signature check
+    let mut tampered_notes = sample_manifest(&seed, "0.2.0", &installer);
+    tampered_notes.notes = "Spoofed urgent security notice".to_string();
+    let mgr3 = UpdaterManager::new(
+        test_config(dir.path().join("v2_notes"), pubkey, "https://github.com/test/latest.json"),
+        Arc::new(MockTransport {
+            manifest_result: Ok(serde_json::to_vec(&tampered_notes).unwrap()),
+            installer_result: Ok(installer.clone()),
+            delay_notify: None,
+        }),
+        Arc::new(|_| Ok(())),
+    );
+    let st3 = mgr3.check_for_updates(false, |_| {}).await.unwrap();
+    assert_eq!(st3.phase, UpdatePhase::VerificationFailed);
+    assert_eq!(st3.error_code.as_deref(), Some("UPDATE_SIGNATURE_INVALID"));
+
+    // 4. Off-origin HTTPS URLs, userinfo (@), and .. traversal fail manifest validation even if signed
+    for bad_origin in [
+        "https://evil.example.com/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/other-org/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://user@github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/../PrivateTalk_0.2.0_x64-setup.exe",
+    ] {
+        assert!(
+            build_signed_manifest(
+                &seed,
+                "0.2.0",
+                Utc::now(),
+                "Security release",
+                bad_origin,
+                "PrivateTalk_0.2.0_x64-setup.exe",
+                &installer,
+            )
+            .is_err(),
+            "off-origin or malformed URL must be rejected: {bad_origin}"
+        );
+    }
 }

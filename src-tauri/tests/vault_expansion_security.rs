@@ -512,9 +512,17 @@ async fn us4_encrypted_search_index_skips_removed_unverified_purges_and_benchmar
         }
     }
 
-    let res = search_messages_core(&state, "historic_vault_keyword_alpha", Some(&cid.to_string()), 50)
+    let mut res = search_messages_core(&state, "historic_vault_keyword_alpha", Some(&cid.to_string()), 50)
         .await
         .expect("backfill search");
+    for _ in 0..4 {
+        if !res.hits.is_empty() {
+            break;
+        }
+        res = search_messages_core(&state, "historic_vault_keyword_alpha", Some(&cid.to_string()), 50)
+            .await
+            .expect("progressive backfill search");
+    }
     assert_eq!(res.hits.len(), 1);
     assert_eq!(res.hits[0].message_id, target_mid.to_string());
 

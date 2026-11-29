@@ -1,0 +1,191 @@
+mod conversations;
+mod messages;
+mod profiles;
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{
+    ConversationMemberKeyRow, LocalLoopbackStore, MessageRow, ProfileKeyBackupRow, ProfileRow, SupabaseError,
+};
+
+pub(crate) fn is_blocked_between(store: &LocalLoopbackStore, a: Uuid, b: Uuid) -> bool {
+    store
+        .blocked_users
+        .iter()
+        .any(|row| (row.blocker_id == a && row.blocked_id == b) || (row.blocker_id == b && row.blocked_id == a))
+}
+
+pub(crate) fn is_direct_conversation_blocked(
+    store: &LocalLoopbackStore,
+    conv_id: Uuid,
+    uid: Uuid,
+) -> bool {
+    let Some(conv) = store.conversations.get(&conv_id) else {
+        return false;
+    };
+    if conv.is_group {
+        return false;
+    }
+    store
+        .members
+        .iter()
+        .any(|m| m.conversation_id == conv_id && m.user_id != uid && is_blocked_between(store, uid, m.user_id))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WrappedKeyRpcItem {
+    pub recipient_id: Uuid,
+    pub ephemeral_pub_key_b64: String,
+    pub nonce_b64: String,
+    pub wrapped_key_b64: String,
+    pub signature_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteProfileDto {
+    id: Uuid,
+    username: String,
+    display_name: String,
+    avatar_path: Option<String>,
+    public_enc_key: String,
+    public_sign_key: String,
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteProfileKeyBackupDto {
+    id: Uuid,
+    wrapped_priv_keys: String,
+    kdf_salt: String,
+    updated_at: chrono::DateTime<Utc>,
+}
+
+fn pg_bytea_to_vec(hex_or_b64: &str) -> Result<Vec<u8>, SupabaseError> {
+    if let Some(stripped) = hex_or_b64.strip_prefix("\\x") {
+        hex::decode(stripped).map_err(|_| SupabaseError::InvalidResponse)
+    } else {
+        B64.decode(hex_or_b64).map_err(|_| SupabaseError::InvalidResponse)
+    }
+}
+
+fn vec_to_pg_bytea(bytes: &[u8]) -> String {
+    format!("\\x{}", hex::encode(bytes))
+}
+
+impl TryFrom<RemoteProfileDto> for ProfileRow {
+    type Error = SupabaseError;
+
+    fn try_from(value: RemoteProfileDto) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: value.id,
+            username: value.username,
+            display_name: value.display_name,
+            avatar_path: value.avatar_path,
+            public_enc_key: pg_bytea_to_vec(&value.public_enc_key)?,
+            public_sign_key: pg_bytea_to_vec(&value.public_sign_key)?,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+        })
+    }
+}
+
+impl TryFrom<RemoteProfileKeyBackupDto> for ProfileKeyBackupRow {
+    type Error = SupabaseError;
+
+    fn try_from(value: RemoteProfileKeyBackupDto) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: value.id,
+            wrapped_priv_keys: pg_bytea_to_vec(&value.wrapped_priv_keys)?,
+            kdf_salt: pg_bytea_to_vec(&value.kdf_salt)?,
+            updated_at: value.updated_at,
+            recovery_wrapped_priv_keys: None,
+            recovery_kdf_salt: None,
+            recovery_auth_hash: None,
+            recovery_updated_at: None,
+            recovery_failed_attempts: 0,
+            recovery_locked_until: None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteMessageDto {
+    id: Uuid,
+    conversation_id: Uuid,
+    sender_id: Uuid,
+    epoch: i32,
+    nonce: Option<String>,
+    ciphertext: Option<String>,
+    signature: Option<String>,
+    media_object_path: Option<String>,
+    is_edited: bool,
+    edited_at: Option<chrono::DateTime<Utc>>,
+    is_removed: bool,
+    removed_at: Option<chrono::DateTime<Utc>>,
+    created_at: chrono::DateTime<Utc>,
+}
+
+impl TryFrom<RemoteMessageDto> for MessageRow {
+    type Error = SupabaseError;
+
+    fn try_from(v: RemoteMessageDto) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: v.id,
+            conversation_id: v.conversation_id,
+            sender_id: v.sender_id,
+            epoch: v.epoch,
+            nonce: v.nonce.as_deref().map(pg_bytea_to_vec).transpose()?,
+            ciphertext: v.ciphertext.as_deref().map(pg_bytea_to_vec).transpose()?,
+            signature: v.signature.as_deref().map(pg_bytea_to_vec).transpose()?,
+            media_object_path: v.media_object_path,
+            is_edited: v.is_edited,
+            edited_at: v.edited_at,
+            is_removed: v.is_removed,
+            removed_at: v.removed_at,
+            created_at: v.created_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteKeyDto {
+    conversation_id: Uuid,
+    epoch: i32,
+    recipient_id: Uuid,
+    distributor_id: Uuid,
+    ephemeral_pub_key: String,
+    nonce: String,
+    wrapped_key: String,
+    signature: String,
+    created_at: chrono::DateTime<Utc>,
+}
+
+impl TryFrom<RemoteKeyDto> for ConversationMemberKeyRow {
+    type Error = SupabaseError;
+
+    fn try_from(v: RemoteKeyDto) -> Result<Self, Self::Error> {
+        Ok(Self {
+            conversation_id: v.conversation_id,
+            epoch: v.epoch,
+            recipient_id: v.recipient_id,
+            distributor_id: v.distributor_id,
+            ephemeral_pub_key: pg_bytea_to_vec(&v.ephemeral_pub_key)?,
+            nonce: pg_bytea_to_vec(&v.nonce)?,
+            wrapped_key: pg_bytea_to_vec(&v.wrapped_key)?,
+            signature: pg_bytea_to_vec(&v.signature)?,
+            created_at: v.created_at,
+        })
+    }
+}
+
+fn is_auth_error(status: u16, body: &str) -> bool {
+    status == 401
+        || body.contains("PGRST303")
+        || body.contains("JWT expired")
+        || body.contains("NOT_AUTHENTICATED")
+}
+

@@ -169,11 +169,17 @@ export const tauriClient = {
       limit,
     }),
 
-  messageList: (conversationId: string, limit = 50, before?: string) =>
+  messageList: (
+    conversationId: string,
+    limit = 50,
+    before?: string,
+    beforeId?: string
+  ) =>
     invoke<MessageDto[]>("message_list", {
       conversationId,
       limit,
       before,
+      beforeId,
     }),
 
   messageListAround: (
@@ -391,6 +397,13 @@ export const tauriClient = {
           reactions: ReactionSummaryDto[];
         }
       )
+    ),
+
+  onConversationRemoved: (
+    cb: (payload: { conversation_id: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen("realtime:conversation_removed", (e) =>
+      cb(e.payload as { conversation_id: string })
     ),
 
   onSessionLocked: (

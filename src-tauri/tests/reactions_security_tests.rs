@@ -299,7 +299,7 @@ async fn reactions_enforce_removal_cascade_and_epoch_rotation() {
         .is_err());
 
     // Remaining member Alice still sees Bob's historical reaction and can react at epoch 2
-    let list_after_rot = message_list_core(&alice_state, &group.id, 50, None)
+    let list_after_rot = message_list_core(&alice_state, &group.id, 50, None, None)
         .await
         .unwrap();
     assert_eq!(list_after_rot[0].reactions.len(), 1);
@@ -314,7 +314,7 @@ async fn reactions_enforce_removal_cascade_and_epoch_rotation() {
 
     // Removing message clears its reactions and blocks new reactions
     message_remove_core(&alice_state, &msg2.id).await.unwrap();
-    let list_after_rm = message_list_core(&alice_state, &group.id, 50, None)
+    let list_after_rm = message_list_core(&alice_state, &group.id, 50, None, None)
         .await
         .unwrap();
     let removed = list_after_rm.iter().find(|m| m.id == msg2.id).unwrap();

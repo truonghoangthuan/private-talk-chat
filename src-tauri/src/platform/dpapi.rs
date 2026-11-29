@@ -34,6 +34,10 @@ pub struct OutboxEntry {
     pub attachment_path: Option<String>,
     pub attachment_file_name: Option<String>,
     #[serde(default)]
+    pub attachment_mime_type: Option<String>,
+    #[serde(default)]
+    pub attachment_kind: Option<String>,
+    #[serde(default)]
     pub has_pasted_attachment: bool,
     pub reply_to_message_id: Option<Uuid>,
     pub status: OutboxStatus,
@@ -228,36 +232,11 @@ pub fn save_session_to_path(
     );
     let tmp_path = path.with_file_name(tmp_name);
     fs::write(&tmp_path, &protected).map_err(|_| PlatformError::IoError)?;
-    if let Err(err) = atomic_replace_file(&tmp_path, path) {
+    if let Err(err) = super::atomic_replace_file(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), PlatformError> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-
-    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(
-            PCWSTR(src_w.as_ptr()),
-            PCWSTR(dst_w.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-        .map_err(|_| PlatformError::IoError)
-    }
-}
-
-#[cfg(not(windows))]
-fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), PlatformError> {
-    fs::rename(src, dst).map_err(|_| PlatformError::IoError)
 }
 
 pub fn load_session_from_path(

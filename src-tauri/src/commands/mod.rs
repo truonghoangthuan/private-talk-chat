@@ -1,35 +1,35 @@
 pub mod auth;
 pub mod contacts;
 pub mod conversations;
+pub mod dto;
 pub mod messages;
 pub mod outbox;
+pub mod preferences;
+pub mod realtime;
 pub mod updater;
+
+pub use dto::*;
+pub use preferences::*;
+pub use realtime::*;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
 use lru::LruCache;
-use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Runtime};
 use uuid::Uuid;
 
-use crate::crypto::aead::DecryptionStatus;
 use crate::crypto::keys::compute_identity_fingerprint;
 use crate::platform::dpapi::{
     default_session_path, delete_session_at_path, save_session_to_path, ConversationAlertMode,
-    DpapiProtectedSession, OutboxStatus,
+    DpapiProtectedSession,
 };
-use crate::platform::notifications::dispatch_message_notification;
 use crate::platform::preferences::{
-    default_preferences_path, is_valid_idle_lock_minutes, load_preferences_from_path,
-    save_preferences_to_path, DesktopPreferences, NotificationPrivacyMode,
+    default_preferences_path, load_preferences_from_path, DesktopPreferences,
 };
-use crate::platform::taskbar::update_taskbar_unread_badge;
 use crate::state::media_cache::{DecryptedMediaCache, MediaDescriptorCache};
 use crate::state::search_index::SearchIndex;
 use crate::state::{AvatarCache, ProfileCache};
@@ -37,283 +37,6 @@ use crate::supabase::auth::jwt_is_expiring;
 use crate::supabase::realtime::RealtimeManager;
 use crate::supabase::{ProfileRow, SupabaseClient, SupabaseConfig, SupabaseError};
 use crate::updater::UpdaterManager;
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AppError {
-    pub code: String,
-    pub message: String,
-}
-
-impl AppError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-        }
-    }
-}
-
-impl From<SupabaseError> for AppError {
-    fn from(err: SupabaseError) -> Self {
-        let code = match &err {
-            SupabaseError::NetworkError => "NETWORK_ERROR",
-            SupabaseError::AuthRejected(_) => "AUTH_REJECTED",
-            SupabaseError::NotFound(_) => "NOT_FOUND",
-            SupabaseError::Conflict(_) => "CONFLICT",
-            SupabaseError::Forbidden(_) => "FORBIDDEN",
-            SupabaseError::InvalidResponse => "INVALID_RESPONSE",
-        };
-        Self::new(code, err.to_string())
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UserProfileDto {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-    pub avatar_url: Option<String>,
-    pub identity_fingerprint: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContactDto {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-    pub avatar_url: Option<String>,
-    pub is_online: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContactRequestStatus {
-    Pending,
-    Accepted,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContactRequestResultDto {
-    pub status: ContactRequestStatus,
-    pub contact: ContactDto,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContactRequestDirection {
-    Incoming,
-    Outgoing,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContactRequestDto {
-    pub user_id: String,
-    pub username: String,
-    pub display_name: String,
-    pub avatar_url: Option<String>,
-    pub direction: ContactRequestDirection,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BlockedUserDto {
-    pub user_id: String,
-    pub username: String,
-    pub display_name: String,
-    pub avatar_url: Option<String>,
-    pub blocked_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContactRequestsOverviewDto {
-    pub incoming: Vec<ContactRequestDto>,
-    pub outgoing: Vec<ContactRequestDto>,
-    pub blocked: Vec<BlockedUserDto>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConversationMemberDto {
-    pub user_id: String,
-    pub username: String,
-    pub display_name: String,
-    pub avatar_url: Option<String>,
-    pub is_online: bool,
-    pub is_host: bool,
-    pub joined_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConversationDto {
-    pub id: String,
-    pub is_group: bool,
-    pub name: Option<String>,
-    pub host_id: Option<String>,
-    pub current_epoch: i32,
-    pub needs_rekey: bool,
-    pub channel_fingerprint: Option<String>,
-    pub members: Vec<ConversationMemberDto>,
-    pub latest_preview: Option<String>,
-    pub latest_timestamp: Option<DateTime<Utc>>,
-    pub unread_count: u32,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttachmentKind {
-    Image,
-    Video,
-    File,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MediaAttachmentDto {
-    pub mime_type: String,
-    pub file_name: String,
-    pub size_bytes: u64,
-    pub kind: AttachmentKind,
-    pub is_executable: bool,
-    pub media_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SeenReceiptDto {
-    pub user_id: String,
-    pub username: String,
-    pub display_name: String,
-    pub avatar_url: Option<String>,
-    pub seen_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MessageReplyPreviewDto {
-    pub message_id: String,
-    pub sender_id: String,
-    pub sender_display_name: String,
-    pub status: DecryptionStatus,
-    pub text: Option<String>,
-    pub has_attachment: bool,
-    pub attachment_mime: Option<String>,
-    pub is_edited: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReactionSummaryDto {
-    pub emoji: String,
-    pub count: u32,
-    pub reacted_by_me: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionRestoreStatus {
-    Unauthenticated,
-    Locked,
-    Unlocked,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRestoreDto {
-    pub status: SessionRestoreStatus,
-    pub profile: Option<UserProfileDto>,
-    pub locked_username: Option<String>,
-    pub locked_display_name: Option<String>,
-    pub muted_conversation_ids: Vec<String>,
-    pub conversation_alert_modes: HashMap<String, ConversationAlertMode>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DesktopPreferencesDto {
-    pub notification_privacy: NotificationPrivacyMode,
-    pub close_to_tray: bool,
-    pub lock_on_windows_lock: bool,
-    pub idle_lock_minutes: u32,
-    pub notification_sound_enabled: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MessageDto {
-    pub id: String,
-    pub conversation_id: String,
-    pub sender_id: String,
-    pub sender_username: String,
-    pub sender_display_name: String,
-    pub sender_avatar_url: Option<String>,
-    pub epoch: i32,
-    pub status: DecryptionStatus,
-    pub text: Option<String>,
-    pub attachment: Option<MediaAttachmentDto>,
-    pub reply_to: Option<MessageReplyPreviewDto>,
-    pub is_forwarded: bool,
-    pub is_pinned: bool,
-    pub pinned_at: Option<DateTime<Utc>>,
-    pub pinned_by_display_name: Option<String>,
-    pub is_edited: bool,
-    pub edited_at: Option<DateTime<Utc>>,
-    pub is_removed: bool,
-    pub removed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub seen_by: Vec<SeenReceiptDto>,
-    pub reactions: Vec<ReactionSummaryDto>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchHitDto {
-    pub conversation_id: String,
-    pub message_id: String,
-    pub sender_id: String,
-    pub sender_display_name: String,
-    pub created_at: DateTime<Utc>,
-    pub snippet: String,
-    pub matched_file_name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchResultsDto {
-    pub hits: Vec<SearchHitDto>,
-    pub total_matches: usize,
-    pub synced_conversations: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OutboxItemDto {
-    pub client_id: String,
-    pub conversation_id: String,
-    pub text: Option<String>,
-    pub attachment_file_name: Option<String>,
-    pub reply_to_message_id: Option<String>,
-    pub status: OutboxStatus,
-    pub error_message: Option<String>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecoveryKeyStatusDto {
-    pub has_recovery_key: bool,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GeneratedRecoveryKeyDto {
-    pub recovery_key: String,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PinnedMessageDto {
-    pub conversation_id: String,
-    pub message_id: String,
-    pub pinned_by_id: String,
-    pub pinned_by_display_name: String,
-    pub pinned_at: DateTime<Utc>,
-    pub message: MessageDto,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InitialConversationLoadDto {
-    pub messages: Vec<MessageDto>,
-    pub pinned_messages: Vec<PinnedMessageDto>,
-}
 
 pub type OutboxPastedBlob = (String, String, zeroize::Zeroizing<Vec<u8>>);
 pub type OutboxPastedBlobCache = Mutex<HashMap<Uuid, OutboxPastedBlob>>;
@@ -342,6 +65,8 @@ pub struct AppState {
     pub badge_refresh_pending: Arc<AtomicBool>,
     pub pending_seen_batch: Arc<Mutex<HashSet<(Uuid, Uuid)>>>,
     pub seen_batch_scheduled: Arc<AtomicBool>,
+    pub outbox_retry_scheduled: Arc<AtomicBool>,
+    pub outbox_retry_base_delay: std::time::Duration,
 }
 
 impl AppState {
@@ -372,6 +97,8 @@ impl AppState {
             badge_refresh_pending: Arc::new(AtomicBool::new(false)),
             pending_seen_batch: Arc::new(Mutex::new(HashSet::new())),
             seen_batch_scheduled: Arc::new(AtomicBool::new(false)),
+            outbox_retry_scheduled: Arc::new(AtomicBool::new(false)),
+            outbox_retry_base_delay: std::time::Duration::from_secs(2),
         }
     }
 
@@ -402,6 +129,8 @@ impl AppState {
             badge_refresh_pending: Arc::new(AtomicBool::new(false)),
             pending_seen_batch: Arc::new(Mutex::new(HashSet::new())),
             seen_batch_scheduled: Arc::new(AtomicBool::new(false)),
+            outbox_retry_scheduled: Arc::new(AtomicBool::new(false)),
+            outbox_retry_base_delay: std::time::Duration::from_secs(2),
         }
     }
 
@@ -450,6 +179,22 @@ impl AppState {
 
     /// Returns the active session, refreshing an expired or near-expiry Supabase JWT
     /// under `refresh_lock` so single-use refresh tokens are never raced.
+    pub fn clear_ephemeral_caches(&self) {
+        self.media_cache.clear();
+        self.media_descriptor_cache.clear();
+        self.search_index.clear();
+        self.profile_cache.clear();
+        self.avatar_cache.clear();
+        self.outbox_pasted_blobs
+            .lock()
+            .expect("outbox pasted blobs")
+            .clear();
+        self.recent_sent_ids
+            .lock()
+            .expect("recent_sent_ids")
+            .clear();
+    }
+
     pub async fn ensure_active_session(&self) -> Result<DpapiProtectedSession, AppError> {
         let sess = self.active_session()?;
         if sess.is_locked {
@@ -483,15 +228,7 @@ impl AppState {
             }
             Err(SupabaseError::AuthRejected(_)) => {
                 self.realtime.disconnect();
-                self.media_cache.clear();
-                self.media_descriptor_cache.clear();
-                self.search_index.clear();
-                self.profile_cache.clear();
-                self.avatar_cache.clear();
-                self.outbox_pasted_blobs
-                    .lock()
-                    .expect("outbox pasted blobs")
-                    .clear();
+                self.clear_ephemeral_caches();
                 let file_lock = Arc::clone(&self.session_file_lock);
                 let session_arc = Arc::clone(&self.session);
                 let session_path = self.session_path.clone();
@@ -715,643 +452,3 @@ pub async fn compute_total_unread(
         .map(|(_, &v)| v)
         .fold(0u32, |acc, v| acc.saturating_add(v)))
 }
-
-pub fn preferences_get_core(state: &AppState) -> DesktopPreferencesDto {
-    let prefs = state.preferences.lock().expect("preferences mutex");
-    DesktopPreferencesDto {
-        notification_privacy: prefs.notification_privacy,
-        close_to_tray: prefs.close_to_tray,
-        lock_on_windows_lock: prefs.lock_on_windows_lock,
-        idle_lock_minutes: prefs.idle_lock_minutes,
-        notification_sound_enabled: prefs.notification_sound_enabled,
-    }
-}
-
-#[tauri::command]
-pub fn preferences_get(state: tauri::State<'_, AppState>) -> Result<DesktopPreferencesDto, AppError> {
-    Ok(preferences_get_core(&state))
-}
-
-pub async fn preferences_update_core(
-    state: &AppState,
-    notification_privacy: Option<NotificationPrivacyMode>,
-    close_to_tray: Option<bool>,
-    lock_on_windows_lock: Option<bool>,
-    idle_lock_minutes: Option<u32>,
-    notification_sound_enabled: Option<bool>,
-    muted_conversation_ids: Option<Vec<String>>,
-    conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
-) -> Result<DesktopPreferencesDto, AppError> {
-    if let Some(mins) = idle_lock_minutes {
-        if !is_valid_idle_lock_minutes(mins) {
-            return Err(AppError::new(
-                "INVALID_PREFERENCE",
-                "idle_lock_minutes must be one of 0, 5, 15, or 30.",
-            ));
-        }
-    }
-
-    let updated_prefs = {
-        let _file_guard = state
-            .preferences_file_lock
-            .lock()
-            .expect("preferences file lock");
-        let mut prefs = state.preferences.lock().expect("preferences mutex");
-        if let Some(np) = notification_privacy {
-            prefs.notification_privacy = np;
-        }
-        if let Some(ctt) = close_to_tray {
-            prefs.close_to_tray = ctt;
-        }
-        if let Some(lowl) = lock_on_windows_lock {
-            prefs.lock_on_windows_lock = lowl;
-        }
-        if let Some(ilm) = idle_lock_minutes {
-            prefs.idle_lock_minutes = ilm;
-        }
-        if let Some(nse) = notification_sound_enabled {
-            prefs.notification_sound_enabled = nse;
-        }
-        save_preferences_to_path(&state.preferences_path, &prefs)
-            .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
-        prefs.clone()
-    };
-
-    if let Some(modes_raw) = conversation_alert_modes {
-        let mut parsed_modes = HashMap::with_capacity(modes_raw.len());
-        let mut parsed_muted = Vec::new();
-        for (raw_cid, mode) in modes_raw {
-            let cid = Uuid::parse_str(raw_cid.trim())
-                .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
-            parsed_modes.insert(cid, mode);
-            if mode == ConversationAlertMode::Muted {
-                parsed_muted.push(cid);
-            }
-        }
-        if let Ok(sess) = state.active_session() {
-            state
-                .mutate_session_for_user(sess.user_id, move |cur| {
-                    cur.conversation_alert_modes = parsed_modes;
-                    cur.muted_conversation_ids = parsed_muted;
-                })
-                .await?;
-        }
-    } else if let Some(muted_raw) = muted_conversation_ids {
-        let mut parsed_muted = Vec::with_capacity(muted_raw.len());
-        for raw in muted_raw {
-            let cid = Uuid::parse_str(raw.trim())
-                .map_err(|_| AppError::new("INVALID_ID", "Invalid muted conversation ID"))?;
-            if !parsed_muted.contains(&cid) {
-                parsed_muted.push(cid);
-            }
-        }
-        if let Ok(sess) = state.active_session() {
-            state
-                .mutate_session_for_user(sess.user_id, move |cur| {
-                    cur.muted_conversation_ids = parsed_muted.clone();
-                    for (_, m) in cur.conversation_alert_modes.iter_mut() {
-                        if *m == ConversationAlertMode::Muted {
-                            *m = ConversationAlertMode::All;
-                        }
-                    }
-                    for cid in parsed_muted {
-                        cur.conversation_alert_modes.insert(cid, ConversationAlertMode::Muted);
-                    }
-                })
-                .await?;
-        }
-    }
-
-    Ok(DesktopPreferencesDto {
-        notification_privacy: updated_prefs.notification_privacy,
-        close_to_tray: updated_prefs.close_to_tray,
-        lock_on_windows_lock: updated_prefs.lock_on_windows_lock,
-        idle_lock_minutes: updated_prefs.idle_lock_minutes,
-        notification_sound_enabled: updated_prefs.notification_sound_enabled,
-    })
-}
-
-#[tauri::command]
-pub async fn preferences_update<R: Runtime>(
-    app: AppHandle<R>,
-    state: tauri::State<'_, AppState>,
-    notification_privacy: Option<NotificationPrivacyMode>,
-    close_to_tray: Option<bool>,
-    lock_on_windows_lock: Option<bool>,
-    idle_lock_minutes: Option<u32>,
-    notification_sound_enabled: Option<bool>,
-    muted_conversation_ids: Option<Vec<String>>,
-    conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
-) -> Result<DesktopPreferencesDto, AppError> {
-    let dto = preferences_update_core(
-        &state,
-        notification_privacy,
-        close_to_tray,
-        lock_on_windows_lock,
-        idle_lock_minutes,
-        notification_sound_enabled,
-        muted_conversation_ids,
-        conversation_alert_modes,
-    )
-    .await?;
-    refresh_taskbar_badge(&app, &state).await;
-    Ok(dto)
-}
-
-#[tauri::command]
-pub fn window_set_theme<R: Runtime>(app: AppHandle<R>, dark: bool) {
-    if let Some(window) = app.get_webview_window("main") {
-        crate::platform::window::apply_window_frame_attributes(&window, dark);
-    }
-}
-
-pub fn message_mentions_user(text: Option<&str>, username: &str) -> bool {
-    let Some(body) = text else {
-        return false;
-    };
-    let target = username.trim().to_ascii_lowercase();
-    if target.is_empty() {
-        return false;
-    }
-    let body_lower = body.to_ascii_lowercase();
-    let bytes = body_lower.as_bytes();
-    let needle = format!("@{target}");
-    let mut start = 0usize;
-    while let Some(rel) = body_lower[start..].find(&needle) {
-        let idx = start + rel;
-        let before_ok = idx == 0 || bytes[idx - 1].is_ascii_whitespace();
-        let after_idx = idx + needle.len();
-        let after_ok = after_idx >= bytes.len()
-            || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
-        if before_ok && after_ok {
-            return true;
-        }
-        start = idx + 1;
-    }
-    false
-}
-
-pub fn should_notify_for_message(
-    mode: ConversationAlertMode,
-    is_locked: bool,
-    is_focused: bool,
-    sender_id: Uuid,
-    current_user_id: Uuid,
-    is_mention_or_reply: bool,
-) -> bool {
-    if sender_id == current_user_id || is_focused || mode == ConversationAlertMode::Muted {
-        return false;
-    }
-    match mode {
-        ConversationAlertMode::All => true,
-        ConversationAlertMode::MentionsOnly => !is_locked && is_mention_or_reply,
-        ConversationAlertMode::Muted => false,
-    }
-}
-
-pub async fn refresh_taskbar_badge<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
-    if let Ok(sess) = state.ensure_active_session().await {
-        if let Ok(total) = compute_total_unread(state, &sess).await {
-            update_taskbar_unread_badge(app, total);
-        }
-    } else {
-        update_taskbar_unread_badge(app, 0);
-    }
-}
-
-pub fn schedule_taskbar_badge_refresh<R: Runtime>(app: AppHandle<R>) {
-    let st = app.state::<AppState>();
-    if st.badge_refresh_pending.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        let st = app.state::<AppState>();
-        st.badge_refresh_pending.store(false, Ordering::SeqCst);
-        refresh_taskbar_badge(&app, &st).await;
-    });
-}
-
-pub fn should_dispatch_locked_sealed_notification(
-    sender_id: Uuid,
-    current_user_id: Uuid,
-    is_focused: bool,
-    is_muted: bool,
-) -> bool {
-    sender_id != current_user_id && !is_focused && !is_muted
-}
-
-pub fn connect_realtime_for_session<R: Runtime>(
-    app: &AppHandle<R>,
-    state: &AppState,
-    sess: &DpapiProtectedSession,
-) {
-    state.realtime.set_user_online(sess.user_id, true);
-    if let Some(cfg) = state.supabase.config.clone() {
-        let app_handle = app.clone();
-        let current_user = sess.user_id;
-        let provider_app = app.clone();
-        let token_provider: crate::supabase::realtime::TokenProvider = Arc::new(move || {
-            let h = provider_app.clone();
-            Box::pin(async move {
-                let st = h.state::<AppState>();
-                let sess = st.active_session().ok()?;
-                if !jwt_is_expiring(&sess.supabase_access_token, 60) {
-                    return Some(sess.supabase_access_token.clone());
-                }
-                if sess.is_locked {
-                    let _guard = st.refresh_lock.lock().await;
-                    let latest = st.active_session().ok()?;
-                    if !jwt_is_expiring(&latest.supabase_access_token, 60) {
-                        return Some(latest.supabase_access_token.clone());
-                    }
-                    let tokens = st
-                        .supabase
-                        .auth_refresh(&latest.supabase_refresh_token)
-                        .await
-                        .ok()?;
-                    let new_access = tokens.access_token.clone();
-                    let new_refresh = tokens.refresh_token;
-                    let updated = st
-                        .mutate_session_for_user(latest.user_id, move |cur| {
-                            cur.supabase_access_token = new_access;
-                            cur.supabase_refresh_token = new_refresh;
-                        })
-                        .await
-                        .ok()??;
-                    return Some(updated.supabase_access_token.clone());
-                }
-                st.ensure_active_session()
-                    .await
-                    .ok()
-                    .map(|s| s.supabase_access_token.clone())
-            })
-        });
-        state.realtime.connect_remote(
-            cfg,
-            sess.user_id,
-            sess.supabase_access_token.clone(),
-            Some(token_provider),
-            move |val| {
-                let event = val.get("event").and_then(|e| e.as_str()).unwrap_or("");
-                if event == "realtime_connected" {
-                    let app_clone = app_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let st = app_clone.state::<AppState>();
-                        let _ = outbox::outbox_flush_core(&st, Some(&app_clone)).await;
-                    });
-                } else if event == "presence_state" || event == "presence_diff" {
-                    let ids = app_handle
-                        .state::<AppState>()
-                        .realtime
-                        .online_user_ids();
-                    let _ = app_handle.emit(
-                        "realtime:presence_changed",
-                        serde_json::json!({ "online_user_ids": ids }),
-                    );
-                } else if event == "broadcast" {
-                    if let Some(cid_s) = val
-                        .pointer("/payload/payload/conversation_id")
-                        .and_then(|v| v.as_str())
-                    {
-                        if let Ok(cid) = Uuid::parse_str(cid_s) {
-                            let typing_users = app_handle
-                                .state::<AppState>()
-                                .realtime
-                                .prune_and_get_typing(cid);
-                            let _ = app_handle.emit(
-                                "realtime:typing_changed",
-                                serde_json::json!({
-                                    "conversation_id": cid.to_string(),
-                                    "typing_users": typing_users,
-                                }),
-                            );
-                        }
-                    }
-                } else if event == "postgres_changes" {
-                    let table = val
-                        .pointer("/payload/data/table")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let app_clone = app_handle.clone();
-                    match table {
-                        "messages" => {
-                            let is_insert = val
-                                .pointer("/payload/data/type")
-                                .and_then(|v| v.as_str())
-                                == Some("INSERT");
-                            let conv_id_opt = val
-                                .pointer("/payload/data/record/conversation_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let sender_opt = val
-                                .pointer("/payload/data/record/sender_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let msg_id_opt = val
-                                .pointer("/payload/data/record/id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-
-                            if is_insert && sender_opt == Some(current_user) {
-                                if let Some(mid) = msg_id_opt {
-                                    let st = app_handle.state::<AppState>();
-                                    let mut guard = st.recent_sent_ids.lock().expect("recent_sent_ids");
-                                    if let Some(sent_at) = guard.get(&mid).copied() {
-                                        guard.pop(&mid);
-                                        if sent_at.elapsed() < std::time::Duration::from_secs(15) {
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-
-                            tauri::async_runtime::spawn(async move {
-                                let st = app_clone.state::<AppState>();
-                                if let Ok(sess) = st.active_session() {
-                                    if sess.is_locked {
-                                        if is_insert {
-                                            if let (Some(cid), Some(sid)) =
-                                                (conv_id_opt, sender_opt)
-                                            {
-                                                let is_focused = app_clone
-                                                    .get_webview_window("main")
-                                                    .and_then(|w| w.is_focused().ok())
-                                                    .unwrap_or(false);
-                                                let mode = sess
-                                                    .conversation_alert_modes
-                                                    .get(&cid)
-                                                    .copied()
-                                                    .unwrap_or_else(|| {
-                                                        if sess.muted_conversation_ids.contains(&cid) {
-                                                            ConversationAlertMode::Muted
-                                                        } else {
-                                                            ConversationAlertMode::All
-                                                        }
-                                                    });
-                                                if should_notify_for_message(
-                                                    mode,
-                                                    true,
-                                                    is_focused,
-                                                    sid,
-                                                    current_user,
-                                                    false,
-                                                ) {
-                                                    dispatch_message_notification(
-                                                        &app_clone,
-                                                        cid,
-                                                        "",
-                                                        "",
-                                                        NotificationPrivacyMode::Sealed,
-                                                        true,
-                                                        &st.toast_conversations,
-                                                    );
-                                                    let sound_on = st
-                                                        .preferences
-                                                        .lock()
-                                                        .expect("preferences mutex")
-                                                        .notification_sound_enabled;
-                                                    if sound_on {
-                                                        let _ = app_clone.emit(
-                                                            "notification:play_sound",
-                                                            serde_json::json!({ "conversation_id": cid.to_string() }),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        return;
-                                    }
-                                }
-                                schedule_taskbar_badge_refresh(app_clone.clone());
-
-                                if let (Some(cid), Some(mid), Some(sid)) =
-                                    (conv_id_opt, msg_id_opt, sender_opt)
-                                {
-                                    if let Ok(dto) = messages::fetch_and_decrypt_single_message(
-                                        &st, cid, mid,
-                                    )
-                                    .await
-                                    {
-                                        let _ = app_clone.emit("realtime:message_upsert", &dto);
-                                        if sid != current_user && !dto.is_removed {
-                                            let is_focused = app_clone
-                                                .get_webview_window("main")
-                                                .and_then(|w| w.is_focused().ok())
-                                                .unwrap_or(false);
-                                            if !is_focused {
-                                                let (mode, is_locked, my_username) = st
-                                                    .active_session()
-                                                    .map(|s| {
-                                                        let m = s
-                                                            .conversation_alert_modes
-                                                            .get(&cid)
-                                                            .copied()
-                                                            .unwrap_or_else(|| {
-                                                                if s.muted_conversation_ids.contains(&cid) {
-                                                                    ConversationAlertMode::Muted
-                                                                } else {
-                                                                    ConversationAlertMode::All
-                                                                }
-                                                            });
-                                                        (m, s.is_locked, s.username.clone())
-                                                    })
-                                                    .unwrap_or((ConversationAlertMode::All, false, String::new()));
-                                                let is_mention_or_reply =
-                                                    message_mentions_user(dto.text.as_deref(), &my_username)
-                                                        || dto
-                                                            .reply_to
-                                                            .as_ref()
-                                                            .is_some_and(|r| r.sender_id == current_user.to_string());
-                                                if should_notify_for_message(
-                                                    mode,
-                                                    is_locked,
-                                                    is_focused,
-                                                    sid,
-                                                    current_user,
-                                                    is_mention_or_reply,
-                                                ) {
-                                                    let (privacy, sound_on) = {
-                                                        let p = st.preferences.lock().expect("preferences mutex");
-                                                        (p.notification_privacy, p.notification_sound_enabled)
-                                                    };
-                                                    let preview = dto
-                                                        .text
-                                                        .as_deref()
-                                                        .unwrap_or("Sent an encrypted attachment");
-                                                    dispatch_message_notification(
-                                                        &app_clone,
-                                                        cid,
-                                                        &dto.sender_display_name,
-                                                        preview,
-                                                        privacy,
-                                                        is_locked,
-                                                        &st.toast_conversations,
-                                                    );
-                                                    if sound_on {
-                                                        let _ = app_clone.emit(
-                                                            "notification:play_sound",
-                                                            serde_json::json!({ "conversation_id": cid.to_string() }),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                        "message_reads" => {
-                            let conv_id_opt = val
-                                .pointer("/payload/data/record/conversation_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let msg_id_opt = val
-                                .pointer("/payload/data/record/message_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            schedule_taskbar_badge_refresh(app_clone.clone());
-                            if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
-                                let st = app_clone.state::<AppState>();
-                                st.pending_seen_batch
-                                    .lock()
-                                    .expect("pending_seen_batch")
-                                    .insert((cid, mid));
-                                if !st.seen_batch_scheduled.swap(true, Ordering::SeqCst) {
-                                    tauri::async_runtime::spawn(async move {
-                                        tokio::time::sleep(std::time::Duration::from_millis(100))
-                                            .await;
-                                        let st = app_clone.state::<AppState>();
-                                        st.seen_batch_scheduled.store(false, Ordering::SeqCst);
-                                        let items: Vec<(Uuid, Uuid)> = {
-                                            let mut guard = st
-                                                .pending_seen_batch
-                                                .lock()
-                                                .expect("pending_seen_batch");
-                                            guard.drain().collect()
-                                        };
-                                        let mut by_conv: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-                                        for (c, m) in items {
-                                            by_conv.entry(c).or_default().push(m);
-                                        }
-                                        for (c, mids) in by_conv {
-                                            if let Ok(seen_map) =
-                                                messages::get_seen_receipts_for_messages(
-                                                    &st, c, &mids,
-                                                )
-                                                .await
-                                            {
-                                                for m in mids {
-                                                    let seen_by =
-                                                        seen_map.get(&m).cloned().unwrap_or_default();
-                                                    let _ = app_clone.emit(
-                                                        "realtime:message_seen",
-                                                        serde_json::json!({
-                                                            "conversation_id": c.to_string(),
-                                                            "message_id": m.to_string(),
-                                                            "seen_by": seen_by,
-                                                        }),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                        "pinned_messages" => {
-                            let conv_id_opt = val
-                                .pointer("/payload/data/record/conversation_id")
-                                .or_else(|| val.pointer("/payload/data/old_record/conversation_id"))
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let msg_id_opt = val
-                                .pointer("/payload/data/record/message_id")
-                                .or_else(|| val.pointer("/payload/data/old_record/message_id"))
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            if let Some(cid) = conv_id_opt {
-                                let _ = app_clone.emit(
-                                    "realtime:pins_changed",
-                                    serde_json::json!({ "conversation_id": cid.to_string() }),
-                                );
-                                if let Some(mid) = msg_id_opt {
-                                    tauri::async_runtime::spawn(async move {
-                                        let st = app_clone.state::<AppState>();
-                                        if let Ok(dto) = messages::fetch_and_decrypt_single_message(
-                                            &st, cid, mid,
-                                        )
-                                        .await
-                                        {
-                                            let _ = app_clone.emit("realtime:message_upsert", &dto);
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                        "message_reactions" => {
-                            let conv_id_opt = val
-                                .pointer("/payload/data/record/conversation_id")
-                                .or_else(|| val.pointer("/payload/data/old_record/conversation_id"))
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let msg_id_opt = val
-                                .pointer("/payload/data/record/message_id")
-                                .or_else(|| val.pointer("/payload/data/old_record/message_id"))
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
-                                tauri::async_runtime::spawn(async move {
-                                    let st = app_clone.state::<AppState>();
-                                    let Ok(sess) = st.active_session() else {
-                                        return;
-                                    };
-                                    if sess.is_locked {
-                                        return;
-                                    }
-                                    if let Ok(reactions) =
-                                        messages::hydrate_reactions_for_message(&st, &sess, cid, mid)
-                                            .await
-                                    {
-                                        let _ = app_clone.emit(
-                                            "realtime:reactions_changed",
-                                            serde_json::json!({
-                                                "conversation_id": cid.to_string(),
-                                                "message_id": mid.to_string(),
-                                                "reactions": reactions,
-                                            }),
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                        "conversations" | "conversation_members" => {
-                            let conv_id_opt = val
-                                .pointer("/payload/data/record/conversation_id")
-                                .or_else(|| val.pointer("/payload/data/record/id"))
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            tauri::async_runtime::spawn(async move {
-                                let st = app_clone.state::<AppState>();
-                                if let Some(cid) = conv_id_opt {
-                                    if let Ok(conv) =
-                                        conversations::load_conversation_dto(&st, cid).await
-                                    {
-                                        let _ =
-                                            app_clone.emit("realtime:conversation_updated", &conv);
-                                    }
-                                }
-                            });
-                        }
-                        "contacts" | "contact_requests" | "blocked_users" => {
-                            let _ = app_clone.emit("realtime:contact_added", serde_json::json!({}));
-                        }
-                        _ => {}
-                    }
-                }
-            },
-        );
-    }
-}
-
-use tauri::Manager;
