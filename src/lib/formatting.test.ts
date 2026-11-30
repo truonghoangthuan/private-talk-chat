@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseMessageBlocks } from "./formatting";
+import {
+  messageMentionsAll,
+  messageMentionsViewer,
+  parseMessageBlocks,
+} from "./formatting";
 import {
   splitMessageTextIntoFormatSegments,
   splitTextForSearchHighlight,
@@ -47,5 +51,20 @@ describe("parseMessageBlocks", () => {
       { text: "urg", isMatch: true },
       { text: "ent", isMatch: false },
     ]);
+  });
+});
+
+describe("group @all mention helpers", () => {
+  it("matches @all only at token boundaries and ignores emails", () => {
+    expect(messageMentionsAll("ping @all please")).toBe(true);
+    expect(messageMentionsAll("@ALL!")).toBe(true);
+    expect(messageMentionsAll("hello @allen")).toBe(false);
+    expect(messageMentionsAll("email@all.com")).toBe(false);
+  });
+
+  it("matches @all for viewer only when isGroup is true", () => {
+    expect(messageMentionsViewer("heads up @all", "bob", false)).toBe(false);
+    expect(messageMentionsViewer("heads up @all", "bob", true)).toBe(true);
+    expect(messageMentionsViewer("hey @bob", "bob", false)).toBe(true);
   });
 });

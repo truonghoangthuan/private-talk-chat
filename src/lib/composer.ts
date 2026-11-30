@@ -1,4 +1,5 @@
 import type { ComposerSendShortcut } from "./preferences";
+import type { AttachmentKind, PastedAttachmentInput } from "./types";
 
 export const COMPOSER_SOFT_CHAR_LIMIT = 4000;
 
@@ -389,7 +390,8 @@ export function detectMentionQuery(text: string, cursor: number): MentionTrigger
 
 export function filterMentionCandidates<T extends MentionCandidate>(
   members: T[],
-  query: string
+  query: string,
+  includeAll: boolean = false
 ): T[] {
   const needle = query.trim().toLowerCase();
   const ranked = members
@@ -405,7 +407,19 @@ export function filterMentionCandidates<T extends MentionCandidate>(
       (a, b) =>
         a.prefixRank - b.prefixRank || a.member.display_name.localeCompare(b.member.display_name)
     );
-  return ranked.slice(0, MAX_MENTION_SUGGESTIONS).map((entry) => entry.member);
+  const results = ranked.map((entry) => entry.member);
+  if (
+    includeAll &&
+    (!needle || "all".includes(needle) || "everyone".includes(needle))
+  ) {
+    const allCandidate = {
+      user_id: "__all__",
+      username: "all",
+      display_name: "Everyone (all members)",
+    } as T;
+    return [allCandidate, ...results].slice(0, MAX_MENTION_SUGGESTIONS);
+  }
+  return results.slice(0, MAX_MENTION_SUGGESTIONS);
 }
 
 export function applyMentionSelection(
@@ -489,4 +503,122 @@ export function toggleInlineFormatMarker(
   const newStart = start + markerLen;
   const newEnd = hasSelection ? end + markerLen : newStart;
   return { text: nextText, selectionStart: newStart, selectionEnd: newEnd };
+}
+
+export const MAX_STAGED_ATTACHMENTS = 10;
+
+export interface StagedAttachmentItem {
+  id: string;
+  source: "path" | "pasted";
+  filePath?: string;
+  pasted?: PastedAttachmentInput;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: AttachmentKind;
+  previewUrl: string | null;
+  isExecutable: boolean;
+}
+
+export function extractPastedImageFiles(
+  clipboardData: ClipboardDataLike | null | undefined
+): Exclude<PastedImageExtractionResult, null>[] {
+  if (!clipboardData) return [];
+  const plainText =
+    typeof clipboardData.getData === "function" ? clipboardData.getData("text/plain") : "";
+  if (plainText.length > 0) return [];
+
+  const candidates: File[] = [];
+  if (clipboardData.items) {
+    for (let i = 0; i < clipboardData.items.length; i++) {
+      const item = clipboardData.items[i];
+      if (item.kind === "file" && item.type.toLowerCase().startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) candidates.push(f);
+      }
+    }
+  }
+  if (candidates.length === 0 && clipboardData.files) {
+    for (let i = 0; i < clipboardData.files.length; i++) {
+      const file = clipboardData.files[i];
+      if (file.type.toLowerCase().startsWith("image/")) {
+        candidates.push(file);
+      }
+    }
+  }
+
+  const results: Exclude<PastedImageExtractionResult, null>[] = [];
+  for (const candidate of candidates) {
+    const mimeType = normalizePasteImageMimeType(candidate.type);
+    if (!(ALLOWED_PASTE_IMAGE_MIME_TYPES as readonly string[]).includes(mimeType)) {
+      results.push({
+        ok: false,
+        error: "Allowed pasted image formats: PNG, JPG, WEBP, GIF.",
+      });
+      continue;
+    }
+    if (candidate.size === 0) {
+      results.push({ ok: false, error: "Pasted image is empty." });
+      continue;
+    }
+    if (candidate.size > MAX_ATTACHMENT_BYTES) {
+      results.push({ ok: false, error: "Attachment exceeds the 50 MB limit." });
+      continue;
+    }
+    const ext = mimeType === "image/jpeg" ? "jpg" : mimeType.slice("image/".length);
+    const rawName = candidate.name?.trim();
+    const fileName = rawName ? rawName : `pasted-image.${ext}`;
+    results.push({
+      ok: true,
+      file: candidate,
+      fileName,
+      mimeType: mimeType as PastedImageMimeType,
+    });
+  }
+  return results;
+}
+
+export function disambiguateAttachmentFileName(
+  fileName: string,
+  existingNames: Iterable<string>
+): string {
+  const taken = new Set(Array.from(existingNames, (n) => n.toLowerCase()));
+  if (!taken.has(fileName.toLowerCase())) {
+    return fileName;
+  }
+  const dotIdx = fileName.lastIndexOf(".");
+  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx) : "";
+  let counter = 2;
+  while (taken.has(`${stem}-${counter}${ext}`.toLowerCase())) {
+    counter += 1;
+  }
+  return `${stem}-${counter}${ext}`;
+}
+
+export function stageAttachmentBatch(
+  current: StagedAttachmentItem[],
+  incoming: Array<{ item?: StagedAttachmentItem; error?: string }>
+): { items: StagedAttachmentItem[]; errors: string[] } {
+  const next = [...current];
+  const errors: string[] = [];
+  let capHit = false;
+
+  for (const entry of incoming) {
+    if (entry.error) {
+      errors.push(entry.error);
+      continue;
+    }
+    if (!entry.item) continue;
+    if (next.length >= MAX_STAGED_ATTACHMENTS) {
+      if (!capHit) {
+        errors.push(`You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message.`);
+        capHit = true;
+      }
+      continue;
+    }
+    next.push(entry.item);
+  }
+
+  return { items: next, errors };
 }

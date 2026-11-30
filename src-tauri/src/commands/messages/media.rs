@@ -1,20 +1,24 @@
 use std::fs;
 use std::path::Path;
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use tauri::{AppHandle, Runtime, State};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::crypto::aead::{
     decrypt_media_attachment, verify_and_decrypt_message,
     AttachmentMetadata,
 };
-use crate::platform::clipboard::{copy_image_bytes, sanitize_download_filename};
+use crate::platform::clipboard::{
+    copy_image_bytes, generate_image_thumbnail_data_url, sanitize_download_filename,
+};
 use crate::state::media_cache::{MediaCacheEntry, MediaDescriptor};
 
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached,
-    AppError, AppState, AttachmentKind, MediaAttachmentDto,
+    AppError, AppState, AttachmentKind, MediaAttachmentDto, StagedFilePreviewDto,
 };
 
 use super::to_fixed_32;
@@ -22,7 +26,7 @@ use super::to_fixed_32;
 pub(crate) const MAX_CHAT_MEDIA_BYTES: usize = 50 * 1024 * 1024; // 50 MB (52,428,800 bytes)
 pub(crate) const MAX_PASTE_B64_LEN: usize = MAX_CHAT_MEDIA_BYTES.div_ceil(3) * 4;
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PastedAttachmentInput {
     pub file_name: String,
     pub mime_type: String,
@@ -307,5 +311,141 @@ pub async fn message_copy_image(
     }
 
     copy_image_bytes(&entry.mime_type, &entry.bytes)
+}
+
+const MAX_STAGED_PREVIEW_ITEMS: usize = 10;
+const DIRECT_PREVIEW_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+pub async fn attachment_stage_preview_core(
+    state: &AppState,
+    file_paths: Vec<String>,
+) -> Result<Vec<StagedFilePreviewDto>, AppError> {
+    let _sess = state.ensure_active_session().await?;
+    if file_paths.len() > MAX_STAGED_PREVIEW_ITEMS {
+        return Err(AppError::new(
+            "TOO_MANY_ATTACHMENTS",
+            format!("You can attach up to {MAX_STAGED_PREVIEW_ITEMS} files per batch."),
+        ));
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let mut results = Vec::with_capacity(file_paths.len());
+        for raw_path in file_paths {
+            let path = Path::new(&raw_path);
+            let raw_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("attachment");
+            let file_name = sanitize_download_filename(raw_name);
+            let mime_type = detect_attachment_mime(path).to_string();
+            let kind = classify_attachment_kind(&mime_type);
+            let is_executable = is_executable_filename(&file_name);
+
+            let meta = match fs::metadata(path) {
+                Ok(m) if m.is_file() => m,
+                Ok(_) => {
+                    results.push(StagedFilePreviewDto {
+                        file_path: raw_path,
+                        file_name,
+                        mime_type,
+                        size_bytes: 0,
+                        kind,
+                        is_executable,
+                        preview_data_url: None,
+                        error: Some("Selected path is not a readable file.".to_string()),
+                    });
+                    continue;
+                }
+                Err(_) => {
+                    results.push(StagedFilePreviewDto {
+                        file_path: raw_path,
+                        file_name,
+                        mime_type,
+                        size_bytes: 0,
+                        kind,
+                        is_executable,
+                        preview_data_url: None,
+                        error: Some("Unable to read attachment file.".to_string()),
+                    });
+                    continue;
+                }
+            };
+
+            let size_bytes = meta.len();
+            if size_bytes == 0 {
+                results.push(StagedFilePreviewDto {
+                    file_path: raw_path,
+                    file_name,
+                    mime_type,
+                    size_bytes: 0,
+                    kind,
+                    is_executable,
+                    preview_data_url: None,
+                    error: Some("Attachment file cannot be empty.".to_string()),
+                });
+                continue;
+            }
+            if size_bytes as usize > MAX_CHAT_MEDIA_BYTES {
+                results.push(StagedFilePreviewDto {
+                    file_path: raw_path,
+                    file_name,
+                    mime_type,
+                    size_bytes,
+                    kind,
+                    is_executable,
+                    preview_data_url: None,
+                    error: Some("Attachment exceeds the 50 MB limit.".to_string()),
+                });
+                continue;
+            }
+
+            let mut preview_data_url = None;
+            let mut effective_mime = mime_type;
+            let mut effective_kind = kind;
+            if kind == AttachmentKind::Image {
+                if let Ok(raw) = fs::read(path) {
+                    let bytes = Zeroizing::new(raw);
+                    if let Some(magic_mime) = detect_pasted_image_mime(&bytes) {
+                        effective_mime = magic_mime.to_string();
+                        effective_kind = AttachmentKind::Image;
+                        if bytes.len() <= DIRECT_PREVIEW_MAX_BYTES {
+                            preview_data_url = Some(format!(
+                                "data:{};base64,{}",
+                                magic_mime,
+                                B64.encode(&*bytes)
+                            ));
+                        } else {
+                            preview_data_url = generate_image_thumbnail_data_url(&bytes, 256);
+                        }
+                    } else {
+                        effective_mime = "application/octet-stream".to_string();
+                        effective_kind = AttachmentKind::File;
+                    }
+                }
+            }
+
+            results.push(StagedFilePreviewDto {
+                file_path: raw_path,
+                file_name,
+                mime_type: effective_mime,
+                size_bytes,
+                kind: effective_kind,
+                is_executable,
+                preview_data_url,
+                error: None,
+            });
+        }
+        results
+    })
+    .await
+    .map_err(|_| AppError::new("IO_ERROR", "Failed staging attachment previews."))
+}
+
+#[tauri::command]
+pub async fn attachment_stage_preview(
+    state: State<'_, AppState>,
+    file_paths: Vec<String>,
+) -> Result<Vec<StagedFilePreviewDto>, AppError> {
+    attachment_stage_preview_core(&state, file_paths).await
 }
 

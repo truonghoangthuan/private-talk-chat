@@ -6,15 +6,15 @@ use uuid::Uuid;
 
 use crate::crypto::aead::{
     encrypt_and_sign_reaction, verify_and_decrypt_message, verify_and_decrypt_reaction, EncryptedReactionEnvelope,
-    CURATED_REACTION_EMOJIS,
 };
+use crate::crypto::emoji_catalog::{is_valid_reaction_emoji, reaction_emoji_index};
 use crate::platform::dpapi::DpapiProtectedSession;
 use crate::supabase::MessageReactionRow;
 
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached, get_profiles_cached,
-    AppError, AppState, ReactionSummaryDto,
+    AppError, AppState, ReactionReactorDto, ReactionSummaryDto,
 };
 
 use super::{ensure_group_rekeyed_for_send, preload_conversation_epochs};
@@ -54,8 +54,9 @@ pub async fn hydrate_reactions_for_messages(
         preload_conversation_epochs(state, sess, conversation_id, &epochs),
     )?;
 
-    // Aggregate per (message_id, emoji) -> (count, reacted_by_me)
-    let mut by_msg: HashMap<Uuid, HashMap<String, (u32, bool)>> = HashMap::new();
+    // Aggregate per (message_id, emoji) -> (count, reacted_by_me, reactors_by_user_id)
+    let mut by_msg: HashMap<Uuid, HashMap<String, (u32, bool, HashMap<Uuid, String>)>> =
+        HashMap::new();
     for row in rows {
         let Some(epoch_key) = epoch_keys.get(&row.epoch) else {
             continue;
@@ -82,8 +83,13 @@ pub async fn hydrate_reactions_for_messages(
         let counts = by_msg.entry(row.message_id).or_default();
         let is_me = row.user_id == sess.user_id;
         for emoji in env.emojis {
-            let entry = counts.entry(emoji).or_insert((0, false));
-            entry.0 += 1;
+            let entry = counts
+                .entry(emoji)
+                .or_insert_with(|| (0, false, HashMap::new()));
+            if !entry.2.contains_key(&row.user_id) {
+                entry.0 += 1;
+                entry.2.insert(row.user_id, profile.display_name.clone());
+            }
             if is_me {
                 entry.1 = true;
             }
@@ -92,17 +98,38 @@ pub async fn hydrate_reactions_for_messages(
 
     let mut out = HashMap::new();
     for (msg_id, counts) in by_msg {
-        let mut list = Vec::new();
-        for &emoji in &CURATED_REACTION_EMOJIS {
-            if let Some(&(count, reacted_by_me)) = counts.get(emoji) {
-                list.push(ReactionSummaryDto {
-                    emoji: emoji.to_string(),
-                    count,
-                    reacted_by_me,
+        let mut keyed: Vec<(usize, ReactionSummaryDto)> = counts
+            .into_iter()
+            .filter_map(|(emoji, (count, reacted_by_me, reactor_map))| {
+                let cat_idx = reaction_emoji_index(&emoji)?;
+                let mut reactors: Vec<ReactionReactorDto> = reactor_map
+                    .into_iter()
+                    .map(|(uid, display_name)| ReactionReactorDto {
+                        user_id: uid.to_string(),
+                        display_name,
+                    })
+                    .collect();
+                let my_id_str = sess.user_id.to_string();
+                reactors.sort_by(|a, b| {
+                    let a_me = a.user_id == my_id_str;
+                    let b_me = b.user_id == my_id_str;
+                    b_me.cmp(&a_me)
+                        .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+                        .then_with(|| a.user_id.cmp(&b.user_id))
                 });
-            }
-        }
-        out.insert(msg_id, list);
+                Some((
+                    cat_idx,
+                    ReactionSummaryDto {
+                        emoji,
+                        count,
+                        reacted_by_me,
+                        reactors,
+                    },
+                ))
+            })
+            .collect();
+        keyed.sort_by_key(|(idx, _)| *idx);
+        out.insert(msg_id, keyed.into_iter().map(|(_, dto)| dto).collect());
     }
     Ok(out)
 }
@@ -124,7 +151,7 @@ pub async fn message_toggle_reaction_core(
     message_id: &str,
     emoji: &str,
 ) -> Result<Vec<ReactionSummaryDto>, AppError> {
-    if !CURATED_REACTION_EMOJIS.contains(&emoji) {
+    if !is_valid_reaction_emoji(emoji) {
         return Err(AppError::new(
             "INVALID_REACTION",
             "Reaction emoji is not in the curated allowlist.",

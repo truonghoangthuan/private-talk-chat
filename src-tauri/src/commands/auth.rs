@@ -88,6 +88,27 @@ fn detect_avatar_mime_and_ext(path: &Path, bytes: &[u8]) -> Result<(&'static str
     }
 }
 
+fn hydrate_org_for_user(
+    state: &AppState,
+    user_id: Uuid,
+) -> (
+    Vec<Uuid>,
+    HashMap<Uuid, crate::platform::dpapi::TimedMuteEntry>,
+) {
+    let prefs = state.preferences.lock().expect("preferences mutex");
+    let archived = prefs
+        .archived_conversations_by_user
+        .get(&user_id)
+        .cloned()
+        .unwrap_or_default();
+    let timed = prefs
+        .timed_mutes_by_user
+        .get(&user_id)
+        .cloned()
+        .unwrap_or_default();
+    (archived, timed)
+}
+
 fn hydrate_alert_modes_for_user(
     state: &AppState,
     user_id: Uuid,
@@ -180,6 +201,8 @@ pub async fn auth_register_core(
     state.clear_ephemeral_caches();
     let (muted_conversation_ids, conversation_alert_modes) =
         hydrate_alert_modes_for_user(state, tokens.user_id);
+    let (archived_conversation_ids, timed_mutes) =
+        hydrate_org_for_user(state, tokens.user_id);
 
     let dpapi_session = DpapiProtectedSession {
         user_id: tokens.user_id,
@@ -197,6 +220,12 @@ pub async fn auth_register_core(
         muted_conversation_ids,
         conversation_alert_modes,
         outbox: Vec::new(),
+        my_availability: crate::platform::dpapi::AvailabilityStatus::Available,
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids,
+        timed_mutes,
+        local_read_watermarks: HashMap::new(),
     };
 
     let session_path = state.session_path.clone();
@@ -260,6 +289,8 @@ pub async fn auth_login_core(
     state.clear_ephemeral_caches();
     let (muted_conversation_ids, conversation_alert_modes) =
         hydrate_alert_modes_for_user(state, profile.id);
+    let (archived_conversation_ids, timed_mutes) =
+        hydrate_org_for_user(state, profile.id);
 
     let dpapi_session = DpapiProtectedSession {
         user_id: profile.id,
@@ -277,6 +308,12 @@ pub async fn auth_login_core(
         muted_conversation_ids,
         conversation_alert_modes,
         outbox: Vec::new(),
+        my_availability: crate::platform::dpapi::AvailabilityStatus::Available,
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids,
+        timed_mutes,
+        local_read_watermarks: HashMap::new(),
     };
 
     let session_path = state.session_path.clone();
@@ -334,6 +371,70 @@ fn unauthenticated_restore_dto() -> SessionRestoreDto {
         locked_display_name: None,
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: HashMap::new(),
+        my_availability: crate::platform::dpapi::AvailabilityStatus::Offline,
+        my_status_note: None,
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        bookmarked_message_ids: Vec::new(),
+    }
+}
+
+fn locked_restore_dto(username: String, display_name: String) -> SessionRestoreDto {
+    SessionRestoreDto {
+        status: SessionRestoreStatus::Locked,
+        profile: None,
+        locked_username: Some(username),
+        locked_display_name: Some(display_name),
+        muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        my_availability: crate::platform::dpapi::AvailabilityStatus::Away,
+        my_status_note: None,
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        bookmarked_message_ids: Vec::new(),
+    }
+}
+
+fn unlocked_restore_dto(
+    restored: &DpapiProtectedSession,
+    profile: UserProfileDto,
+) -> SessionRestoreDto {
+    SessionRestoreDto {
+        status: SessionRestoreStatus::Unlocked,
+        profile: Some(profile),
+        locked_username: None,
+        locked_display_name: None,
+        muted_conversation_ids: restored
+            .muted_conversation_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        conversation_alert_modes: alert_modes_dto(restored),
+        my_availability: restored.my_availability,
+        my_status_note: restored.my_status_note.clone(),
+        archived_conversation_ids: restored
+            .archived_conversation_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        timed_mutes: restored
+            .timed_mutes
+            .iter()
+            .map(|(cid, entry)| {
+                (
+                    cid.to_string(),
+                    crate::commands::dto::TimedMuteDto {
+                        muted_until: entry.muted_until,
+                        previous_mode: entry.previous_mode,
+                    },
+                )
+            })
+            .collect(),
+        bookmarked_message_ids: restored
+            .saved_bookmarks
+            .iter()
+            .map(|b| b.message_id.to_string())
+            .collect(),
     }
 }
 
@@ -385,24 +486,10 @@ pub async fn auth_restore_session_state_core(
     }
 
     if restored.is_locked {
-        let dto = SessionRestoreDto {
-            status: SessionRestoreStatus::Locked,
-            profile: None,
-            locked_username: Some(restored.username.clone()),
-            locked_display_name: Some(restored.display_name.clone()),
-            muted_conversation_ids: Vec::new(),
-            conversation_alert_modes: HashMap::new(),
-        };
+        let dto = locked_restore_dto(restored.username.clone(), restored.display_name.clone());
         *state.session.lock().expect("session mutex") = Some(restored);
         return Ok(dto);
     }
-
-    let muted_ids: Vec<String> = restored
-        .muted_conversation_ids
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    let alert_modes = alert_modes_dto(&restored);
 
     if jwt_is_expiring(&restored.supabase_access_token, 60) {
         if let Err(SupabaseError::AuthRejected(_)) =
@@ -449,15 +536,9 @@ pub async fn auth_restore_session_state_core(
                     }
                     Err(_) => {
                         let dto = cached_profile_dto(&restored);
+                        let res = unlocked_restore_dto(&restored, dto);
                         *state.session.lock().expect("session mutex") = Some(restored);
-                        return Ok(SessionRestoreDto {
-                            status: SessionRestoreStatus::Unlocked,
-                            profile: Some(dto),
-                            locked_username: None,
-                            locked_display_name: None,
-                            muted_conversation_ids: muted_ids,
-                            conversation_alert_modes: alert_modes,
-                        });
+                        return Ok(res);
                     }
                 },
                 Err(SupabaseError::AuthRejected(_)) => {
@@ -474,41 +555,26 @@ pub async fn auth_restore_session_state_core(
                 }
                 Err(_) => {
                     let dto = cached_profile_dto(&restored);
+                    let res = unlocked_restore_dto(&restored, dto);
                     *state.session.lock().expect("session mutex") = Some(restored);
-                    return Ok(SessionRestoreDto {
-                        status: SessionRestoreStatus::Unlocked,
-                        profile: Some(dto),
-                        locked_username: None,
-                        locked_display_name: None,
-                        muted_conversation_ids: muted_ids,
-                        conversation_alert_modes: alert_modes,
-                    });
+                    return Ok(res);
                 }
             }
         }
         Err(_) => {
             let dto = cached_profile_dto(&restored);
+            let res = unlocked_restore_dto(&restored, dto);
             *state.session.lock().expect("session mutex") = Some(restored);
-            return Ok(SessionRestoreDto {
-                status: SessionRestoreStatus::Unlocked,
-                profile: Some(dto),
-                locked_username: None,
-                locked_display_name: None,
-                muted_conversation_ids: muted_ids,
-                conversation_alert_modes: alert_modes,
-            });
+            return Ok(res);
         }
     };
 
+    let res = unlocked_restore_dto(&restored, profile_to_dto(&profile));
+    let uid = restored.user_id;
     *state.session.lock().expect("session mutex") = Some(restored);
-    Ok(SessionRestoreDto {
-        status: SessionRestoreStatus::Unlocked,
-        profile: Some(profile_to_dto(&profile)),
-        locked_username: None,
-        locked_display_name: None,
-        muted_conversation_ids: muted_ids,
-        conversation_alert_modes: alert_modes,
-    })
+    let _ = super::reconcile_expired_timed_mutes(state, uid, chrono::Utc::now()).await;
+    let final_sess = state.active_session().unwrap_or_else(|_| unreachable!());
+    Ok(unlocked_restore_dto(&final_sess, res.profile.unwrap()))
 }
 
 pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
@@ -818,14 +884,11 @@ pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDt
     .await
     .map_err(|_| AppError::new("DPAPI_ERROR", "Lock task failed"))??;
 
-    Ok(SessionRestoreDto {
-        status: SessionRestoreStatus::Locked,
-        profile: None,
-        locked_username: Some(username),
-        locked_display_name: Some(display_name),
-        muted_conversation_ids: Vec::new(),
-        conversation_alert_modes: HashMap::new(),
-    })
+    if let Ok(sess) = state.active_session() {
+        state.realtime.set_locked_away(sess.user_id, true);
+    }
+
+    Ok(locked_restore_dto(username, display_name))
 }
 
 pub async fn auth_unlock_session_core(
@@ -850,20 +913,7 @@ pub async fn auth_unlock_session_core(
             },
         )
         .await?;
-        let muted = current
-            .muted_conversation_ids
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let alert_modes = alert_modes_dto(&current);
-        return Ok(SessionRestoreDto {
-            status: SessionRestoreStatus::Unlocked,
-            profile: Some(profile),
-            locked_username: None,
-            locked_display_name: None,
-            muted_conversation_ids: muted,
-            conversation_alert_modes: alert_modes,
-        });
+        return Ok(unlocked_restore_dto(&current, profile));
     };
 
     let pw = password.to_string();
@@ -918,12 +968,6 @@ pub async fn auth_unlock_session_core(
         }
     }
 
-    let muted_ids: Vec<String> = updated
-        .muted_conversation_ids
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    let alert_modes = alert_modes_dto(&updated);
     let dto = cached_profile_dto(&updated);
     let profile_dto = match state
         .supabase
@@ -962,14 +1006,16 @@ pub async fn auth_unlock_session_core(
         Err(_) => dto,
     };
 
-    Ok(SessionRestoreDto {
-        status: SessionRestoreStatus::Unlocked,
-        profile: Some(profile_dto),
-        locked_username: None,
-        locked_display_name: None,
-        muted_conversation_ids: muted_ids,
-        conversation_alert_modes: alert_modes,
-    })
+    let updated_session = state.active_session().unwrap_or(current);
+    let _ = super::reconcile_expired_timed_mutes(state, updated_session.user_id, chrono::Utc::now()).await;
+    let updated_session = state.active_session().unwrap_or(updated_session);
+    state.realtime.set_local_presence(
+        updated_session.user_id,
+        updated_session.my_availability,
+        updated_session.my_status_note.clone(),
+    );
+    state.realtime.set_locked_away(updated_session.user_id, false);
+    Ok(unlocked_restore_dto(&updated_session, profile_dto))
 }
 
 #[tauri::command]
@@ -979,6 +1025,7 @@ pub async fn auth_lock_session<R: Runtime>(
 ) -> Result<SessionRestoreDto, AppError> {
     let dto = auth_lock_session_core(&state).await?;
     update_taskbar_unread_badge(&app, 0);
+    super::realtime::emit_presence_changed(&app, &state);
     Ok(dto)
 }
 

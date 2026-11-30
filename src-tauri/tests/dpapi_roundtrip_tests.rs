@@ -81,6 +81,12 @@ fn windows_dpapi_session_roundtrip_and_tamper_rejection() {
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        local_read_watermarks: HashMap::new(),
     };
 
     save_session_to_path(&session_path, &original).expect("dpapi save");

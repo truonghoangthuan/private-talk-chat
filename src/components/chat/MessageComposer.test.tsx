@@ -51,7 +51,7 @@ it("explicitly names the cancel reply button in the reply preview", () => {
         is_forwarded: false,
         is_pinned: false, pinned_at: null, pinned_by_display_name: null,
         is_edited: false, edited_at: null, is_removed: false, removed_at: null,
-        created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [],
+        created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [], poll: null,
       }}
       onCancelReply={() => {}}
       onSend={async () => {}}
@@ -130,9 +130,8 @@ it("defaults the composer textarea to overflow-y-hidden instead of permanent ove
 });
 
 it("renders the open emoji picker popover with w-max so 8 columns do not collapse", () => {
-  // State order in MessageComposer: text, attachmentPath, pastedAttachment, attachmentName,
-  // attachmentPreviewKind, error, sending, isDragOver, showEmojiPicker
-  for (let i = 0; i < 8; i++) {
+  // State order in MessageComposer: text, stagedAttachments, error, sending, isDragOver, showEmojiPicker
+  for (let i = 0; i < 5; i++) {
     initialState.mockImplementationOnce((v) => v);
   }
   initialState.mockReturnValueOnce(true);
@@ -195,4 +194,78 @@ it("extracts valid pasted images without plain text and rejects disallowed or ov
   });
 
   expect(encodeBytesToBase64(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe("iVBORw==");
+});
+
+it("disambiguates duplicate clipboard paste filenames and preserves staged items on partial rejection", async () => {
+  const {
+    disambiguateAttachmentFileName,
+    extractPastedImageFiles,
+    MAX_STAGED_ATTACHMENTS,
+    stageAttachmentBatch,
+  } = await import("../../lib/ui-polish");
+
+  expect(disambiguateAttachmentFileName("pasted-image.png", [])).toBe("pasted-image.png");
+  expect(disambiguateAttachmentFileName("pasted-image.png", ["pasted-image.png"])).toBe(
+    "pasted-image-2.png"
+  );
+  expect(
+    disambiguateAttachmentFileName("pasted-image.png", ["pasted-image.png", "pasted-image-2.png"])
+  ).toBe("pasted-image-3.png");
+
+  const makeItem = (name: string) => ({
+    id: name,
+    source: "path" as const,
+    filePath: `C:\\temp\\${name}`,
+    fileName: name,
+    mimeType: "image/png",
+    sizeBytes: 128,
+    kind: "image" as const,
+    previewUrl: null,
+    isExecutable: false,
+  });
+
+  const firstBatch = stageAttachmentBatch(
+    [],
+    Array.from({ length: 9 }, (_, i) => ({ item: makeItem(`img-${i}.png`) }))
+  );
+  expect(firstBatch.items).toHaveLength(9);
+  expect(firstBatch.errors).toEqual([]);
+
+  const secondBatch = stageAttachmentBatch(firstBatch.items, [
+    { item: makeItem("img-9.png") },
+    { error: "oversize.bin: Attachment exceeds the 50 MB limit." },
+    { item: makeItem("img-10.png") },
+  ]);
+  expect(secondBatch.items).toHaveLength(MAX_STAGED_ATTACHMENTS);
+  expect(secondBatch.errors).toEqual([
+    "oversize.bin: Attachment exceeds the 50 MB limit.",
+    `You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message.`,
+  ]);
+
+  const makeFile = (name: string, type: string, size: number) =>
+    ({ name, type, size }) as unknown as File;
+  const multiPaste = extractPastedImageFiles({
+    getData: () => "",
+    items: [
+      { kind: "file", type: "image/png", getAsFile: () => makeFile("", "image/png", 100) },
+      { kind: "file", type: "image/jpeg", getAsFile: () => makeFile("shot.jpg", "image/jpeg", 200) },
+    ],
+  });
+  expect(multiPaste).toHaveLength(2);
+  expect(multiPaste[0]).toMatchObject({ ok: true, fileName: "pasted-image.png" });
+  expect(multiPaste[1]).toMatchObject({ ok: true, fileName: "shot.jpg" });
+});
+
+it("includes @all mention candidate only when includeAll is enabled", async () => {
+  const { filterMentionCandidates } = await import("../../lib/composer");
+  const members = [
+    { user_id: "u1", username: "alice", display_name: "Alice" },
+    { user_id: "u2", username: "bob", display_name: "Bob" },
+  ];
+  expect(filterMentionCandidates(members, "al", false).map((m) => m.username)).toEqual(["alice"]);
+  expect(filterMentionCandidates(members, "al", true).map((m) => m.username)).toEqual(["all", "alice"]);
+  expect(filterMentionCandidates(members, "", true)[0]).toMatchObject({
+    user_id: "__all__",
+    username: "all",
+  });
 });

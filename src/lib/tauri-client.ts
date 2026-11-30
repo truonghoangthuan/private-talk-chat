@@ -13,6 +13,7 @@ import type {
   NotificationPrivacyMode,
   PastedAttachmentInput,
   PinnedMessageDto,
+  PollStateDto,
   ReactionSummaryDto,
   SeenReceiptDto,
   SessionRestoreDto,
@@ -77,8 +78,13 @@ export const tauriClient = {
     lockOnWindowsLock?: boolean;
     idleLockMinutes?: number;
     notificationSoundEnabled?: boolean;
+    launchAtStartup?: boolean;
+    sendReadReceipts?: boolean;
+    showTypingIndicators?: boolean;
     mutedConversationIds?: string[];
     conversationAlertModes?: Record<string, import("./types").ConversationAlertMode>;
+    archivedConversationIds?: string[];
+    timedMutes?: Record<string, import("./types").TimedMuteDto>;
   }) =>
     invoke<DesktopPreferencesDto>("preferences_update", {
       notificationPrivacy: opts.notificationPrivacy,
@@ -86,8 +92,13 @@ export const tauriClient = {
       lockOnWindowsLock: opts.lockOnWindowsLock,
       idleLockMinutes: opts.idleLockMinutes,
       notificationSoundEnabled: opts.notificationSoundEnabled,
+      launchAtStartup: opts.launchAtStartup,
+      sendReadReceipts: opts.sendReadReceipts,
+      showTypingIndicators: opts.showTypingIndicators,
       mutedConversationIds: opts.mutedConversationIds,
       conversationAlertModes: opts.conversationAlertModes,
+      archivedConversationIds: opts.archivedConversationIds,
+      timedMutes: opts.timedMutes,
     }),
 
   windowSetTheme: (dark: boolean) =>
@@ -204,6 +215,19 @@ export const tauriClient = {
       limit,
     }),
 
+  conversationListSharedItems: (conversationId: string) =>
+    invoke<import("./types").ConversationSharedItemsDto>("conversation_list_shared_items", {
+      conversationId,
+    }),
+
+  bookmarkToggle: (conversationId: string, messageId: string) =>
+    invoke<import("./types").BookmarkToggleResultDto>("bookmark_toggle", {
+      conversationId,
+      messageId,
+    }),
+
+  bookmarkList: () => invoke<import("./types").SavedBookmarkDto[]>("bookmark_list"),
+
   messageSend: (
     conversationId: string,
     text?: string,
@@ -268,6 +292,15 @@ export const tauriClient = {
   realtimeSetActiveConversation: (conversationId: string | null) =>
     invoke<void>("realtime_set_active_conversation", { conversationId }),
 
+  presenceSetStatus: (
+    availability: import("./types").AvailabilityStatus,
+    statusNote?: string | null
+  ) =>
+    invoke<import("./types").PresenceInfoDto>("presence_set_status", {
+      availability,
+      statusNote: statusNote ?? null,
+    }),
+
   messageSaveAttachment: (conversationId: string, messageId: string) =>
     invoke<boolean>("message_save_attachment", {
       conversationId,
@@ -276,6 +309,32 @@ export const tauriClient = {
 
   messageCopyImage: (conversationId: string, messageId: string) =>
     invoke<void>("message_copy_image", {
+      conversationId,
+      messageId,
+    }),
+
+  pollCreate: (
+    conversationId: string,
+    question: string,
+    options: string[],
+    allowMultiple: boolean
+  ) =>
+    invoke<MessageDto>("poll_create", {
+      conversationId,
+      question,
+      options,
+      allowMultiple,
+    }),
+
+  pollVote: (conversationId: string, messageId: string, optionIndices: number[]) =>
+    invoke<PollStateDto>("poll_vote", {
+      conversationId,
+      messageId,
+      optionIndices,
+    }),
+
+  pollClose: (conversationId: string, messageId: string) =>
+    invoke<PollStateDto>("poll_close", {
       conversationId,
       messageId,
     }),
@@ -301,6 +360,15 @@ export const tauriClient = {
       pastedAttachment,
     }),
 
+  outboxEnqueueBatch: (
+    conversationId: string,
+    items: import("./types").OutboxBatchItemInput[]
+  ) =>
+    invoke<import("./types").OutboxItemDto[]>("outbox_enqueue_batch", {
+      conversationId,
+      items,
+    }),
+
   outboxFlush: () => invoke<void>("outbox_flush"),
 
   outboxRetry: (clientId: string) =>
@@ -319,9 +387,19 @@ export const tauriClient = {
 
   // Event listeners
   onPresenceChanged: (
-    cb: (payload: { online_user_ids: string[] }) => void
+    cb: (payload: {
+      online_user_ids: string[];
+      presence_by_user?: Record<string, import("./types").PresenceInfoDto>;
+    }) => void
   ): Promise<UnlistenFn> =>
-    listen("realtime:presence_changed", (e) => cb(e.payload as { online_user_ids: string[] })),
+    listen("realtime:presence_changed", (e) =>
+      cb(
+        e.payload as {
+          online_user_ids: string[];
+          presence_by_user?: Record<string, import("./types").PresenceInfoDto>;
+        }
+      )
+    ),
 
   onTypingChanged: (
     cb: (payload: {
@@ -399,6 +477,23 @@ export const tauriClient = {
       )
     ),
 
+  onPollUpdated: (
+    cb: (payload: {
+      conversation_id: string;
+      message_id: string;
+      poll: PollStateDto;
+    }) => void
+  ): Promise<UnlistenFn> =>
+    listen("realtime:poll_updated", (e) =>
+      cb(
+        e.payload as {
+          conversation_id: string;
+          message_id: string;
+          poll: PollStateDto;
+        }
+      )
+    ),
+
   onConversationRemoved: (
     cb: (payload: { conversation_id: string }) => void
   ): Promise<UnlistenFn> =>
@@ -439,7 +534,54 @@ export const tauriClient = {
       cb(e.payload as { client_id: string; message: MessageDto })
     ),
 
+  onConversationOrganizationUpdated: (
+    cb: (payload: {
+      conversation_alert_modes: Record<string, import("./types").ConversationAlertMode>;
+      muted_conversation_ids: string[];
+      timed_mutes: Record<string, import("./types").TimedMuteDto>;
+      archived_conversation_ids: string[];
+    }) => void
+  ): Promise<UnlistenFn> =>
+    listen("preferences:conversation_organization_updated", (e) =>
+      cb(
+        e.payload as {
+          conversation_alert_modes: Record<string, import("./types").ConversationAlertMode>;
+          muted_conversation_ids: string[];
+          timed_mutes: Record<string, import("./types").TimedMuteDto>;
+          archived_conversation_ids: string[];
+        }
+      )
+    ),
+
+  attachmentStagePreview: (filePaths: string[]) =>
+    invoke<import("./types").StagedFilePreviewDto[]>("attachment_stage_preview", {
+      filePaths,
+    }),
+
   // Native file dialogs & drag-drop
+  pickAttachmentFiles: async (): Promise<string[]> => {
+    const selected = await open({
+      multiple: true,
+      directory: false,
+      filters: [
+        {
+          name: "All Files",
+          extensions: ["*"],
+        },
+        {
+          name: "Media",
+          extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
+        },
+        {
+          name: "Documents & Archives",
+          extensions: ["pdf", "zip", "docx", "xlsx", "pptx", "txt", "csv", "json", "md"],
+        },
+      ],
+    });
+    if (Array.isArray(selected)) return selected;
+    return typeof selected === "string" ? [selected] : [];
+  },
+
   pickAttachmentFile: async (): Promise<string | null> => {
     const selected = await open({
       multiple: false,

@@ -26,6 +26,41 @@ pub enum OutboxStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AvailabilityStatus {
+    #[default]
+    Available,
+    Busy,
+    Dnd,
+    Away,
+    Offline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedBookmarkEntry {
+    pub conversation_id: Uuid,
+    pub message_id: Uuid,
+    pub sender_id: Uuid,
+    pub sender_display_name: String,
+    pub text_preview: Option<String>,
+    pub attachment_file_name: Option<String>,
+    pub message_created_at: DateTime<Utc>,
+    pub saved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimedMuteEntry {
+    pub muted_until: DateTime<Utc>,
+    pub previous_mode: ConversationAlertMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalReadWatermark {
+    pub created_at: DateTime<Utc>,
+    pub message_id: Uuid,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboxEntry {
     pub client_id: Uuid,
@@ -44,6 +79,8 @@ pub struct OutboxEntry {
     pub error_message: Option<String>,
     #[serde(default)]
     pub retry_count: u32,
+    #[serde(default)]
+    pub sequence: u64,
     pub created_at: DateTime<Utc>,
 }
 
@@ -70,6 +107,18 @@ pub struct DpapiProtectedSession {
     pub conversation_alert_modes: HashMap<Uuid, ConversationAlertMode>,
     #[serde(default)]
     pub outbox: Vec<OutboxEntry>,
+    #[serde(default)]
+    pub my_availability: AvailabilityStatus,
+    #[serde(default)]
+    pub my_status_note: Option<String>,
+    #[serde(default)]
+    pub saved_bookmarks: Vec<SavedBookmarkEntry>,
+    #[serde(default)]
+    pub archived_conversation_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub timed_mutes: HashMap<Uuid, TimedMuteEntry>,
+    #[serde(default)]
+    pub local_read_watermarks: HashMap<Uuid, LocalReadWatermark>,
 }
 
 impl Drop for DpapiProtectedSession {
@@ -104,6 +153,23 @@ impl Drop for DpapiProtectedSession {
             }
         }
         self.outbox.clear();
+        self.my_availability = AvailabilityStatus::Available;
+        if let Some(ref mut note) = self.my_status_note {
+            note.zeroize();
+        }
+        for bookmark in &mut self.saved_bookmarks {
+            bookmark.sender_display_name.zeroize();
+            if let Some(ref mut preview) = bookmark.text_preview {
+                preview.zeroize();
+            }
+            if let Some(ref mut file_name) = bookmark.attachment_file_name {
+                file_name.zeroize();
+            }
+        }
+        self.saved_bookmarks.clear();
+        self.archived_conversation_ids.clear();
+        self.timed_mutes.clear();
+        self.local_read_watermarks.clear();
     }
 }
 

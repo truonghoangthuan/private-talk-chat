@@ -220,6 +220,140 @@ pub fn copy_image_bytes(_mime_type: &str, _bytes: &[u8]) -> Result<(), AppError>
     ))
 }
 
+#[cfg(windows)]
+pub fn generate_image_thumbnail_data_url(bytes: &[u8], max_edge: u32) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use windows::Win32::Foundation::{BOOL, GlobalFree, HGLOBAL};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatPng, IWICBitmapDecoder, IWICBitmapSource,
+        IWICImagingFactory, WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
+        WICDecodeMetadataCacheOnLoad,
+    };
+    use windows::Win32::System::Com::StructuredStorage::{
+        CreateStreamOnHGlobal, GetHGlobalFromStream,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, STREAM_SEEK_SET,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
+
+    if bytes.is_empty() || max_edge == 0 {
+        return None;
+    }
+
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr.is_ok();
+
+        let result = (|| -> Option<String> {
+            let factory: IWICImagingFactory = CoCreateInstance(
+                &CLSID_WICImagingFactory,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+            .ok()?;
+
+            let in_hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+            let in_ptr = GlobalLock(in_hmem);
+            if in_ptr.is_null() {
+                let _ = GlobalFree(in_hmem);
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), in_ptr as *mut u8, bytes.len());
+            let _ = GlobalUnlock(in_hmem);
+
+            let in_stream = match CreateStreamOnHGlobal(in_hmem, BOOL(1)) {
+                Ok(s) => s,
+                Err(_) => {
+                    let _ = GlobalFree(in_hmem);
+                    return None;
+                }
+            };
+
+            let decoder: IWICBitmapDecoder = factory
+                .CreateDecoderFromStream(&in_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+
+            let mut width = 0u32;
+            let mut height = 0u32;
+            frame.GetSize(&mut width, &mut height).ok()?;
+            if width == 0 || height == 0 {
+                return None;
+            }
+
+            let (tw, th) = if width <= max_edge && height <= max_edge {
+                (width, height)
+            } else if width >= height {
+                let scaled_h = ((height as u64 * max_edge as u64) / width as u64).max(1) as u32;
+                (max_edge, scaled_h)
+            } else {
+                let scaled_w = ((width as u64 * max_edge as u64) / height as u64).max(1) as u32;
+                (scaled_w, max_edge)
+            };
+
+            let source: IWICBitmapSource = if tw != width || th != height {
+                let scaler = factory.CreateBitmapScaler().ok()?;
+                scaler
+                    .Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)
+                    .ok()?;
+                windows::core::Interface::cast(&scaler).ok()?
+            } else {
+                windows::core::Interface::cast(&frame).ok()?
+            };
+
+            let out_stream = CreateStreamOnHGlobal(HGLOBAL::default(), BOOL(1)).ok()?;
+            let encoder = factory
+                .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
+                .ok()?;
+            encoder
+                .Initialize(&out_stream, WICBitmapEncoderNoCache)
+                .ok()?;
+
+            let mut out_frame = None;
+            let mut props = None;
+            encoder
+                .CreateNewFrame(&mut out_frame, &mut props)
+                .ok()?;
+            let out_frame = out_frame?;
+            out_frame.Initialize(props.as_ref()).ok()?;
+            out_frame.SetSize(tw, th).ok()?;
+            out_frame.WriteSource(&source, std::ptr::null()).ok()?;
+            out_frame.Commit().ok()?;
+            encoder.Commit().ok()?;
+
+            out_stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+            let out_hmem = GetHGlobalFromStream(&out_stream).ok()?;
+            let out_len = GlobalSize(out_hmem);
+            if out_len == 0 {
+                return None;
+            }
+            let out_ptr = GlobalLock(out_hmem);
+            if out_ptr.is_null() {
+                return None;
+            }
+            let mut buf = Zeroizing::new(vec![0u8; out_len]);
+            std::ptr::copy_nonoverlapping(out_ptr as *const u8, buf.as_mut_ptr(), out_len);
+            let _ = GlobalUnlock(out_hmem);
+
+            Some(format!("data:image/png;base64,{}", B64.encode(&*buf)))
+        })();
+
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
+pub fn generate_image_thumbnail_data_url(_bytes: &[u8], _max_edge: u32) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{encode_bgra_as_dib, sanitize_download_filename};

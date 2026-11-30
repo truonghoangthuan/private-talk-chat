@@ -18,6 +18,8 @@ const baseConv = {
       display_name: "Alice",
       avatar_url: null,
       is_online: true,
+      availability: "available" as const,
+      status_note: null,
       is_host: true,
       joined_at: "2026-01-01T00:00:00Z",
     },
@@ -27,6 +29,8 @@ const baseConv = {
       display_name: "Bob",
       avatar_url: null,
       is_online: false,
+      availability: "offline" as const,
+      status_note: null,
       is_host: false,
       joined_at: "2026-01-01T00:00:00Z",
     },
@@ -44,7 +48,7 @@ describe("GroupManageDrawer", () => {
         mode="manage"
         currentUserId="u1"
         contacts={[
-          { id: "u3", username: "carol", display_name: "Carol", avatar_url: null, is_online: true },
+          { id: "u3", username: "carol", display_name: "Carol", avatar_url: null, is_online: true, availability: "available", status_note: null },
         ]}
         conversation={baseConv}
         onClose={() => {}}

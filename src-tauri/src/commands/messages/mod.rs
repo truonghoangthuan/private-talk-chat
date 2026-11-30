@@ -31,13 +31,17 @@ use crate::commands::{
     SeenReceiptDto,
 };
 
+pub mod bookmarks;
 pub mod media;
 pub mod pins;
+pub mod polls;
 pub mod reactions;
 pub mod search;
 
+pub use bookmarks::*;
 pub use media::*;
 pub use pins::*;
+pub use polls::*;
 pub use reactions::*;
 pub use search::*;
 
@@ -337,6 +341,7 @@ async fn decrypt_message_row_with_context(
             created_at: row.created_at,
             seen_by,
             reactions: Vec::new(),
+            poll: None,
         });
     }
 
@@ -446,6 +451,7 @@ async fn decrypt_message_row_with_context(
         created_at: row.created_at,
         seen_by,
         reactions: Vec::new(),
+        poll: None,
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)
@@ -481,6 +487,7 @@ fn failed_message_dto(
         created_at: row.created_at,
         seen_by,
         reactions: Vec::new(),
+        poll: None,
     }
 }
 
@@ -632,7 +639,10 @@ fn build_reply_preview_from_parent(
             sender_id: parent_row.sender_id.to_string(),
             sender_display_name,
             status: DecryptionStatus::Verified,
-            text: env.text.clone(),
+            text: env
+                .text
+                .clone()
+                .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
             has_attachment: env.attachment.is_some(),
             attachment_mime: env.attachment.as_ref().map(|a| a.mime_type.clone()),
             is_edited: parent_row.is_edited,
@@ -791,6 +801,50 @@ pub(super) async fn hydrate_messages_batched(
     let id_vec: Vec<Uuid> = in_page_ids.iter().copied().collect();
     let mut reactions_map = hydrate_reactions_for_messages(state, &sess, cid, &id_vec).await?;
 
+    let poll_defs: Vec<(Uuid, Uuid, crate::crypto::aead::PollDefinitionEnvelope)> = pass1
+        .iter()
+        .filter_map(|(r, maybe_env, self_ref_failed)| {
+            if r.is_removed || *self_ref_failed {
+                return None;
+            }
+            maybe_env
+                .as_ref()
+                .and_then(|env| env.poll.clone())
+                .map(|p| (r.id, r.sender_id, p))
+        })
+        .collect();
+    let (conv_is_group, mut polls_map) = if poll_defs.is_empty() {
+        (true, HashMap::new())
+    } else {
+        let convs = state
+            .supabase
+            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+            .await?;
+        let conv_opt = convs.into_iter().find(|c| c.id == cid);
+        let is_group = conv_opt.as_ref().is_some_and(|c| c.is_group);
+        let host_id = conv_opt.and_then(|c| c.host_id);
+        if !is_group {
+            (false, HashMap::new())
+        } else {
+            let members = state
+                .supabase
+                .list_conversation_members(&sess.supabase_access_token, cid)
+                .await?;
+            let active_member_ids: HashSet<Uuid> = members.iter().map(|m| m.user_id).collect();
+            let hydrated = hydrate_polls_for_messages(
+                state,
+                sess,
+                cid,
+                true,
+                host_id,
+                &active_member_ids,
+                &poll_defs,
+            )
+            .await?;
+            (true, hydrated)
+        }
+    };
+
     // Pass 2: assemble MessageDto list with fail-closed reply & attachment invariants.
     let mut out = Vec::with_capacity(pass1.len());
     for (row, maybe_env, self_ref_failed) in pass1 {
@@ -830,6 +884,7 @@ pub(super) async fn hydrate_messages_batched(
                 created_at: row.created_at,
                 seen_by,
                 reactions: Vec::new(),
+                poll: None,
             });
             continue;
         }
@@ -888,7 +943,10 @@ pub(super) async fn hydrate_messages_batched(
             None
         };
 
-        if cross_conv_failed || (envelope.attachment.is_some() && row.media_object_path.is_none()) {
+        if cross_conv_failed
+            || (envelope.attachment.is_some() && row.media_object_path.is_none())
+            || (!conv_is_group && envelope.poll.is_some())
+        {
             out.push(failed_message_dto(
                 row,
                 sender_username,
@@ -941,6 +999,7 @@ pub(super) async fn hydrate_messages_batched(
             created_at: row.created_at,
             seen_by,
             reactions: reactions_map.remove(&row.id).unwrap_or_default(),
+            poll: polls_map.remove(&row.id),
         });
     }
 
@@ -1432,6 +1491,7 @@ pub async fn message_send_core(
         attachment: attachment_meta.clone(),
         reply_to_message_id: reply_uuid,
         is_forwarded: false,
+        poll: None,
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -1521,6 +1581,7 @@ pub async fn message_send_core(
         created_at: inserted.created_at,
         seen_by: Vec::new(),
         reactions: Vec::new(),
+        poll: None,
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)
@@ -1588,11 +1649,16 @@ pub async fn message_edit_core(
         )
     })?;
 
+    if existing_envelope.poll.is_some() {
+        return Err(AppError::new("INVALID_STATE", "Polls cannot be edited."));
+    }
+
     let updated_envelope = EncryptedMessageEnvelope {
         text: Some(trimmed),
         attachment: existing_envelope.attachment,
         reply_to_message_id: existing_envelope.reply_to_message_id,
         is_forwarded: existing_envelope.is_forwarded,
+        poll: None,
     };
     let enc = encrypt_and_sign_message(
         existing.conversation_id,
@@ -1643,6 +1709,12 @@ pub async fn message_remove_core(
         .rpc_remove_sent_message(&sess.supabase_access_token, sess.user_id, mid)
         .await?;
 
+    let _ = state
+        .mutate_session_for_user(sess.user_id, move |cur| {
+            cur.saved_bookmarks.retain(|b| b.message_id != mid);
+        })
+        .await;
+
     if let Some(obj_path) = old_media_path {
         if let Err(err) = state
             .supabase
@@ -1691,6 +1763,7 @@ pub async fn message_remove_core(
         created_at: existing.created_at,
         seen_by: Vec::new(),
         reactions: Vec::new(),
+        poll: None,
     })
 }
 
@@ -1704,6 +1777,44 @@ pub async fn message_mark_seen_core(
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
     let target_mid = Uuid::parse_str(up_to_message_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid message ID"))?;
+
+    let send_receipts = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .send_read_receipts;
+
+    if !send_receipts {
+        let rows = state
+            .supabase
+            .get_messages_by_ids(&sess.supabase_access_token, &[target_mid])
+            .await?;
+        if let Some(target_row) = rows
+            .into_iter()
+            .find(|r| r.id == target_mid && r.conversation_id == cid)
+        {
+            let wm = crate::platform::dpapi::LocalReadWatermark {
+                created_at: target_row.created_at,
+                message_id: target_row.id,
+            };
+            state
+                .mutate_session_for_user(sess.user_id, move |cur| {
+                    let should_update = cur
+                        .local_read_watermarks
+                        .get(&cid)
+                        .map(|existing| {
+                            (wm.created_at, wm.message_id)
+                                > (existing.created_at, existing.message_id)
+                        })
+                        .unwrap_or(true);
+                    if should_update {
+                        cur.local_read_watermarks.insert(cid, wm);
+                    }
+                })
+                .await?;
+        }
+        return Ok(false);
+    }
 
     let inserted = state
         .supabase
@@ -1956,6 +2067,10 @@ pub async fn message_forward_core(
             )
         })?;
 
+        if env.poll.is_some() {
+            return Err(AppError::new("INVALID_STATE", "Polls cannot be forwarded."));
+        }
+
         let verified_att = if let Some(att_meta) = env.attachment {
             let (entry, _) = load_verified_media_bytes(state, source_cid, row.id).await?;
             Some((att_meta, entry.bytes))
@@ -2031,6 +2146,7 @@ pub async fn message_forward_core(
             attachment: new_att_meta.clone(),
             reply_to_message_id: None,
             is_forwarded: true,
+            poll: None,
         };
         let enc_msg = encrypt_and_sign_message(
             target_cid,
@@ -2105,6 +2221,7 @@ pub async fn message_forward_core(
             created_at: inserted.created_at,
             seen_by: Vec::new(),
             reactions: Vec::new(),
+            poll: None,
         };
         state.search_index.upsert_dto(&dto);
         out_dtos.push(dto);
@@ -2201,6 +2318,14 @@ pub async fn typing_set_status<R: Runtime>(
     is_typing: bool,
 ) -> Result<(), AppError> {
     let sess = state.ensure_active_session().await?;
+    let show_typing = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .show_typing_indicators;
+    if !show_typing {
+        return Ok(());
+    }
     let cid = Uuid::parse_str(&conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
     state

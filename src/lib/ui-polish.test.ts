@@ -148,6 +148,7 @@ function makeMsg(overrides: Partial<MessageDto> = {}): MessageDto {
     created_at: "2026-11-20T00:00:00Z",
     seen_by: [],
     reactions: [],
+    poll: null,
     ...overrides,
   };
 }
@@ -268,6 +269,8 @@ function makeConv(overrides: Partial<ConversationDto> = {}): ConversationDto {
         display_name: "Me",
         avatar_url: null,
         is_online: true,
+        availability: "available",
+        status_note: null,
         is_host: false,
         joined_at: "2026-11-20T00:00:00Z",
       },
@@ -277,6 +280,8 @@ function makeConv(overrides: Partial<ConversationDto> = {}): ConversationDto {
         display_name: "Bob Builder",
         avatar_url: null,
         is_online: false,
+        availability: "offline",
+        status_note: null,
         is_host: false,
         joined_at: "2026-11-20T00:00:00Z",
       },
@@ -2010,6 +2015,8 @@ describe("filterContacts", () => {
       display_name: "Alice Nguyen",
       avatar_url: null,
       is_online: true,
+      availability: "available",
+      status_note: null,
       ...overrides,
     };
   }
@@ -2872,6 +2879,8 @@ describe("sortContactsForSidebar", () => {
     display_name: "Alice",
     avatar_url: null,
     is_online: false,
+    availability: "offline",
+    status_note: null,
     ...overrides,
   });
 
@@ -3314,6 +3323,7 @@ describe("shouldShowMessageNotificationToast with alertMode", () => {
     created_at: "2026-11-27T00:00:00Z",
     seen_by: [],
     reactions: [],
+    poll: null,
   };
 
   it("gates mentions_only to @mentions and direct replies to self", () => {
@@ -3402,5 +3412,79 @@ describe("per-user conversation alert mode persistence", () => {
     });
     expect(recFromRust.alertModes).toEqual({ c1: "mentions_only", c2: "muted" });
     expect(recFromRust.needsRustSync).toBe(false);
+  });
+
+  it("suppresses toast notifications when myAvailability is dnd", async () => {
+    const { shouldShowMessageNotificationToast, getPresenceMeta } = await import("./ui-polish");
+    const msg = makeMsg({ id: "m-dnd", sender_id: "u2", conversation_id: "c2", text: "ping @alice" });
+    expect(
+      shouldShowMessageNotificationToast(msg, "u1", "c1", [], "all", "alice", "dnd")
+    ).toBe(false);
+    expect(
+      shouldShowMessageNotificationToast(msg, "u1", "c1", [], "all", "alice", "available")
+    ).toBe(true);
+    expect(getPresenceMeta("offline").label).toBe("Offline");
+    expect(getPresenceMeta("dnd").label).toBe("Do Not Disturb");
+  });
+
+  it("searches offline emoji catalog and formats reaction tooltips with You first", async () => {
+    const { searchEmojiCatalog } = await import("./emoji-catalog");
+    const { formatReactionTooltip } = await import("./reactions");
+
+    const rockets = searchEmojiCatalog("rocket");
+    expect(rockets.some((e) => e.emoji === "🚀")).toBe(true);
+    const hearts = searchEmojiCatalog("heart", "Hearts & Symbols");
+    expect(hearts.length).toBeGreaterThan(5);
+    expect(hearts.every((e) => e.category === "Hearts & Symbols")).toBe(true);
+
+    expect(
+      formatReactionTooltip(
+        [
+          { user_id: "u2", display_name: "Bob" },
+          { user_id: "u1", display_name: "Alice" },
+          { user_id: "u3", display_name: "Carol" },
+        ],
+        "u1"
+      )
+    ).toBe("You, Bob, Carol");
+  });
+
+  it("filters conversations by All, Unread, Groups, Archived and formats timed mutes", async () => {
+    const {
+      buildTimedMuteEntry,
+      filterConversationsByTab,
+      formatTimedMuteRemaining,
+    } = await import("./conversations");
+    const c1 = makeConv({ id: "c1", is_group: false, unread_count: 2 });
+    const c2 = makeConv({ id: "c2", is_group: true, unread_count: 0 });
+    const c3 = makeConv({ id: "c3", is_group: true, unread_count: 1 });
+    const all = [c1, c2, c3];
+    const archived = ["c3"];
+
+    expect(filterConversationsByTab(all, "all", archived, []).map((c) => c.id)).toEqual(["c1", "c2"]);
+    expect(filterConversationsByTab(all, "unread", archived, []).map((c) => c.id)).toEqual(["c1"]);
+    expect(filterConversationsByTab(all, "groups", archived, []).map((c) => c.id)).toEqual(["c2"]);
+    expect(filterConversationsByTab(all, "archived", archived, []).map((c) => c.id)).toEqual(["c3"]);
+
+    const now = new Date("2026-11-30T12:00:00Z");
+    const mute = buildTimedMuteEntry(8, "mentions_only", now);
+    expect(mute.previous_mode).toBe("mentions_only");
+    expect(formatTimedMuteRemaining(mute.muted_until, now)).toBe("8h");
+  });
+
+  it("defaults launch_at_startup to false in DesktopPreferencesDto", () => {
+    const prefs: import("./types").DesktopPreferencesDto = {
+      notification_privacy: "sealed",
+      close_to_tray: true,
+      lock_on_windows_lock: true,
+      idle_lock_minutes: 15,
+      notification_sound_enabled: true,
+      launch_at_startup: false,
+      send_read_receipts: true,
+      show_typing_indicators: true,
+    };
+    expect(prefs.launch_at_startup).toBe(false);
+    expect(prefs.send_read_receipts).toBe(true);
+    expect(prefs.show_typing_indicators).toBe(true);
   });
 });

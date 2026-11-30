@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BarChart3,
   CornerDownLeft,
   Film,
   Image as ImageIcon,
@@ -10,33 +11,33 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import type {
   ConversationMemberDto,
   MessageDto,
   PastedAttachmentInput,
 } from "../../lib/types";
 import {
-  type AttachmentPreviewKind,
   applyMentionSelection,
-  buildEmojiPickerOrder,
   computeComposerCharacterState,
   detectMentionQuery,
+  disambiguateAttachmentFileName,
   encodeBytesToBase64,
-  extractPastedImageFile,
+  extractPastedImageFiles,
   filterMentionCandidates,
+  formatFileSize,
   INLINE_FORMAT_MARKERS,
   insertTextAtCursor,
   loadComposerSendShortcutPreference,
-  loadRecentEmojis,
   MAX_ATTACHMENT_BYTES,
-  QUICK_EMOJIS,
-  recordRecentEmoji,
+  MAX_STAGED_ATTACHMENTS,
   resolveComposerEscapeAction,
   resolveComposerFormatShortcut,
   saveComposerSendShortcutPreference,
-  saveRecentEmojis,
   shouldSubmitComposerOnEnterKeyPress,
   shouldTriggerEditLastMessage,
+  stageAttachmentBatch,
+  type StagedAttachmentItem,
   toggleInlineFormatMarker,
   validateAttachmentPath,
 } from "../../lib/ui-polish";
@@ -47,7 +48,8 @@ interface MessageComposerProps {
   onSend: (
     text?: string,
     attachmentPath?: string,
-    pastedAttachment?: PastedAttachmentInput
+    pastedAttachment?: PastedAttachmentInput,
+    attachments?: StagedAttachmentItem[]
   ) => Promise<void>;
   onTypingChange: (isTyping: boolean) => void;
   /** Called when ArrowUp is pressed in an empty composer (issue #98), to jump into editing the sender's own last message. */
@@ -60,6 +62,7 @@ interface MessageComposerProps {
   members?: ConversationMemberDto[];
   /** Only group conversations show the "@mention" autocomplete (mentioning the only other party in a DM adds no value). */
   isGroup?: boolean;
+  onOpenPollCreator?: () => void;
 }
 
 export function MessageComposer({
@@ -72,20 +75,15 @@ export function MessageComposer({
   onDraftChange,
   members = [],
   isGroup = false,
+  onOpenPollCreator,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
-  const [attachmentPath, setAttachmentPath] = useState<string | null>(null);
-  const [pastedAttachment, setPastedAttachment] =
-    useState<PastedAttachmentInput | null>(null);
-  const [attachmentName, setAttachmentName] = useState<string | null>(null);
-  const [attachmentPreviewKind, setAttachmentPreviewKind] =
-    useState<AttachmentPreviewKind>("file");
-  const hasAttachment = Boolean(attachmentPath || pastedAttachment);
+  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
+  const hasAttachment = stagedAttachments.length > 0;
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
   const [sendShortcut, setSendShortcut] = useState(() => loadComposerSendShortcutPreference());
   const [mentionState, setMentionState] = useState<{ query: string; start: number } | null>(
     null
@@ -126,11 +124,21 @@ export function MessageComposer({
     [flushDraftNow]
   );
 
+  const stagedAttachmentsRef = useRef<StagedAttachmentItem[]>([]);
+  stagedAttachmentsRef.current = stagedAttachments;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       flushDraftNow(latestTextRef.current);
+      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        for (const item of stagedAttachmentsRef.current) {
+          if (item.previewUrl?.startsWith("blob:")) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
+        }
+      }
     };
   }, [flushDraftNow]);
 
@@ -165,28 +173,98 @@ export function MessageComposer({
   }, [mentionState]);
 
   const mentionCandidates = useMemo(
-    () => (isGroup && mentionState ? filterMentionCandidates(members, mentionState.query) : []),
+    () => (isGroup && mentionState ? filterMentionCandidates(members, mentionState.query, true) : []),
     [isGroup, mentionState, members]
   );
 
-  const clearAttachment = () => {
-    setAttachmentPath(null);
-    setPastedAttachment(null);
-    setAttachmentName(null);
-    setAttachmentPreviewKind("file");
+  const revokePreviewUrl = (url: string | null) => {
+    if (url?.startsWith("blob:") && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
   };
 
-  const stageFilePath = useCallback((nativePath: string) => {
-    setError(null);
-    const validation = validateAttachmentPath(nativePath);
-    if (!validation.ok) {
-      setError(validation.error);
-      return;
+  const clearAttachment = () => {
+    for (const item of stagedAttachmentsRef.current) {
+      revokePreviewUrl(item.previewUrl);
     }
-    setPastedAttachment(null);
-    setAttachmentPath(nativePath);
-    setAttachmentName(validation.fileName);
-    setAttachmentPreviewKind(validation.previewKind);
+    setStagedAttachments([]);
+  };
+
+  const removeStagedAttachment = (id: string) => {
+    setStagedAttachments((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) revokePreviewUrl(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const stageFilePaths = useCallback(async (nativePaths: string[]) => {
+    if (nativePaths.length === 0) return;
+    setError(null);
+
+    const remainingSlots = Math.max(0, MAX_STAGED_ATTACHMENTS - stagedAttachmentsRef.current.length);
+    const toPreview = nativePaths.slice(0, remainingSlots);
+    const overflowCount = nativePaths.length - toPreview.length;
+
+    const incoming: Array<{ item?: StagedAttachmentItem; error?: string }> = [];
+    if (toPreview.length > 0) {
+      try {
+        const previews = await tauriClient.attachmentStagePreview(toPreview);
+        for (const p of previews) {
+          if (p.error) {
+            incoming.push({ error: `${p.file_name}: ${p.error}` });
+          } else {
+            incoming.push({
+              item: {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                source: "path",
+                filePath: p.file_path,
+                fileName: p.file_name,
+                mimeType: p.mime_type,
+                sizeBytes: p.size_bytes,
+                kind: p.kind,
+                previewUrl: p.preview_data_url,
+                isExecutable: p.is_executable,
+              },
+            });
+          }
+        }
+      } catch {
+        for (const path of toPreview) {
+          const validation = validateAttachmentPath(path);
+          if (!validation.ok) {
+            incoming.push({ error: validation.error });
+          } else {
+            incoming.push({
+              item: {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                source: "path",
+                filePath: path,
+                fileName: validation.fileName,
+                mimeType: "application/octet-stream",
+                sizeBytes: 0,
+                kind: validation.previewKind,
+                previewUrl: null,
+                isExecutable: false,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    if (overflowCount > 0) {
+      incoming.push({
+        error: `You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message.`,
+      });
+    }
+
+    if (!mountedRef.current) return;
+    const { items, errors } = stageAttachmentBatch(stagedAttachmentsRef.current, incoming);
+    setStagedAttachments(items);
+    if (errors.length > 0) {
+      setError(errors.join(" "));
+    }
   }, []);
 
   useEffect(() => {
@@ -199,15 +277,16 @@ export function MessageComposer({
         setIsDragOver(false);
       } else if (event.type === "drop") {
         setIsDragOver(false);
-        const firstPath = event.paths[0];
-        if (firstPath) stageFilePath(firstPath);
+        if (event.paths.length > 0) {
+          void stageFilePaths(event.paths);
+        }
       }
     });
     return () => {
       cancelled = true;
       unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [stageFilePath]);
+  }, [stageFilePaths]);
 
   const resizeTextarea = useCallback(() => {
     const el = textareaRef.current;
@@ -225,34 +304,59 @@ export function MessageComposer({
   }, [resizeTextarea]);
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const result = extractPastedImageFile(e.clipboardData);
-    if (!result) return;
+    const results = extractPastedImageFiles(e.clipboardData);
+    if (results.length === 0) return;
     e.preventDefault();
     setError(null);
-    if (!result.ok) {
-      setError(result.error);
-      return;
+
+    const takenNames = new Set(stagedAttachmentsRef.current.map((a) => a.fileName));
+    const incoming: Array<{ item?: StagedAttachmentItem; error?: string }> = [];
+
+    for (const result of results) {
+      if (!result.ok) {
+        incoming.push({ error: result.error });
+        continue;
+      }
+      try {
+        const buffer = await result.file.arrayBuffer();
+        if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
+          incoming.push({ error: "Attachment exceeds the 50 MB limit." });
+          continue;
+        }
+        const uniqueName = disambiguateAttachmentFileName(result.fileName, takenNames);
+        takenNames.add(uniqueName);
+        const bytes_base64 = encodeBytesToBase64(new Uint8Array(buffer));
+        const previewUrl =
+          typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+            ? URL.createObjectURL(result.file)
+            : null;
+        incoming.push({
+          item: {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            source: "pasted",
+            pasted: {
+              file_name: uniqueName,
+              mime_type: result.mimeType,
+              bytes_base64,
+            },
+            fileName: uniqueName,
+            mimeType: result.mimeType,
+            sizeBytes: buffer.byteLength,
+            kind: "image",
+            previewUrl,
+            isExecutable: false,
+          },
+        });
+      } catch {
+        incoming.push({ error: "Unable to read pasted image." });
+      }
     }
-    try {
-      const buffer = await result.file.arrayBuffer();
-      if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
-        setError("Attachment exceeds the 50 MB limit.");
-        return;
-      }
-      const bytes_base64 = encodeBytesToBase64(new Uint8Array(buffer));
-      if (!mountedRef.current) return;
-      setAttachmentPath(null);
-      setPastedAttachment({
-        file_name: result.fileName,
-        mime_type: result.mimeType,
-        bytes_base64,
-      });
-      setAttachmentName(result.fileName);
-      setAttachmentPreviewKind("image");
-    } catch {
-      if (mountedRef.current) {
-        setError("Unable to read pasted image.");
-      }
+
+    if (!mountedRef.current) return;
+    const { items, errors } = stageAttachmentBatch(stagedAttachmentsRef.current, incoming);
+    setStagedAttachments(items);
+    if (errors.length > 0) {
+      setError(errors.join(" "));
     }
   };
 
@@ -276,8 +380,10 @@ export function MessageComposer({
   const handlePickAttachment = async () => {
     setError(null);
     try {
-      const selectedPath = await tauriClient.pickAttachmentFile();
-      if (selectedPath) stageFilePath(selectedPath);
+      const selectedPaths = await tauriClient.pickAttachmentFiles();
+      if (selectedPaths.length > 0) {
+        await stageFilePaths(selectedPaths);
+      }
     } catch (err) {
       setError(extractErrorMessage(err));
     }
@@ -327,10 +433,12 @@ export function MessageComposer({
 
     setSending(true);
     try {
+      const first = stagedAttachments[0];
       await onSend(
         trimmed || undefined,
-        attachmentPath ?? undefined,
-        pastedAttachment ?? undefined
+        first?.source === "path" ? first.filePath : undefined,
+        first?.source === "pasted" ? first.pasted : undefined,
+        stagedAttachments
       );
       latestTextRef.current = "";
       setText("");
@@ -452,14 +560,6 @@ export function MessageComposer({
     const result = insertTextAtCursor(text, selectionStart, selectionEnd, emoji);
     handleTextChange(result.text, result.cursor);
     setShowEmojiPicker(false);
-    // Track usage so the picker floats recently-used emoji to the front
-    // next time it opens (issue #58), persisted the same way as the
-    // dark/light theme preference.
-    setRecentEmojis((prev) => {
-      const next = recordRecentEmoji(prev, emoji);
-      saveRecentEmojis(next);
-      return next;
-    });
     // Restore focus and caret position so picking an emoji feels like typing
     // it rather than knocking focus out of the composer.
     requestAnimationFrame(() => {
@@ -476,10 +576,6 @@ export function MessageComposer({
     });
   };
 
-  const emojiPickerOrder = useMemo(
-    () => buildEmojiPickerOrder(QUICK_EMOJIS, recentEmojis),
-    [recentEmojis]
-  );
   const charState = computeComposerCharacterState(text.length);
 
   return (
@@ -528,26 +624,66 @@ export function MessageComposer({
         </div>
       )}
 
-      {attachmentName && (
-        <div className="animate-slide-up-fade mb-2 inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)]/15 text-xs text-[var(--accent-text)]">
-          <span className="w-8 h-8 rounded-md bg-[var(--accent-primary)]/20 flex items-center justify-center shrink-0">
-            {attachmentPreviewKind === "video" ? (
-              <Film className="w-4 h-4" />
-            ) : attachmentPreviewKind === "image" ? (
-              <ImageIcon className="w-4 h-4" />
-            ) : (
-              <Paperclip className="w-4 h-4" />
-            )}
-          </span>
-          <span className="truncate max-w-xs">{attachmentName}</span>
-          <button
-            type="button"
-            onClick={clearAttachment}
-            className="hover:text-[var(--text-primary)] transition-colors"
-            title="Remove attachment"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+      {stagedAttachments.length > 0 && (
+        <div className="animate-slide-up-fade mb-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <span className="font-medium">
+              Staged attachments ({stagedAttachments.length} / {MAX_STAGED_ATTACHMENTS})
+            </span>
+            <button
+              type="button"
+              onClick={clearAttachment}
+              className="hover:text-[var(--text-primary)] transition-colors"
+            >
+              Clear all
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {stagedAttachments.map((item) => {
+              const ext = item.fileName.includes(".")
+                ? item.fileName.split(".").pop()?.toUpperCase() ?? "FILE"
+                : "FILE";
+              return (
+                <div
+                  key={item.id}
+                  className="group relative flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-1.5 pr-2 py-1 text-xs"
+                >
+                  {item.kind === "image" && item.previewUrl ? (
+                    <img
+                      src={item.previewUrl}
+                      alt={item.fileName}
+                      className="w-10 h-10 rounded-md object-cover shrink-0 bg-[var(--bg-canvas)]"
+                    />
+                  ) : (
+                    <span className="w-9 h-9 rounded-md bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex flex-col items-center justify-center shrink-0">
+                      {item.kind === "video" ? (
+                        <Film className="w-4 h-4" />
+                      ) : item.kind === "image" ? (
+                        <ImageIcon className="w-4 h-4" />
+                      ) : (
+                        <span className="text-[9px] font-bold tracking-tight">{ext.slice(0, 4)}</span>
+                      )}
+                    </span>
+                  )}
+                  <div className="min-w-0 max-w-[160px]">
+                    <p className="truncate font-medium text-[var(--text-primary)]">{item.fileName}</p>
+                    <p className="text-[10px] text-[var(--text-muted)]">
+                      {item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ext}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeStagedAttachment(item.id)}
+                    className="p-0.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                    aria-label={`Remove ${item.fileName}`}
+                    title={`Remove ${item.fileName}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -600,21 +736,12 @@ export function MessageComposer({
             <Smile className="w-4 h-4" />
           </button>
           {showEmojiPicker && (
-            <div
-              ref={emojiPickerRef}
-              className="absolute bottom-full left-0 mb-2 z-20 w-max grid grid-cols-[repeat(8,2rem)] gap-0.5 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-lg"
-            >
-              {emojiPickerOrder.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  onClick={() => handleEmojiPick(emoji)}
-                  className="w-8 h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
-                  title={emoji}
-                >
-                  {emoji}
-                </button>
-              ))}
+            <div ref={emojiPickerRef} className="absolute bottom-full left-0 mb-2 z-20">
+              <EmojiPickerPopover
+                onSelect={handleEmojiPick}
+                onClose={() => setShowEmojiPicker(false)}
+                align="left"
+              />
             </div>
           )}
         </div>
@@ -628,6 +755,18 @@ export function MessageComposer({
         >
           <Paperclip className="w-4 h-4" />
         </button>
+
+        {isGroup && onOpenPollCreator && (
+          <button
+            type="button"
+            onClick={onOpenPollCreator}
+            className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)] active:scale-95 transition-all duration-150"
+            aria-label="Create poll"
+            title="Create group poll"
+          >
+            <BarChart3 className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           type="button"

@@ -235,6 +235,7 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         attachment: None,
         reply_to_message_id: None,
         is_forwarded: false,
+        poll: None,
     };
     let parent_enc = encrypt_and_sign_message(
         cid,
@@ -348,6 +349,12 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: std::collections::HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: Default::default(),
+        local_read_watermarks: Default::default(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,
@@ -517,6 +524,12 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: std::collections::HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: Default::default(),
+        local_read_watermarks: Default::default(),
     });
 
     // Pass 1: RPC returns 1 -> returns Ok(true) with 0 message downloads
@@ -705,6 +718,12 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: std::collections::HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: Default::default(),
+        local_read_watermarks: Default::default(),
     });
 
     let list = conversation_list_core(&state).await.expect("conversation_list_core");

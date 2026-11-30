@@ -87,6 +87,12 @@ fn setup_loopback_chat_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, [u8;
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        local_read_watermarks: HashMap::new(),
     });
 
     (dir, state, uid, cid, *epoch_key, id_keys)
@@ -197,6 +203,7 @@ async fn us1_general_files_encrypt_flag_executables_and_reject_invalid_sizes_and
         }),
         reply_to_message_id: None,
         is_forwarded: false,
+        poll: None,
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -338,6 +345,12 @@ async fn us3_contact_requests_reconciliation_cancel_and_blocking_fail_closed() {
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        local_read_watermarks: HashMap::new(),
     };
     *state_a.session.lock().unwrap() = Some(make_sess(uid_a, "alice", &keys_a));
     *state_b.session.lock().unwrap() = Some(make_sess(uid_b, "bob", &keys_b));
@@ -437,6 +450,7 @@ async fn us4_encrypted_search_index_skips_removed_unverified_purges_and_benchmar
         created_at: Utc::now(),
         seen_by: Vec::new(),
         reactions: Vec::new(),
+        poll: None,
     };
     state.search_index.upsert_dto(&base_dto(
         verified_id,
@@ -491,6 +505,7 @@ async fn us4_encrypted_search_index_skips_removed_unverified_purges_and_benchmar
                 attachment: None,
                 reply_to_message_id: None,
                 is_forwarded: false,
+                poll: None,
             };
             let enc = encrypt_and_sign_message(cid, mid, 1, &epoch_key, &id_keys.ed25519_private, &env)
                 .expect("enc");
@@ -955,18 +970,18 @@ fn us8_mentions_only_notification_matrix_and_word_boundaries() {
     let other = Uuid::new_v4();
 
     // All: notifies unfocused unless own
-    assert!(should_notify_for_message(ConversationAlertMode::All, false, false, other, me, false));
-    assert!(should_notify_for_message(ConversationAlertMode::All, true, false, other, me, false));
-    assert!(!should_notify_for_message(ConversationAlertMode::All, false, true, other, me, false));
-    assert!(!should_notify_for_message(ConversationAlertMode::All, false, false, me, me, true));
+    assert!(should_notify_for_message(ConversationAlertMode::All, false, false, other, me, false, false));
+    assert!(should_notify_for_message(ConversationAlertMode::All, true, false, other, me, false, false));
+    assert!(!should_notify_for_message(ConversationAlertMode::All, false, true, other, me, false, false));
+    assert!(!should_notify_for_message(ConversationAlertMode::All, false, false, me, me, true, false));
 
     // MentionsOnly: silent on regular msg, notifies on @mention/reply when unlocked, silent when locked
-    assert!(!should_notify_for_message(ConversationAlertMode::MentionsOnly, false, false, other, me, false));
-    assert!(should_notify_for_message(ConversationAlertMode::MentionsOnly, false, false, other, me, true));
-    assert!(!should_notify_for_message(ConversationAlertMode::MentionsOnly, true, false, other, me, true));
+    assert!(!should_notify_for_message(ConversationAlertMode::MentionsOnly, false, false, other, me, false, false));
+    assert!(should_notify_for_message(ConversationAlertMode::MentionsOnly, false, false, other, me, true, false));
+    assert!(!should_notify_for_message(ConversationAlertMode::MentionsOnly, true, false, other, me, true, false));
 
     // Muted: always silent
-    assert!(!should_notify_for_message(ConversationAlertMode::Muted, false, false, other, me, true));
+    assert!(!should_notify_for_message(ConversationAlertMode::Muted, false, false, other, me, true, false));
 }
 
 #[tokio::test]

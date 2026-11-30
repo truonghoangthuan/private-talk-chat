@@ -117,3 +117,6 @@ Subscribed by the Rust Realtime manager upon login:
    - `is_direct_conversation_blocked(conv_id, uid)` enforced on `messages_insert_sender`, `chat_media_insert_member`, `message_reactions_insert_own`, and `message_reactions_update_own`.
    - Atomic `add_group_member_with_keys` RPC enforcing `< 100` members, accepted contact, not blocked, and exact `1..=current_epoch` key coverage.
    - Updated `conversation_members_select_member` (`user_id = auth.uid() OR is_conversation_member(...)`) for Realtime `DELETE` delivery, and composite index `idx_messages_conv_created_id`.
+10. **Migration `0010_group_polls.sql` (`013-daily-chat-essentials`)**:
+   - Adds `public.poll_votes` (encrypted AEAD+Ed25519 vote rows, PK `(conversation_id, message_id, user_id)`) and `public.poll_closures` (signed closure rows, PK `(conversation_id, message_id)`) with strict group-member + unblocked RLS policies and Realtime `postgres_changes` subscriptions (`poll_votes`, `poll_closures`).
+   - Updates `public.remove_sent_message(msg_id uuid)` to delete associated `poll_votes` and `poll_closures` rows alongside `pinned_messages` and `message_reactions`.

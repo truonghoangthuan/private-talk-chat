@@ -1,4 +1,4 @@
-import type { MessageDto, PinnedMessageDto, UserProfileDto } from "./types";
+import type { MessageDto, PinnedMessageDto, SharedMediaItemDto, UserProfileDto } from "./types";
 import { formatCalendarDateDivider } from "./formatting";
 
 export interface TimelineMessageItem {
@@ -216,6 +216,7 @@ export function createOptimisticMessage(params: {
     created_at: new Date().toISOString(),
     seen_by: [],
     reactions: [],
+    poll: null,
     pending: true,
   };
 }
@@ -395,4 +396,91 @@ export function zoomFromWheelDelta(current: number, deltaY: number): number {
 
 export function toggleDoubleClickZoom(current: number): number {
   return current > MIN_LIGHTBOX_ZOOM ? MIN_LIGHTBOX_ZOOM : 2;
+}
+
+export interface ConversationMediaGalleryItem {
+  messageId: string;
+  conversationId: string;
+  createdAt: string;
+  kind: "image" | "video";
+  mimeType: string;
+  fileName: string;
+  mediaUrl: string;
+  sizeBytes: number;
+}
+
+export function buildConversationMediaGallery(
+  messages: MessageDto[],
+  sharedMedia: SharedMediaItemDto[] = [],
+  conversationId: string = ""
+): ConversationMediaGalleryItem[] {
+  const excludedIds = new Set<string>();
+  const byId = new Map<string, ConversationMediaGalleryItem>();
+
+  for (const m of messages) {
+    if (m.is_removed || m.status !== "verified") {
+      excludedIds.add(m.id);
+      continue;
+    }
+    const att = m.attachment;
+    if (
+      !att ||
+      att.is_executable ||
+      !att.media_url ||
+      (att.kind !== "image" && att.kind !== "video")
+    ) {
+      continue;
+    }
+    byId.set(m.id, {
+      messageId: m.id,
+      conversationId: m.conversation_id,
+      createdAt: m.created_at,
+      kind: att.kind,
+      mimeType: att.mime_type,
+      fileName: att.file_name,
+      mediaUrl: att.media_url,
+      sizeBytes: att.size_bytes,
+    });
+  }
+
+  for (const item of sharedMedia) {
+    if (excludedIds.has(item.message_id) || byId.has(item.message_id) || !item.media_url) {
+      continue;
+    }
+    byId.set(item.message_id, {
+      messageId: item.message_id,
+      conversationId,
+      createdAt: item.created_at,
+      kind: item.kind,
+      mimeType: item.mime_type,
+      fileName: item.file_name,
+      mediaUrl: item.media_url,
+      sizeBytes: item.size_bytes,
+    });
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const timeCmp = a.createdAt.localeCompare(b.createdAt);
+    return timeCmp !== 0 ? timeCmp : a.messageId.localeCompare(b.messageId);
+  });
+}
+
+export function resolveLightboxStepIndex(
+  currentIndex: number,
+  total: number,
+  direction: 1 | -1
+): number {
+  if (total <= 0) return -1;
+  return Math.min(total - 1, Math.max(0, currentIndex + direction));
+}
+
+export function reconcileLightboxAfterRemoval(
+  items: ConversationMediaGalleryItem[],
+  activeMessageId: string | null,
+  previousIndex: number
+): string | null {
+  if (!activeMessageId || items.length === 0) return null;
+  if (items.some((i) => i.messageId === activeMessageId)) return activeMessageId;
+  const clamped = Math.min(Math.max(0, previousIndex), items.length - 1);
+  return items[clamped].messageId;
 }

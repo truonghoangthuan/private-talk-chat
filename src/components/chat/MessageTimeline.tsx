@@ -33,6 +33,8 @@ interface MessageTimelineProps {
   onReplyMessage: (message: MessageDto) => void;
   onTogglePinMessage: (message: MessageDto) => Promise<void>;
   onToggleReaction?: (messageId: string, emoji: string) => Promise<void>;
+  bookmarkedMessageIds?: Set<string>;
+  onToggleBookmarkMessage?: (message: MessageDto) => Promise<void>;
   onJumpToMessage: (messageId: string) => void;
   /** Forwarded to bubbles (issue #98) so the composer's "ArrowUp to edit last message" shortcut can open the right one in edit mode. */
   autoEditMessageId?: string | null;
@@ -43,6 +45,11 @@ interface MessageTimelineProps {
   isViewingHistorical?: boolean;
   historicalNewCount?: number;
   onJumpToPresent?: () => void;
+  isGroup?: boolean;
+  groupHostId?: string | null;
+  onOpenLightbox?: (messageId: string) => void;
+  onVotePoll?: (messageId: string, optionIndices: number[]) => Promise<void>;
+  onClosePoll?: (messageId: string) => Promise<void>;
 }
 
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
@@ -76,6 +83,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   onReplyMessage,
   onTogglePinMessage,
   onToggleReaction,
+  bookmarkedMessageIds,
+  onToggleBookmarkMessage,
   onJumpToMessage,
   autoEditMessageId = null,
   onAutoEditConsumed,
@@ -85,6 +94,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   isViewingHistorical = false,
   historicalNewCount = 0,
   onJumpToPresent,
+  isGroup = false,
+  groupHostId = null,
+  onOpenLightbox,
+  onVotePoll,
+  onClosePoll,
 }: MessageTimelineProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
@@ -287,12 +301,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                   isHighlighted={highlightedMessageId === item.message.id}
                   searchQuery={searchQuery}
                   currentUsername={currentUsername}
+                  currentUserId={currentUserId}
+                  isGroup={isGroup}
                   use24Hour={use24Hour}
                   onEdit={onEditMessage}
                   onRemove={onRemoveMessage}
                   onReply={onReplyMessage}
                   onTogglePin={onTogglePinMessage}
                   onToggleReaction={onToggleReaction}
+                  isBookmarked={bookmarkedMessageIds?.has(item.message.id) ?? false}
+                  onToggleBookmark={onToggleBookmarkMessage}
                   onJumpToMessage={onJumpToMessage}
                   isAutoEdit={autoEditMessageId === item.message.id}
                   onAutoEditConsumed={onAutoEditConsumed}
@@ -304,6 +322,10 @@ export const MessageTimeline = memo(function MessageTimeline({
                   onForwardMessage={
                     onForwardMessages ? (msg) => onForwardMessages([msg.id]) : undefined
                   }
+                  onOpenLightbox={onOpenLightbox}
+                  groupHostId={groupHostId}
+                  onVotePoll={onVotePoll}
+                  onClosePoll={onClosePoll}
                 />
               )
             )}

@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +16,12 @@ use crate::platform::dpapi::{OutboxEntry, OutboxStatus};
 use super::messages::{
     classify_attachment_kind, detect_attachment_mime, message_send_core, PastedAttachmentInput,
 };
-use super::{AppError, AppState, AttachmentKind, OutboxItemDto};
+use super::{AppError, AppState, AttachmentKind, OutboxBatchItemInput, OutboxItemDto};
 
 const MAX_OUTBOX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
+const MAX_OUTBOX_PASTED_AGGREGATE_BYTES: usize = 150 * 1024 * 1024;
+const MAX_OUTBOX_BATCH_ITEMS: usize = 10;
+static OUTBOX_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn kind_to_str(kind: AttachmentKind) -> &'static str {
     match kind {
@@ -120,17 +123,18 @@ pub async fn outbox_list_core(
     Ok(items)
 }
 
-pub async fn outbox_enqueue_core(
-    state: &AppState,
-    conversation_id: &str,
+struct PreparedOutboxItem {
+    entry: OutboxEntry,
+    pasted_blob: Option<(Uuid, String, String, Zeroizing<Vec<u8>>)>,
+}
+
+fn prepare_outbox_item(
+    cid: Uuid,
     text: Option<String>,
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
-) -> Result<OutboxItemDto, AppError> {
-    let sess = state.ensure_active_session().await?;
-    let cid = Uuid::parse_str(conversation_id)
-        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+) -> Result<PreparedOutboxItem, AppError> {
     let reply_uuid = match reply_to_message_id.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(
             Uuid::parse_str(raw.trim())
@@ -159,6 +163,7 @@ pub async fn outbox_enqueue_core(
     let mut attachment_mime_type: Option<String> = None;
     let mut attachment_kind: Option<String> = None;
     let mut has_pasted_attachment = false;
+    let mut pasted_blob: Option<(Uuid, String, String, Zeroizing<Vec<u8>>)> = None;
 
     if let Some(ref path_str) = attachment_path {
         let path = Path::new(path_str);
@@ -206,20 +211,10 @@ pub async fn outbox_enqueue_core(
         let mime = if pasted.mime_type.trim().is_empty() {
             detect_attachment_mime(Path::new(&safe_name)).to_string()
         } else {
-            pasted.mime_type.clone()
+            pasted.mime_type
         };
         let kind = kind_to_str(classify_attachment_kind(&mime)).to_string();
-        {
-            let mut blobs = state.outbox_pasted_blobs.lock().expect("outbox pasted blobs");
-            let current_total: usize = blobs.values().map(|(_, _, b)| b.len()).sum();
-            if current_total + raw_bytes.len() > MAX_OUTBOX_ATTACHMENT_BYTES {
-                return Err(AppError::new(
-                    "FILE_TOO_LARGE",
-                    "Pending pasted attachments exceed the 50 MB RAM limit.",
-                ));
-            }
-            blobs.insert(client_id, (safe_name.clone(), mime.clone(), raw_bytes));
-        }
+        pasted_blob = Some((client_id, safe_name.clone(), mime.clone(), raw_bytes));
         attachment_file_name = Some(safe_name);
         attachment_mime_type = Some(mime);
         attachment_kind = Some(kind);
@@ -239,10 +234,47 @@ pub async fn outbox_enqueue_core(
         status: OutboxStatus::Queued,
         error_message: None,
         retry_count: 0,
+        sequence: OUTBOX_SEQUENCE.fetch_add(1, Ordering::Relaxed),
         created_at: Utc::now(),
     };
-    let dto = outbox_entry_to_dto(&entry);
 
+    Ok(PreparedOutboxItem { entry, pasted_blob })
+}
+
+pub async fn outbox_enqueue_core(
+    state: &AppState,
+    conversation_id: &str,
+    text: Option<String>,
+    attachment_path: Option<String>,
+    reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
+) -> Result<OutboxItemDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+
+    let prepared = prepare_outbox_item(
+        cid,
+        text,
+        attachment_path,
+        reply_to_message_id,
+        pasted_attachment,
+    )?;
+
+    if let Some((blob_cid, fname, mime, raw_bytes)) = prepared.pasted_blob {
+        let mut blobs = state.outbox_pasted_blobs.lock().expect("outbox pasted blobs");
+        let current_total: usize = blobs.values().map(|(_, _, b)| b.len()).sum();
+        if current_total + raw_bytes.len() > MAX_OUTBOX_PASTED_AGGREGATE_BYTES {
+            return Err(AppError::new(
+                "FILE_TOO_LARGE",
+                "Pending pasted attachments exceed the 150 MB RAM limit.",
+            ));
+        }
+        blobs.insert(blob_cid, (fname, mime, raw_bytes));
+    }
+
+    let dto = outbox_entry_to_dto(&prepared.entry);
+    let entry = prepared.entry;
     state
         .mutate_session_for_user(sess.user_id, move |cur| {
             cur.outbox.push(entry);
@@ -250,6 +282,68 @@ pub async fn outbox_enqueue_core(
         .await?;
 
     Ok(dto)
+}
+
+pub async fn outbox_enqueue_batch_core(
+    state: &AppState,
+    conversation_id: &str,
+    items: Vec<OutboxBatchItemInput>,
+) -> Result<Vec<OutboxItemDto>, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    if items.is_empty() || items.len() > MAX_OUTBOX_BATCH_ITEMS {
+        return Err(AppError::new(
+            "INVALID_BATCH",
+            format!("Batch must contain between 1 and {MAX_OUTBOX_BATCH_ITEMS} items."),
+        ));
+    }
+
+    let mut prepared_items = Vec::with_capacity(items.len());
+    let mut new_pasted_bytes = 0usize;
+    for item in items {
+        let prepared = prepare_outbox_item(
+            cid,
+            item.text,
+            item.attachment_path,
+            item.reply_to_message_id,
+            item.pasted_attachment,
+        )?;
+        if let Some((_, _, _, ref bytes)) = prepared.pasted_blob {
+            new_pasted_bytes += bytes.len();
+        }
+        prepared_items.push(prepared);
+    }
+
+    {
+        let mut blobs = state.outbox_pasted_blobs.lock().expect("outbox pasted blobs");
+        let current_total: usize = blobs.values().map(|(_, _, b)| b.len()).sum();
+        if current_total + new_pasted_bytes > MAX_OUTBOX_PASTED_AGGREGATE_BYTES {
+            return Err(AppError::new(
+                "FILE_TOO_LARGE",
+                "Pending pasted attachments exceed the 150 MB RAM limit.",
+            ));
+        }
+        for prepared in &mut prepared_items {
+            if let Some((blob_cid, fname, mime, raw_bytes)) = prepared.pasted_blob.take() {
+                blobs.insert(blob_cid, (fname, mime, raw_bytes));
+            }
+        }
+    }
+
+    let dtos: Vec<OutboxItemDto> = prepared_items
+        .iter()
+        .map(|p| outbox_entry_to_dto(&p.entry))
+        .collect();
+    let entries: Vec<OutboxEntry> = prepared_items.into_iter().map(|p| p.entry).collect();
+
+    state
+        .mutate_session_for_user(sess.user_id, move |cur| {
+            cur.outbox.extend(entries);
+        })
+        .await?;
+
+    Ok(dtos)
 }
 
 pub async fn outbox_flush_headless(state: &AppState) -> Result<(), AppError> {
@@ -322,7 +416,7 @@ async fn outbox_flush_inner(
             .filter(|e| e.status == OutboxStatus::Queued)
             .cloned()
             .collect();
-        queued.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        queued.sort_by(|a, b| (a.created_at, a.sequence).cmp(&(b.created_at, b.sequence)));
         let Some(next) = queued.into_iter().next() else {
             return Ok(None);
         };
@@ -514,6 +608,25 @@ pub async fn outbox_enqueue<R: Runtime>(
         let _ = outbox_flush_core(&st, Some(&app_clone)).await;
     });
     Ok(dto)
+}
+
+#[tauri::command]
+pub async fn outbox_enqueue_batch<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    items: Vec<OutboxBatchItemInput>,
+) -> Result<Vec<OutboxItemDto>, AppError> {
+    let dtos = outbox_enqueue_batch_core(&state, &conversation_id, items).await?;
+    if let Ok(sess) = state.active_session() {
+        emit_outbox_updated(Some(&app), &sess.outbox);
+    }
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = app_clone.state::<AppState>();
+        let _ = outbox_flush_core(&st, Some(&app_clone)).await;
+    });
+    Ok(dtos)
 }
 
 #[tauri::command]

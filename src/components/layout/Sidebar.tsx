@@ -1,14 +1,17 @@
 import { memo, useId, useRef, useState, type ReactNode } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   Ban,
   Bell,
   BellOff,
+  Bookmark,
   Check,
   CheckCheck,
   ChevronDown,
   ChevronRight,
   Circle,
-  MailCheck,
+  Clock,
   MessageSquarePlus,
   Pin,
   Search,
@@ -23,15 +26,22 @@ import type {
   ContactRequestsOverviewDto,
   ConversationDto,
   ConversationAlertMode,
+  PresenceInfoDto,
+  SavedBookmarkDto,
+  TimedMuteDto,
   TypingUserDto,
 } from "../../lib/types";
 import { extractErrorMessage } from "../../lib/tauri-client";
 import { formatSidebarTimestamp } from "../../lib/formatting";
+import {
+  filterConversationsByTab,
+  getPresenceMeta,
+  type SidebarConversationFilter,
+} from "../../lib/conversations";
 import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 import {
   buildConversationPreviewLabel,
   filterConversations,
-  filterUnreadOnlyConversations,
   getConversationTitle,
   getDraft,
   isConversationUnreadForDisplay,
@@ -39,7 +49,7 @@ import {
   sortConversationsForSidebar,
 } from "../../lib/ui-polish";
 
-export type SidebarTab = "conversations" | "contacts";
+export type SidebarTab = "conversations" | "contacts" | "saved";
 
 interface SidebarProps {
   currentUserId: string;
@@ -48,6 +58,7 @@ interface SidebarProps {
   conversations: ConversationDto[];
   selectedConversationId: string | null;
   onlineUserIds: Set<string>;
+  presenceByUser?: Record<string, PresenceInfoDto>;
   typingByConversation: Record<string, TypingUserDto[]>;
   mutedConversationIds: string[];
   pinnedConversationIds?: string[];
@@ -77,6 +88,13 @@ interface SidebarProps {
   onOpenCreateGroup: () => void;
   onOpenGroupSettings?: (conversationId: string) => void;
   onLeaveGroup?: (conversationId: string) => void;
+  savedBookmarks?: SavedBookmarkDto[];
+  onJumpToBookmark?: (conversationId: string, messageId: string) => void;
+  onRemoveBookmark?: (conversationId: string, messageId: string) => void;
+  archivedConversationIds?: string[];
+  timedMutes?: Record<string, TimedMuteDto>;
+  onToggleArchived?: (conversationId: string) => void;
+  onSetTimedMute?: (conversationId: string, durationHours: 1 | 8 | 24 | null) => void;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -86,6 +104,7 @@ export const Sidebar = memo(function Sidebar({
   conversations,
   selectedConversationId,
   onlineUserIds,
+  presenceByUser = {},
   typingByConversation,
   mutedConversationIds,
   pinnedConversationIds = [],
@@ -112,6 +131,13 @@ export const Sidebar = memo(function Sidebar({
   onOpenCreateGroup,
   onOpenGroupSettings,
   onLeaveGroup,
+  savedBookmarks = [],
+  onJumpToBookmark,
+  onRemoveBookmark,
+  archivedConversationIds = [],
+  timedMutes = {},
+  onToggleArchived,
+  onSetTimedMute,
 }: SidebarProps) {
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -123,7 +149,7 @@ export const Sidebar = memo(function Sidebar({
   const [searching, setSearching] = useState(false);
   const [failedAvatars, setFailedAvatars] = useState<Set<string>>(new Set());
   const [conversationQuery, setConversationQuery] = useState("");
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [convFilter, setConvFilter] = useState<SidebarConversationFilter>("all");
   const unreadCountId = useId();
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [menuState, setMenuState] = useState<{
@@ -231,35 +257,45 @@ export const Sidebar = memo(function Sidebar({
     conversationQuery,
     currentUserId
   );
-  const visibleConversations = filterUnreadOnlyConversations(
+  const visibleConversations = filterConversationsByTab(
     filteredConversations,
-    unreadOnly,
+    convFilter,
+    archivedConversationIds,
     manuallyUnreadConversationIds
   );
   const orderedConversations = sortConversationsForSidebar(visibleConversations, pinnedIds);
-  const unreadConversationCount = conversations.filter((c) =>
-    isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
+  const archivedSet = new Set(archivedConversationIds);
+  const unreadConversationCount = conversations.filter(
+    (c) => !archivedSet.has(c.id) && isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
   ).length;
+  const archivedCount = conversations.filter((c) => archivedSet.has(c.id)).length;
 
   const conversationsTabRef = useRef<HTMLButtonElement>(null);
   const contactsTabRef = useRef<HTMLButtonElement>(null);
+  const savedTabRef = useRef<HTMLButtonElement>(null);
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    const order: SidebarTab[] = ["conversations", "contacts", "saved"];
+    const idx = order.indexOf(activeTab);
     let nextTab: SidebarTab | null = null;
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      nextTab = activeTab === "conversations" ? "contacts" : "conversations";
+    if (e.key === "ArrowRight") {
+      nextTab = order[(idx + 1) % order.length];
+    } else if (e.key === "ArrowLeft") {
+      nextTab = order[(idx - 1 + order.length) % order.length];
     } else if (e.key === "Home") {
       nextTab = "conversations";
     } else if (e.key === "End") {
-      nextTab = "contacts";
+      nextTab = "saved";
     }
     if (!nextTab) return;
     e.preventDefault();
     onTabChange(nextTab);
     if (nextTab === "conversations") {
       conversationsTabRef.current?.focus();
-    } else {
+    } else if (nextTab === "contacts") {
       contactsTabRef.current?.focus();
+    } else {
+      savedTabRef.current?.focus();
     }
   };
 
@@ -283,7 +319,7 @@ export const Sidebar = memo(function Sidebar({
         <div
           role="tablist"
           aria-label="Sidebar view"
-          className="grid grid-cols-2 p-0.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
+          className="grid grid-cols-3 p-0.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
         >
           <button
             ref={conversationsTabRef}
@@ -340,6 +376,35 @@ export const Sidebar = memo(function Sidebar({
                 }`}
               >
                 {contactRequests.incoming.length}
+              </span>
+            )}
+          </button>
+          <button
+            ref={savedTabRef}
+            id="sidebar-tab-saved"
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "saved"}
+            aria-controls="sidebar-panel-saved"
+            tabIndex={activeTab === "saved" ? 0 : -1}
+            onClick={() => onTabChange("saved")}
+            onKeyDown={handleTabKeyDown}
+            className={`inline-flex items-center justify-center gap-1 min-w-0 px-2 py-1 rounded-md font-medium transition-colors ${
+              activeTab === "saved"
+                ? "bg-[var(--accent-primary)] text-white"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <span className="truncate">Saved</span>
+            {savedBookmarks.length > 0 && (
+              <span
+                className={`shrink-0 px-1.5 rounded-full text-[11px] font-semibold ${
+                  activeTab === "saved"
+                    ? "bg-white/20 text-white"
+                    : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                }`}
+              >
+                {savedBookmarks.length}
               </span>
             )}
           </button>
@@ -628,6 +693,65 @@ export const Sidebar = memo(function Sidebar({
             )}
           </div>
         </div>
+      ) : activeTab === "saved" ? (
+        <div
+          id="sidebar-panel-saved"
+          role="tabpanel"
+          aria-labelledby="sidebar-tab-saved"
+          className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-2"
+        >
+          {savedBookmarks.length === 0 ? (
+            <div className="py-10 px-4 text-center space-y-1">
+              <Bookmark className="w-6 h-6 mx-auto text-[var(--text-muted)] opacity-60" />
+              <p className="text-xs font-medium text-[var(--text-muted)]">
+                No saved messages yet.
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] opacity-80">
+                Save any verified message to access it quickly from here.
+              </p>
+            </div>
+          ) : (
+            savedBookmarks.map((b) => (
+              <div
+                key={b.message_id}
+                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 p-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                  <span className="truncate font-semibold text-[var(--text-primary)]">
+                    {b.conversation_title}
+                  </span>
+                  <span className="shrink-0">{formatSidebarTimestamp(b.saved_at)}</span>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] truncate">
+                  {b.sender_display_name}
+                </p>
+                <p className="text-xs text-[var(--text-primary)] line-clamp-2 break-words">
+                  {b.text_preview || (b.attachment_file_name ? `Attachment: ${b.attachment_file_name}` : "Encrypted message")}
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-0.5">
+                  {onJumpToBookmark && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToBookmark(b.conversation_id, b.message_id)}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-medium text-[var(--accent-text)] hover:bg-[var(--accent-primary)]/10"
+                    >
+                      Jump
+                    </button>
+                  )}
+                  {onRemoveBookmark && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveBookmark(b.conversation_id, b.message_id)}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-medium text-[var(--text-muted)] hover:text-[#EF4444] hover:bg-[#EF4444]/10"
+                    >
+                      Unsave
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
       ) : (
         <div
           id="sidebar-panel-conversations"
@@ -635,72 +759,80 @@ export const Sidebar = memo(function Sidebar({
           aria-labelledby="sidebar-tab-conversations"
           className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-0.5"
         >
-          <div className="px-2 pb-2 flex items-center gap-1.5">
+          <div className="px-2 pb-1.5 flex items-center gap-1.5">
             <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              type="text"
-              id="sidebar-conversation-filter"
-              value={conversationQuery}
-              onChange={(e) => setConversationQuery(e.target.value)}
-              placeholder="Filter conversations..."
-              aria-label="Filter conversations"
-              className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
-            />
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                id="sidebar-conversation-filter"
+                value={conversationQuery}
+                onChange={(e) => setConversationQuery(e.target.value)}
+                placeholder="Filter conversations..."
+                aria-label="Filter conversations"
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleMarkAllRead()}
+              disabled={unreadConversationCount === 0 || markingAllRead}
+              title="Mark all conversations as read"
+              className="shrink-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--text-muted)] transition-colors"
+            >
+              <CheckCheck className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setUnreadOnly((v) => !v)}
-            aria-label="Unread conversations only"
-            aria-describedby={unreadCountId}
-            aria-pressed={unreadOnly}
-            title={unreadOnly ? "Show all conversations" : "Show unread conversations only"}
-            className={`shrink-0 inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              unreadOnly
-                ? "bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white"
-                : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            }`}
-          >
-            <MailCheck className="w-3.5 h-3.5" />
-            {unreadConversationCount > 0 && (
-              <span
-                className={`min-w-4 px-1 rounded-full text-[11px] font-semibold ${
-                  unreadOnly ? "bg-white/20" : "bg-[var(--bg-hover)]"
+          <div className="px-2 pb-2 flex items-center gap-1 flex-wrap" role="group" aria-label="Conversation filters">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "unread", label: unreadConversationCount > 0 ? `Unread (${unreadConversationCount})` : "Unread" },
+                { id: "groups", label: "Groups" },
+                { id: "archived", label: archivedCount > 0 ? `Archived (${archivedCount})` : "Archived" },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                aria-pressed={convFilter === pill.id}
+                aria-label={pill.id === "unread" ? "Unread conversations only" : undefined}
+                aria-describedby={pill.id === "unread" ? unreadCountId : undefined}
+                onClick={() => setConvFilter(pill.id)}
+                className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
+                  convFilter === pill.id
+                    ? "bg-[var(--accent-primary)] text-white"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {unreadConversationCount > 99 ? "99+" : unreadConversationCount}
-              </span>
-            )}
-          </button>
-          <span id={unreadCountId} hidden>
-            {unreadConversationCount} unread {unreadConversationCount === 1 ? "conversation" : "conversations"}
-          </span>
-          <button
-            type="button"
-            onClick={() => void handleMarkAllRead()}
-            disabled={unreadConversationCount === 0 || markingAllRead}
-            title="Mark all conversations as read"
-            className="shrink-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--text-muted)] transition-colors"
-          >
-            <CheckCheck className="w-3.5 h-3.5" />
-          </button>
-        </div>
-        <div className="px-2 py-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
-          Conversations
-        </div>
-        {conversations.length === 0 ? (
-          <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
-            No conversations yet. Select a contact or create a group.
+                {pill.label}
+              </button>
+            ))}
+            <span id={unreadCountId} hidden>
+              {unreadConversationCount} unread {unreadConversationCount === 1 ? "conversation" : "conversations"}
+            </span>
           </div>
-        ) : filteredConversations.length === 0 ? (
-          <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
-            No conversations match "{conversationQuery.trim()}".
+          <div className="px-2 py-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            {convFilter === "archived" ? "Archived" : "Conversations"}
           </div>
-        ) : orderedConversations.length === 0 ? (
-          <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
-            No unread conversations.
-          </div>
-        ) : (
+          {conversations.length === 0 ? (
+            <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
+              No conversations yet. Select a contact or create a group.
+            </div>
+          ) : filteredConversations.length === 0 ? (
+            <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
+              No conversations match "{conversationQuery.trim()}".
+            </div>
+          ) : orderedConversations.length === 0 ? (
+            <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
+              {convFilter === "unread"
+                ? "No unread conversations."
+                : convFilter === "groups"
+                ? "No group conversations."
+                : convFilter === "archived"
+                ? "No archived conversations."
+                : "No active conversations."}
+            </div>
+          ) : (
           orderedConversations.map((conv) => {
             const active = conv.id === selectedConversationId;
             const online = isConversationOnline(conv);
@@ -770,9 +902,22 @@ export const Sidebar = memo(function Sidebar({
                     </div>
                   )}
                   <span
-                    className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
-                      online ? "bg-[var(--status-online)]" : "bg-slate-500"
-                    }`}
+                    className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${(() => {
+                      if (conv.is_group) {
+                        return online ? "bg-[var(--status-online)]" : "bg-slate-500";
+                      }
+                      const peer = conv.members.find((m) => m.user_id !== currentUserId);
+                      if (!peer) return "bg-slate-500";
+                      const p = presenceByUser[peer.user_id];
+                      const avail = p
+                        ? p.availability
+                        : peer.is_online || onlineUserIds.has(peer.user_id)
+                        ? peer.availability !== "offline"
+                          ? peer.availability
+                          : "available"
+                        : "offline";
+                      return getPresenceMeta(avail).dotClass;
+                    })()}`}
                   />
                 </div>
 
@@ -915,6 +1060,42 @@ export const Sidebar = memo(function Sidebar({
             icon: <Pin className="w-3.5 h-3.5" />,
             onSelect: () => onTogglePinned?.(conv.id),
           },
+          ...(onToggleArchived
+            ? [
+                {
+                  id: "toggle-archive",
+                  label: archivedSet.has(conv.id) ? "Unarchive chat" : "Archive chat",
+                  icon: archivedSet.has(conv.id) ? (
+                    <ArchiveRestore className="w-3.5 h-3.5" />
+                  ) : (
+                    <Archive className="w-3.5 h-3.5" />
+                  ),
+                  onSelect: () => onToggleArchived(conv.id),
+                },
+              ]
+            : []),
+          ...(onSetTimedMute
+            ? [
+                {
+                  id: "mute-1h",
+                  label: timedMutes[conv.id] ? "Mute for 1 hour (reset)" : "Mute for 1 hour",
+                  icon: <Clock className="w-3.5 h-3.5" />,
+                  onSelect: () => onSetTimedMute(conv.id, 1),
+                },
+                {
+                  id: "mute-8h",
+                  label: "Mute for 8 hours",
+                  icon: <Clock className="w-3.5 h-3.5" />,
+                  onSelect: () => onSetTimedMute(conv.id, 8),
+                },
+                {
+                  id: "mute-24h",
+                  label: "Mute for 24 hours",
+                  icon: <Clock className="w-3.5 h-3.5" />,
+                  onSelect: () => onSetTimedMute(conv.id, 24),
+                },
+              ]
+            : []),
           ...(onSetConversationAlertMode
             ? [
                 {

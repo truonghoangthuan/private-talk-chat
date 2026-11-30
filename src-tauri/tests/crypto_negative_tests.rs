@@ -30,6 +30,7 @@ fn tampered_ciphertext_nonce_signature_and_wrong_epoch_fail_closed() {
         attachment: None,
         reply_to_message_id: None,
         is_forwarded: false,
+        poll: None,
     };
 
     let enc = encrypt_and_sign_message(
@@ -239,6 +240,7 @@ fn reply_envelope_roundtrip_backward_compat_and_tamper_fail_closed() {
         attachment: None,
         reply_to_message_id: Some(parent_id),
         is_forwarded: false,
+        poll: None,
     };
     let enc = encrypt_and_sign_message(
         conv_id,

@@ -1,29 +1,59 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Download,
+  ExternalLink,
+  FileText,
   Film,
   Image as ImageIcon,
+  Link2,
   Pin,
   Settings2,
   ShieldCheck,
   Users,
   X,
 } from "lucide-react";
+import { formatFileSize, formatPinnedTimestamp } from "../../lib/formatting";
+import { formatTimedMuteRemaining, getPresenceMeta } from "../../lib/conversations";
+import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type {
   ConversationAlertMode,
   ConversationDto,
+  ConversationSharedItemsDto,
   MessageDto,
   PinnedMessageDto,
+  PresenceInfoDto,
+  SharedFileItemDto,
+  SharedLinkItemDto,
+  SharedMediaItemDto,
+  TimedMuteDto,
 } from "../../lib/types";
-import { MediaViewer } from "./MediaViewer";
 import { PinnedMessagesView } from "./PinnedMessagesView";
+
+type SharedItemsTab = "media" | "files" | "links";
+
+function extractHttpUrlsClient(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s<>"'`]+/g) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let url of matches) {
+    url = url.replace(/[.,:;!?]+$/, "");
+    if (url.length > 8 && !seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
+  }
+  return out;
+}
 
 interface VaultInspectorProps {
   open: boolean;
   conversation: ConversationDto;
   currentUserId: string;
   onlineUserIds: Set<string>;
+  presenceByUser?: Record<string, PresenceInfoDto>;
   messages: MessageDto[];
   pinnedMessages: PinnedMessageDto[];
   use24Hour?: boolean;
@@ -33,6 +63,10 @@ interface VaultInspectorProps {
   onOpenGroupDrawer: () => void;
   alertMode?: ConversationAlertMode;
   onChangeAlertMode?: (mode: ConversationAlertMode) => void;
+  timedMute?: TimedMuteDto;
+  onSetTimedMute?: (durationHours: 1 | 8 | 24 | null) => void;
+  onOpenLightbox?: (messageId: string) => void;
+  onSharedMediaLoaded?: (media: SharedMediaItemDto[]) => void;
 }
 
 export function VaultInspector({
@@ -40,6 +74,7 @@ export function VaultInspector({
   conversation,
   currentUserId,
   onlineUserIds,
+  presenceByUser = {},
   messages,
   pinnedMessages,
   use24Hour = false,
@@ -49,34 +84,67 @@ export function VaultInspector({
   onOpenGroupDrawer,
   alertMode = "all",
   onChangeAlertMode,
+  timedMute,
+  onSetTimedMute,
+  onOpenLightbox,
+  onSharedMediaLoaded,
 }: VaultInspectorProps) {
   const [safetyExpanded, setSafetyExpanded] = useState(
     () => conversation.is_group && conversation.needs_rekey
   );
+  const [sharedTab, setSharedTab] = useState<SharedItemsTab>("media");
+  const [sharedItems, setSharedItems] = useState<ConversationSharedItemsDto | null>(null);
+  const [confirmExecFileId, setConfirmExecFileId] = useState<string | null>(null);
+  const [savingFileId, setSavingFileId] = useState<string | null>(null);
+  const [sharedActionError, setSharedActionError] = useState<string | null>(null);
   const [showAllMedia, setShowAllMedia] = useState(false);
-  const [selectedMediaMessage, setSelectedMediaMessage] =
-    useState<MessageDto | null>(null);
 
   useEffect(() => {
     setSafetyExpanded(conversation.is_group && conversation.needs_rekey);
+    setSharedTab("media");
+    setSharedItems(null);
+    setConfirmExecFileId(null);
+    setSharedActionError(null);
     setShowAllMedia(false);
-    setSelectedMediaMessage(null);
   }, [conversation.id, conversation.is_group, conversation.needs_rekey]);
+
+  useEffect(() => {
+    if (!open || typeof tauriClient.conversationListSharedItems !== "function") return;
+    let cancelled = false;
+    tauriClient
+      .conversationListSharedItems(conversation.id)
+      .then((res) => {
+        if (!cancelled) {
+          setSharedItems(res);
+          onSharedMediaLoaded?.(res.media);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, conversation.id, messages.length, onSharedMediaLoaded]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (selectedMediaMessage) {
-          setSelectedMediaMessage(null);
-        } else {
-          onClose();
-        }
+        onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, selectedMediaMessage]);
+  }, [open, onClose]);
+
+  const liveBlockedIds = useMemo(
+    () =>
+      new Set(
+        messages
+          .filter((m) => m.is_removed || m.status !== "verified")
+          .map((m) => m.id)
+      ),
+    [messages]
+  );
 
   const mediaMessages = useMemo(
     () =>
@@ -90,11 +158,99 @@ export function VaultInspector({
     [messages]
   );
 
+  const mergedMediaItems: SharedMediaItemDto[] = useMemo(() => {
+    const byId = new Map<string, SharedMediaItemDto>();
+    for (const m of mediaMessages) {
+      const att = m.attachment!;
+      byId.set(m.id, {
+        message_id: m.id,
+        sender_id: m.sender_id,
+        sender_display_name: m.sender_display_name,
+        created_at: m.created_at,
+        file_name: att.file_name,
+        mime_type: att.mime_type,
+        size_bytes: att.size_bytes,
+        kind: att.kind === "video" ? "video" : "image",
+        media_url: att.media_url ?? "",
+      });
+    }
+    for (const item of sharedItems?.media ?? []) {
+      if (!liveBlockedIds.has(item.message_id) && !byId.has(item.message_id)) {
+        byId.set(item.message_id, item);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [mediaMessages, sharedItems, liveBlockedIds]);
+
+  const mergedFileItems: SharedFileItemDto[] = useMemo(() => {
+    const byId = new Map<string, SharedFileItemDto>();
+    for (const m of messages) {
+      if (
+        m.status === "verified" &&
+        !m.is_removed &&
+        m.attachment &&
+        m.attachment.kind === "file"
+      ) {
+        byId.set(m.id, {
+          message_id: m.id,
+          sender_id: m.sender_id,
+          sender_display_name: m.sender_display_name,
+          created_at: m.created_at,
+          file_name: m.attachment.file_name,
+          mime_type: m.attachment.mime_type,
+          size_bytes: m.attachment.size_bytes,
+          is_executable: m.attachment.is_executable,
+        });
+      }
+    }
+    for (const item of sharedItems?.files ?? []) {
+      if (!liveBlockedIds.has(item.message_id) && !byId.has(item.message_id)) {
+        byId.set(item.message_id, item);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [messages, sharedItems, liveBlockedIds]);
+
+  const mergedLinkItems: SharedLinkItemDto[] = useMemo(() => {
+    const byKey = new Map<string, SharedLinkItemDto>();
+    const liveMessageIds = new Set(messages.map((m) => m.id));
+    for (const m of messages) {
+      if (m.status === "verified" && !m.is_removed && m.text) {
+        for (const url of extractHttpUrlsClient(m.text)) {
+          byKey.set(`${m.id}:${url}`, {
+            message_id: m.id,
+            sender_id: m.sender_id,
+            sender_display_name: m.sender_display_name,
+            created_at: m.created_at,
+            url,
+          });
+        }
+      }
+    }
+    for (const item of sharedItems?.links ?? []) {
+      if (!liveMessageIds.has(item.message_id) && !liveBlockedIds.has(item.message_id)) {
+        byKey.set(`${item.message_id}:${item.url}`, item);
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [messages, sharedItems, liveBlockedIds]);
+
+  const handleSaveSharedFile = async (item: SharedFileItemDto) => {
+    setSharedActionError(null);
+    setSavingFileId(item.message_id);
+    try {
+      await tauriClient.messageSaveAttachment(conversation.id, item.message_id);
+      setConfirmExecFileId(null);
+    } catch (err) {
+      setSharedActionError(extractErrorMessage(err));
+    } finally {
+      setSavingFileId(null);
+    }
+  };
+
   if (!open) return null;
 
-  const displayedMedia = showAllMedia
-    ? [...mediaMessages].reverse()
-    : mediaMessages.slice(-12).reverse();
+  const displayedMedia = showAllMedia ? mergedMediaItems : mergedMediaItems.slice(0, 12);
 
   const content = (
     <aside
@@ -118,80 +274,275 @@ export function VaultInspector({
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
         {onChangeAlertMode && (
-          <section className="p-4 flex items-center justify-between gap-2">
-            <div>
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Alerts
-              </h4>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Per-chat notification policy
-              </p>
+          <section className="p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Alerts
+                </h4>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {timedMute
+                    ? `Muted (${formatTimedMuteRemaining(timedMute.muted_until) ?? "expiring"} left)`
+                    : "Per-chat notification policy"}
+                </p>
+              </div>
+              <select
+                aria-label="Conversation alert mode"
+                value={alertMode}
+                onChange={(e) => onChangeAlertMode(e.target.value as ConversationAlertMode)}
+                className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              >
+                <option value="all">All Messages</option>
+                <option value="mentions_only">Mentions Only</option>
+                <option value="muted">Muted</option>
+              </select>
             </div>
-            <select
-              aria-label="Conversation alert mode"
-              value={alertMode}
-              onChange={(e) => onChangeAlertMode(e.target.value as ConversationAlertMode)}
-              className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
-            >
-              <option value="all">All Messages</option>
-              <option value="mentions_only">Mentions Only</option>
-              <option value="muted">Muted</option>
-            </select>
+            {onSetTimedMute && (
+              <div className="flex items-center gap-1 flex-wrap">
+                {([1, 8, 24] as const).map((hrs) => (
+                  <button
+                    key={hrs}
+                    type="button"
+                    onClick={() => onSetTimedMute(hrs)}
+                    className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    Mute {hrs}h
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
         )}
-        {/* Shared Media */}
+        {/* Shared Media / Files / Links */}
         <section className="p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
-              <ImageIcon className="w-3.5 h-3.5" />
-              Shared Media ({mediaMessages.length})
+              {sharedTab === "media" ? (
+                <>
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Shared Media ({mergedMediaItems.length})
+                </>
+              ) : sharedTab === "files" ? (
+                <>
+                  <FileText className="w-3.5 h-3.5" />
+                  Shared Files ({mergedFileItems.length})
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-3.5 h-3.5" />
+                  Shared Links ({mergedLinkItems.length})
+                </>
+              )}
             </h4>
-            {mediaMessages.length > 12 && (
+            {sharedTab === "media" && mergedMediaItems.length > 12 && (
               <button
                 type="button"
                 onClick={() => setShowAllMedia((v) => !v)}
                 className="text-xs font-medium text-[var(--accent-text)] hover:underline"
               >
-                {showAllMedia ? "Show less" : `Show all (${mediaMessages.length})`}
+                {showAllMedia ? "Show less" : `Show all (${mergedMediaItems.length})`}
               </button>
             )}
           </div>
-          {mediaMessages.length === 0 ? (
-            <p className="text-xs text-[var(--text-muted)]">
-              No verified media attachments yet.
+
+          <div
+            role="tablist"
+            aria-label="Shared items"
+            className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-canvas)] p-1 border border-[var(--border-hairline)]"
+          >
+            {(
+              [
+                { id: "media", label: `Media (${mergedMediaItems.length})` },
+                { id: "files", label: `Files (${mergedFileItems.length})` },
+                { id: "links", label: `Links (${mergedLinkItems.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={sharedTab === tab.id}
+                onClick={() => {
+                  setSharedTab(tab.id);
+                  setSharedActionError(null);
+                }}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                  sharedTab === tab.id
+                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {sharedActionError && (
+            <p className="text-[11px] text-[#EF4444]" role="alert">
+              {sharedActionError}
             </p>
-          ) : (
-            <div className="grid grid-cols-3 gap-1.5">
-              {displayedMedia.map((msg) => {
-                const att = msg.attachment!;
-                const isVideo = att.mime_type.startsWith("video/");
-                return (
-                  <button
-                    key={msg.id}
-                    type="button"
-                    onClick={() => setSelectedMediaMessage(msg)}
-                    title={att.file_name}
-                    className="relative aspect-square rounded-lg overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] hover:border-[var(--accent-primary)] transition-colors group"
-                  >
-                    {isVideo ? (
-                      <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-[var(--text-muted)]">
-                        <Film className="w-5 h-5 text-[var(--accent-text)]" />
-                        <span className="text-[10px] px-1 truncate max-w-full">
-                          {att.file_name}
-                        </span>
-                      </div>
-                    ) : (
-                      <img
-                        src={att.media_url ?? undefined}
-                        alt={att.file_name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
           )}
+
+          {sharedTab === "media" &&
+            (mergedMediaItems.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)]">
+                No verified media attachments yet.
+              </p>
+            ) : (
+              <div className="grid grid-cols-3 gap-1.5">
+                {displayedMedia.map((item) => {
+                  const isVideo = item.kind === "video";
+                  return (
+                    <button
+                      key={item.message_id}
+                      type="button"
+                      onClick={() => {
+                        if (onOpenLightbox) {
+                          onOpenLightbox(item.message_id);
+                        } else {
+                          onJumpToMessage(item.message_id);
+                        }
+                      }}
+                      title={item.file_name}
+                      className="relative aspect-square rounded-lg overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] hover:border-[var(--accent-primary)] transition-colors group"
+                    >
+                      {isVideo ? (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-[var(--text-muted)]">
+                          <Film className="w-5 h-5 text-[var(--accent-text)]" />
+                          <span className="text-[10px] px-1 truncate max-w-full">
+                            {item.file_name}
+                          </span>
+                        </div>
+                      ) : (
+                        <img
+                          src={item.media_url}
+                          alt={item.file_name}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+
+          {sharedTab === "files" &&
+            (mergedFileItems.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)]">
+                No verified files shared yet.
+              </p>
+            ) : (
+              <ul className="space-y-2 max-h-64 overflow-y-auto">
+                {mergedFileItems.map((item) => {
+                  const ext = item.file_name.includes(".")
+                    ? item.file_name.split(".").pop()?.toUpperCase() ?? "FILE"
+                    : "FILE";
+                  const confirmingExec = confirmExecFileId === item.message_id;
+                  return (
+                    <li
+                      key={item.message_id}
+                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2 text-xs space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[10px] font-bold text-[var(--accent-text)] shrink-0">
+                            {ext.slice(0, 4)}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-[var(--text-primary)]">
+                              {item.file_name}
+                            </p>
+                            <p className="text-[10px] text-[var(--text-muted)]">
+                              {formatFileSize(item.size_bytes)} · {item.sender_display_name} ·{" "}
+                              {formatPinnedTimestamp(item.created_at, use24Hour)}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingFileId === item.message_id}
+                          onClick={() => {
+                            if (item.is_executable && !confirmingExec) {
+                              setConfirmExecFileId(item.message_id);
+                            } else {
+                              void handleSaveSharedFile(item);
+                            }
+                          }}
+                          aria-label={`Save ${item.file_name}`}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-hairline)] hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-hover)] text-[11px] font-medium"
+                        >
+                          <Download className="w-3 h-3" />
+                          Save
+                        </button>
+                      </div>
+                      {confirmingExec && (
+                        <div className="flex items-center justify-between gap-2 rounded-md bg-[#F59E0B]/10 border border-[#F59E0B]/30 px-2 py-1 text-[11px] text-[#F59E0B]">
+                          <span className="flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            Executable file. Save anyway?
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveSharedFile(item)}
+                              className="px-1.5 py-0.5 rounded bg-[#F59E0B] text-white font-medium"
+                            >
+                              Confirm Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmExecFileId(null)}
+                              className="px-1.5 py-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ))}
+
+          {sharedTab === "links" &&
+            (mergedLinkItems.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)]">
+                No verified links shared yet.
+              </p>
+            ) : (
+              <ul className="space-y-2 max-h-64 overflow-y-auto">
+                {mergedLinkItems.map((item) => (
+                  <li
+                    key={`${item.message_id}:${item.url}`}
+                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2 text-xs space-y-1"
+                  >
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1.5 font-medium text-[var(--accent-text)] hover:underline break-all"
+                    >
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{item.url}</span>
+                    </a>
+                    <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                      <span>
+                        {item.sender_display_name} ·{" "}
+                        {formatPinnedTimestamp(item.created_at, use24Hour)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onJumpToMessage(item.message_id)}
+                        className="font-medium text-[var(--accent-text)] hover:underline"
+                      >
+                        Jump to message
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ))}
         </section>
 
         {/* Pinned Messages */}
@@ -234,8 +585,16 @@ export function VaultInspector({
           </div>
           <ul className="space-y-1.5">
             {conversation.members.map((member) => {
-              const isOnline =
-                member.is_online || onlineUserIds.has(member.user_id);
+              const memberPresence = presenceByUser[member.user_id] ?? {
+                availability:
+                  member.is_online || onlineUserIds.has(member.user_id)
+                    ? member.availability !== "offline"
+                      ? member.availability
+                      : ("available" as const)
+                    : ("offline" as const),
+                status_note: member.status_note,
+              };
+              const meta = getPresenceMeta(memberPresence.availability);
               return (
                 <li
                   key={member.user_id}
@@ -244,14 +603,19 @@ export function VaultInspector({
                   <div className="flex items-center gap-2 min-w-0">
                     <span
                       aria-hidden="true"
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        isOnline ? "bg-[var(--status-online)]" : "bg-slate-500"
-                      }`}
+                      className={`w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`}
                     />
-                    <span className="truncate font-medium text-[var(--text-primary)]">
-                      {member.display_name}
-                      {member.user_id === currentUserId ? " (You)" : ""}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="truncate font-medium text-[var(--text-primary)] block">
+                        {member.display_name}
+                        {member.user_id === currentUserId ? " (You)" : ""}
+                      </span>
+                      {memberPresence.status_note && (
+                        <span className="truncate text-[10px] text-[var(--text-muted)] block">
+                          {memberPresence.status_note}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   {member.is_host && (
                     <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--accent-primary)]/15 text-[var(--accent-text)]">
@@ -302,38 +666,6 @@ export function VaultInspector({
           )}
         </section>
       </div>
-
-      {selectedMediaMessage && selectedMediaMessage.attachment && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-6"
-          onClick={() => setSelectedMediaMessage(null)}
-        >
-          <div
-            className="relative max-w-2xl w-full rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-medium truncate text-[var(--text-primary)]">
-                {selectedMediaMessage.attachment.file_name}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedMediaMessage(null)}
-                aria-label="Close media preview"
-                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <MediaViewer
-              conversationId={selectedMediaMessage.conversation_id}
-              messageId={selectedMediaMessage.id}
-              attachment={selectedMediaMessage.attachment}
-              isOwn={selectedMediaMessage.sender_id === currentUserId}
-            />
-          </div>
-        </div>
-      )}
     </aside>
   );
 

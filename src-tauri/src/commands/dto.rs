@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::commands::messages::PastedAttachmentInput;
 use crate::crypto::aead::DecryptionStatus;
-use crate::platform::dpapi::{ConversationAlertMode, OutboxStatus};
+use crate::platform::dpapi::{AvailabilityStatus, ConversationAlertMode, OutboxStatus};
 use crate::platform::preferences::NotificationPrivacyMode;
 use crate::supabase::SupabaseError;
 
@@ -46,12 +47,20 @@ pub struct UserProfileDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresenceInfoDto {
+    pub availability: AvailabilityStatus,
+    pub status_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContactDto {
     pub id: String,
     pub username: String,
     pub display_name: String,
     pub avatar_url: Option<String>,
     pub is_online: bool,
+    pub availability: AvailabilityStatus,
+    pub status_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +116,8 @@ pub struct ConversationMemberDto {
     pub display_name: String,
     pub avatar_url: Option<String>,
     pub is_online: bool,
+    pub availability: AvailabilityStatus,
+    pub status_note: Option<String>,
     pub is_host: bool,
     pub joined_at: DateTime<Utc>,
 }
@@ -167,10 +178,23 @@ pub struct MessageReplyPreviewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReactionReactorDto {
+    pub user_id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReactionSummaryDto {
     pub emoji: String,
     pub count: u32,
     pub reacted_by_me: bool,
+    pub reactors: Vec<ReactionReactorDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimedMuteDto {
+    pub muted_until: DateTime<Utc>,
+    pub previous_mode: ConversationAlertMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +213,11 @@ pub struct SessionRestoreDto {
     pub locked_display_name: Option<String>,
     pub muted_conversation_ids: Vec<String>,
     pub conversation_alert_modes: HashMap<String, ConversationAlertMode>,
+    pub my_availability: AvailabilityStatus,
+    pub my_status_note: Option<String>,
+    pub archived_conversation_ids: Vec<String>,
+    pub timed_mutes: HashMap<String, TimedMuteDto>,
+    pub bookmarked_message_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,6 +227,36 @@ pub struct DesktopPreferencesDto {
     pub lock_on_windows_lock: bool,
     pub idle_lock_minutes: u32,
     pub notification_sound_enabled: bool,
+    pub launch_at_startup: bool,
+    pub send_read_receipts: bool,
+    pub show_typing_indicators: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PollVoterDto {
+    pub user_id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PollOptionStateDto {
+    pub index: u8,
+    pub label: String,
+    pub vote_count: u32,
+    pub voted_by_me: bool,
+    pub voters: Vec<PollVoterDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PollStateDto {
+    pub question: String,
+    pub allow_multiple: bool,
+    pub options: Vec<PollOptionStateDto>,
+    pub total_voters: u32,
+    pub is_closed: bool,
+    pub closed_by_id: Option<String>,
+    pub closed_by_display_name: Option<String>,
+    pub closed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +283,88 @@ pub struct MessageDto {
     pub created_at: DateTime<Utc>,
     pub seen_by: Vec<SeenReceiptDto>,
     pub reactions: Vec<ReactionSummaryDto>,
+    pub poll: Option<PollStateDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagedFilePreviewDto {
+    pub file_path: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub kind: AttachmentKind,
+    pub is_executable: bool,
+    pub preview_data_url: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxBatchItemInput {
+    pub text: Option<String>,
+    pub attachment_path: Option<String>,
+    pub reply_to_message_id: Option<String>,
+    pub pasted_attachment: Option<PastedAttachmentInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedMediaItemDto {
+    pub message_id: String,
+    pub sender_id: String,
+    pub sender_display_name: String,
+    pub created_at: DateTime<Utc>,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub kind: AttachmentKind,
+    pub media_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedFileItemDto {
+    pub message_id: String,
+    pub sender_id: String,
+    pub sender_display_name: String,
+    pub created_at: DateTime<Utc>,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub is_executable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedLinkItemDto {
+    pub message_id: String,
+    pub sender_id: String,
+    pub sender_display_name: String,
+    pub created_at: DateTime<Utc>,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationSharedItemsDto {
+    pub conversation_id: String,
+    pub media: Vec<SharedMediaItemDto>,
+    pub files: Vec<SharedFileItemDto>,
+    pub links: Vec<SharedLinkItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedBookmarkDto {
+    pub conversation_id: String,
+    pub conversation_title: String,
+    pub message_id: String,
+    pub sender_id: String,
+    pub sender_display_name: String,
+    pub text_preview: Option<String>,
+    pub attachment_file_name: Option<String>,
+    pub message_created_at: DateTime<Utc>,
+    pub saved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookmarkToggleResultDto {
+    pub saved: bool,
+    pub bookmarked_message_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

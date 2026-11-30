@@ -295,6 +295,12 @@ fn make_locked_session_with_avatar(
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        local_read_watermarks: HashMap::new(),
     }
 }
 

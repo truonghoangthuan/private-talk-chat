@@ -1,8 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, AtSign, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus, Trash2, X } from "lucide-react";
+import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus, Trash2, X } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto } from "../../lib/types";
-import { CURATED_REACTION_EMOJIS, QUICK_REACTION_EMOJIS } from "../../lib/reactions";
+import { formatReactionTooltip, QUICK_REACTION_EMOJIS } from "../../lib/reactions";
+import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
+import { messageMentionsAll } from "../../lib/formatting";
 import {
   formatAttachmentSize,
   formatClockTime,
@@ -28,6 +30,8 @@ interface MessageBubbleProps {
   searchQuery?: string;
   /** Current viewer's own username (issue #102), used to detect and call out an "@mention" of them in a received message. */
   currentUsername?: string;
+  currentUserId?: string;
+  isGroup?: boolean;
   /** Render timestamps in 24-hour time instead of 12-hour AM/PM (issue #108). */
   use24Hour?: boolean;
   onEdit: (messageId: string, newText: string) => Promise<void>;
@@ -35,6 +39,8 @@ interface MessageBubbleProps {
   onReply: (message: MessageDto) => void;
   onTogglePin: (message: MessageDto) => Promise<void>;
   onToggleReaction?: (messageId: string, emoji: string) => Promise<void>;
+  isBookmarked?: boolean;
+  onToggleBookmark?: (message: MessageDto) => Promise<void>;
   onJumpToMessage?: (messageId: string) => void;
   /** Set by the parent (issue #98) when this message should immediately enter edit mode — e.g. via the composer's "ArrowUp to edit last message" shortcut. */
   isAutoEdit?: boolean;
@@ -46,6 +52,10 @@ interface MessageBubbleProps {
   isSelected?: boolean;
   onToggleSelect?: (messageId: string) => void;
   onForwardMessage?: (message: MessageDto) => void;
+  onOpenLightbox?: (messageId: string) => void;
+  groupHostId?: string | null;
+  onVotePoll?: (messageId: string, optionIndices: number[]) => Promise<void>;
+  onClosePoll?: (messageId: string) => Promise<void>;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -56,12 +66,16 @@ export const MessageBubble = memo(function MessageBubble({
   isHighlighted = false,
   searchQuery = "",
   currentUsername = "",
+  currentUserId = "",
+  isGroup = false,
   use24Hour = false,
   onEdit,
   onRemove,
   onReply,
   onTogglePin,
   onToggleReaction,
+  isBookmarked = false,
+  onToggleBookmark,
   onJumpToMessage,
   isAutoEdit = false,
   onAutoEditConsumed,
@@ -71,6 +85,10 @@ export const MessageBubble = memo(function MessageBubble({
   isSelected = false,
   onToggleSelect,
   onForwardMessage,
+  onOpenLightbox,
+  groupHostId = null,
+  onVotePoll,
+  onClosePoll,
 }: MessageBubbleProps) {
   const [editing, setEditing] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -165,10 +183,15 @@ export const MessageBubble = memo(function MessageBubble({
   // Slack/Discord "you were mentioned" highlight (issue #102): only ever
   // called out on a received message — the viewer's own sends are never
   // highlighted back at them.
-  const mentionsMe = useMemo(
+  const directlyMentioned = useMemo(
     () => !isOwn && messageMentionsUser(message.text, currentUsername),
     [isOwn, message.text, currentUsername]
   );
+  const mentionedEveryone = useMemo(
+    () => !isOwn && isGroup && messageMentionsAll(message.text),
+    [isOwn, isGroup, message.text]
+  );
+  const mentionsMe = directlyMentioned || mentionedEveryone;
 
   const submitEdit = async () => {
     const trimmed = draftText.trim();
@@ -293,7 +316,17 @@ export const MessageBubble = memo(function MessageBubble({
       icon: message.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />,
       onSelect: () => void onTogglePin(message),
     },
-    ...(onForwardMessage
+    ...(onToggleBookmark
+      ? [
+          {
+            id: "bookmark",
+            label: isBookmarked ? "Unsave message" : "Save message",
+            icon: <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? "fill-current" : ""}`} />,
+            onSelect: () => void onToggleBookmark(message),
+          },
+        ]
+      : []),
+    ...(onForwardMessage && !message.poll
       ? [
           {
             id: "forward",
@@ -313,7 +346,7 @@ export const MessageBubble = memo(function MessageBubble({
           },
         ]
       : []),
-    ...(isOwn && message.text
+    ...(isOwn && message.text && !message.poll
       ? [
           {
             id: "edit",
@@ -441,6 +474,23 @@ export const MessageBubble = memo(function MessageBubble({
                 >
                   <Reply className="w-3.5 h-3.5" />
                 </button>
+                {onToggleBookmark && (
+                  <button
+                    type="button"
+                    onClick={() => void onToggleBookmark(message)}
+                    disabled={busy}
+                    aria-label={isBookmarked ? "Unsave message" : "Save message"}
+                    aria-pressed={isBookmarked}
+                    className={`p-1 rounded-md hover:bg-[var(--bg-hover)] ${
+                      isBookmarked
+                        ? "text-[var(--accent-text)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--accent-text)]"
+                    }`}
+                    title={isBookmarked ? "Unsave" : "Save"}
+                  >
+                    <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? "fill-current" : ""}`} />
+                  </button>
+                )}
                 {copyText && (
                   <button
                     type="button"
@@ -471,7 +521,7 @@ export const MessageBubble = memo(function MessageBubble({
                     <Pin className="w-3.5 h-3.5" />
                   )}
                 </button>
-                {message.text && (
+                {message.text && !message.poll && (
                   <button
                     type="button"
                     onClick={() => {
@@ -594,6 +644,134 @@ export const MessageBubble = memo(function MessageBubble({
                   isOwn={isOwn}
                 />
               )}
+              {message.poll && (() => {
+                const poll = message.poll;
+                const canClose =
+                  !poll.is_closed &&
+                  (message.sender_id === currentUserId || groupHostId === currentUserId);
+                const myIndices = poll.options
+                  .filter((o) => o.voted_by_me)
+                  .map((o) => o.index);
+                const handleOptionClick = async (optIndex: number, votedByMe: boolean) => {
+                  if (poll.is_closed || busy || !onVotePoll) return;
+                  const next = poll.allow_multiple
+                    ? votedByMe
+                      ? myIndices.filter((i) => i !== optIndex)
+                      : [...myIndices, optIndex].sort((a, b) => a - b)
+                    : votedByMe
+                      ? []
+                      : [optIndex];
+                  setBusy(true);
+                  try {
+                    await onVotePoll(message.id, next);
+                  } finally {
+                    setBusy(false);
+                  }
+                };
+                return (
+                  <div
+                    className={`mt-1 w-72 max-w-full rounded-xl border p-3 space-y-2.5 ${
+                      isOwn
+                        ? "border-white/25 bg-black/20 text-white"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <BarChart3 className="w-4 h-4 shrink-0 mt-0.5 opacity-80" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold break-words">{poll.question}</p>
+                          <p className="text-[10px] opacity-75">
+                            {poll.allow_multiple ? "Multiple choice" : "Single choice"}
+                          </p>
+                        </div>
+                      </div>
+                      {poll.is_closed && (
+                        <span className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold bg-black/25">
+                          Closed
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {poll.options.map((opt) => {
+                        const pct =
+                          poll.total_voters > 0
+                            ? Math.round((opt.vote_count / poll.total_voters) * 100)
+                            : 0;
+                        const voterNames = opt.voters
+                          .map((v) => (v.user_id === currentUserId ? "You" : v.display_name))
+                          .join(", ");
+                        return (
+                          <div key={opt.index} className="space-y-0.5">
+                            <button
+                              type="button"
+                              disabled={poll.is_closed || busy || !onVotePoll}
+                              onClick={() => void handleOptionClick(opt.index, opt.voted_by_me)}
+                              className={`relative w-full overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors disabled:cursor-default ${
+                                opt.voted_by_me
+                                  ? isOwn
+                                    ? "border-white/60 bg-white/15"
+                                    : "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10"
+                                  : isOwn
+                                    ? "border-white/20 hover:bg-white/10"
+                                    : "border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]"
+                              }`}
+                            >
+                              <div
+                                className={`absolute inset-y-0 left-0 transition-all duration-200 ${
+                                  isOwn ? "bg-white/20" : "bg-[var(--accent-primary)]/20"
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                              <div className="relative flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 font-medium truncate">
+                                  {opt.voted_by_me && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                  <span className="truncate">{opt.label}</span>
+                                </span>
+                                <span className="shrink-0 text-[11px] tabular-nums opacity-85">
+                                  {opt.vote_count} ({pct}%)
+                                </span>
+                              </div>
+                            </button>
+                            {voterNames && (
+                              <p className="px-1 text-[10px] opacity-75 truncate" title={voterNames}>
+                                {voterNames}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[10px] opacity-80">
+                      <span>
+                        {poll.total_voters} {poll.total_voters === 1 ? "voter" : "voters"}
+                        {poll.is_closed && poll.closed_by_display_name
+                          ? ` • Closed by ${poll.closed_by_display_name}`
+                          : ""}
+                      </span>
+                      {canClose && onClosePoll && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await onClosePoll(message.id);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className="font-semibold underline hover:opacity-100 disabled:opacity-50"
+                        >
+                          Close Poll
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
               {message.attachment &&
                 (message.attachment.kind === "file" ? (
                   <div
@@ -702,6 +880,7 @@ export const MessageBubble = memo(function MessageBubble({
                     messageId={message.id}
                     attachment={message.attachment}
                     isOwn={isOwn}
+                    onOpenLightbox={onOpenLightbox}
                   />
                 ))}
             </>
@@ -772,56 +951,80 @@ export const MessageBubble = memo(function MessageBubble({
       {reactionPickerOpen && onToggleReaction && (
         <div
           ref={reactionPickerRef}
-          className={`absolute bottom-full mb-1.5 z-30 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs ${
+          className={`absolute bottom-full mb-1.5 z-30 ${
             isOwn ? "right-0" : "left-9"
           }`}
         >
-          {(showAllReactions ? CURATED_REACTION_EMOJIS : QUICK_REACTION_EMOJIS).map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              onClick={() => {
+          {showAllReactions ? (
+            <EmojiPickerPopover
+              onSelect={(emoji) => {
                 setReactionPickerOpen(false);
                 void onToggleReaction(message.id, emoji);
               }}
-              aria-label={`React with ${emoji}`}
-              className="w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-sm transition-colors"
-            >
-              {emoji}
-            </button>
-          ))}
-          {!showAllReactions && (
-            <button
-              type="button"
-              onClick={() => setShowAllReactions(true)}
-              aria-label="More reactions"
-              className="px-2 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            >
-              More
-            </button>
+              onClose={() => setReactionPickerOpen(false)}
+              align={isOwn ? "right" : "left"}
+            />
+          ) : (
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs">
+              {QUICK_REACTION_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    setReactionPickerOpen(false);
+                    void onToggleReaction(message.id, emoji);
+                  }}
+                  aria-label={`React with ${emoji}`}
+                  className="w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-sm transition-colors"
+                >
+                  {emoji}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowAllReactions(true)}
+                aria-label="More reactions"
+                className="px-2 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                More
+              </button>
+            </div>
           )}
         </div>
       )}
 
       {message.reactions.length > 0 && (
         <div className={`mt-1.5 flex flex-wrap items-center gap-1 ${!isOwn ? "ml-9" : ""}`}>
-          {message.reactions.map((r) => (
-            <button
-              key={r.emoji}
-              type="button"
-              onClick={() => onToggleReaction && void onToggleReaction(message.id, r.emoji)}
-              aria-pressed={r.reacted_by_me}
-              aria-label={`${r.emoji} ${r.count}`}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-colors ${
-                r.reacted_by_me
-                  ? "bg-[var(--accent-primary)]/18 border-[var(--accent-primary)]/60 text-[var(--accent-text)] font-medium"
-                  : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              <span>{r.emoji}</span>
-              <span className="tabular-nums">{r.count}</span>
-            </button>
-          ))}
+          {message.reactions.map((r) => {
+            const reactorText = formatReactionTooltip(r.reactors ?? [], currentUserId);
+            return (
+              <div key={r.emoji} className="relative group">
+                <button
+                  type="button"
+                  onClick={() => onToggleReaction && void onToggleReaction(message.id, r.emoji)}
+                  aria-pressed={r.reacted_by_me}
+                  aria-label={reactorText ? `${r.emoji} ${r.count}: ${reactorText}` : `${r.emoji} ${r.count}`}
+                  title={reactorText || undefined}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-colors ${
+                    r.reacted_by_me
+                      ? "bg-[var(--accent-primary)]/18 border-[var(--accent-primary)]/60 text-[var(--accent-text)] font-medium"
+                      : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <span>{r.emoji}</span>
+                  <span className="tabular-nums">{r.count}</span>
+                </button>
+                {reactorText && (
+                  <div
+                    role="tooltip"
+                    className="pointer-events-none hidden group-hover:block group-focus-within:block absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-30 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] shadow-lg"
+                  >
+                    {reactorText}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -866,7 +1069,7 @@ export const MessageBubble = memo(function MessageBubble({
           {mentionsMe && (
             <span className="inline-flex items-center gap-1 text-[#F59E0B] font-medium">
               <AtSign className="w-3 h-3" />
-              Mentioned you
+              {directlyMentioned ? "Mentioned you" : "Mentioned everyone"}
             </span>
           )}
 

@@ -33,7 +33,7 @@ it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (
         current_epoch: 1, needs_rekey: false, channel_fingerprint: null,
         members: [{
           user_id: "peer", username: "demo-peer", display_name: "Demo Peer",
-          avatar_url: avatarUrl, is_online: false, is_host: false, joined_at: "",
+          avatar_url: avatarUrl, is_online: false, availability: "offline", status_note: null, is_host: false, joined_at: "",
         }],
         latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "",
       }}
@@ -106,4 +106,33 @@ it.each([true, false])("never renders channel_fingerprint even when populated (i
 
   expect(markup).not.toContain(fingerprint);
   expect(markup).not.toContain("EB45");
+});
+
+it("displays peer availability label and status note from presenceByUser", () => {
+  const markup = renderToStaticMarkup(
+    <ChatHeader
+      conversation={{
+        id: "demo", is_group: false, name: null, host_id: null,
+        current_epoch: 1, needs_rekey: false, channel_fingerprint: null,
+        members: [{
+          user_id: "peer", username: "demo-peer", display_name: "Demo Peer",
+          avatar_url: null, is_online: true, availability: "available", status_note: null, is_host: false, joined_at: "",
+        }],
+        latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "",
+      }}
+      currentUserId="demo-user"
+      onlineUserIds={new Set(["peer"])}
+      presenceByUser={{
+        peer: { availability: "dnd", status_note: "Deep work" },
+      }}
+      inspectorOpen={false}
+      pinnedCount={0}
+      searchOpen={false}
+      onToggleInspector={() => {}}
+      onToggleSearch={() => {}}
+      onOpenGroupDrawer={() => {}}
+    />,
+  );
+
+  expect(markup).toContain("Do Not Disturb · Deep work");
 });

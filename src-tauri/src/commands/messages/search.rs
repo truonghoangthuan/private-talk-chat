@@ -5,10 +5,15 @@ use tauri::State;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::state::search_index::IndexedMessage;
+use crate::commands::messages::{
+    classify_attachment_kind, is_executable_filename,
+};
+use crate::commands::{
+    get_profiles_cached, AppError, AppState, ConversationSharedItemsDto, SearchResultsDto,
+};
+use crate::state::media_cache::MediaDescriptor;
+use crate::state::search_index::{extract_http_urls, IndexedMessage};
 use crate::supabase::ProfileRow;
-
-use crate::commands::{get_profiles_cached, AppError, AppState, SearchResultsDto};
 
 use super::{decrypt_envelope_in_memory, preload_conversation_epochs};
 
@@ -84,6 +89,23 @@ async fn hydrate_conversation_for_search(
                 if text_raw.is_empty() && file_raw.is_none() {
                     continue;
                 }
+                if let (Some(att), Some(obj_path)) =
+                    (env.attachment.as_ref(), row.media_object_path.as_ref())
+                {
+                    state.media_descriptor_cache.insert(
+                        row.conversation_id,
+                        row.id,
+                        MediaDescriptor {
+                            epoch: row.epoch,
+                            media_object_path: obj_path.clone(),
+                            attachment: att.clone(),
+                        },
+                    );
+                }
+                let attachment_kind = env
+                    .attachment
+                    .as_ref()
+                    .map(|a| classify_attachment_kind(&a.mime_type));
                 state.search_index.upsert_indexed(IndexedMessage {
                     message_id: row.id,
                     conversation_id: row.conversation_id,
@@ -94,6 +116,14 @@ async fn hydrate_conversation_for_search(
                     text_lower: Zeroizing::new(text_raw.to_lowercase()),
                     file_name: file_raw.map(|f| Zeroizing::new(f.to_string())),
                     file_name_lower: file_raw.map(|f| Zeroizing::new(f.to_lowercase())),
+                    attachment_kind,
+                    attachment_mime_type: env.attachment.as_ref().map(|a| a.mime_type.clone()),
+                    attachment_size_bytes: env.attachment.as_ref().map(|a| a.size_bytes),
+                    attachment_is_executable: env
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|a| is_executable_filename(&a.file_name)),
+                    extracted_urls: extract_http_urls(text_raw),
                 });
             }
         }
@@ -186,4 +216,33 @@ pub async fn search_messages(
         limit.unwrap_or(50),
     )
     .await
+}
+
+const SHARED_ITEMS_MAX_PAGES_PER_CALL: usize = 25;
+
+pub async fn conversation_list_shared_items_core(
+    state: &AppState,
+    conversation_id: &str,
+) -> Result<ConversationSharedItemsDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id.trim())
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let members = state
+        .supabase
+        .list_conversation_members(&sess.supabase_access_token, cid)
+        .await?;
+    if !members.iter().any(|m| m.user_id == sess.user_id) {
+        return Err(AppError::new("FORBIDDEN", "Not a conversation member."));
+    }
+    hydrate_conversation_for_search(state, &sess, cid, SHARED_ITEMS_MAX_PAGES_PER_CALL, None)
+        .await?;
+    Ok(state.search_index.list_shared_items(cid))
+}
+
+#[tauri::command]
+pub async fn conversation_list_shared_items(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<ConversationSharedItemsDto, AppError> {
+    conversation_list_shared_items_core(&state, &conversation_id).await
 }
