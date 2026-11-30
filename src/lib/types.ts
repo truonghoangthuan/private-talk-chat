@@ -8,12 +8,21 @@ export interface UserProfileDto {
   identity_fingerprint: string;
 }
 
+export type AvailabilityStatus = "available" | "busy" | "dnd" | "away" | "offline";
+
+export interface PresenceInfoDto {
+  availability: AvailabilityStatus;
+  status_note: string | null;
+}
+
 export interface ContactDto {
   id: string;
   username: string;
   display_name: string;
   avatar_url: string | null;
   is_online: boolean;
+  availability: AvailabilityStatus;
+  status_note: string | null;
 }
 
 export type ContactRequestStatus = "pending" | "accepted";
@@ -52,6 +61,8 @@ export interface ConversationMemberDto {
   display_name: string;
   avatar_url: string | null;
   is_online: boolean;
+  availability: AvailabilityStatus;
+  status_note: string | null;
   is_host: boolean;
   joined_at: string;
 }
@@ -89,14 +100,6 @@ export interface PastedAttachmentInput {
   bytes_base64: string;
 }
 
-export interface StagedAttachmentPreviewDto {
-  file_name: string;
-  size_bytes: number;
-  mime_type: string;
-  kind: AttachmentKind;
-  thumbnail_data_url: string | null;
-}
-
 export interface SeenReceiptDto {
   user_id: string;
   username: string;
@@ -116,15 +119,26 @@ export interface MessageReplyPreviewDto {
   is_edited: boolean;
 }
 
+export interface ReactionReactorDto {
+  user_id: string;
+  display_name: string;
+}
+
 export interface ReactionSummaryDto {
   emoji: string;
   count: number;
   reacted_by_me: boolean;
+  reactors: ReactionReactorDto[];
 }
 
 export type SessionRestoreStatus = "unauthenticated" | "locked" | "unlocked";
 
 export type ConversationAlertMode = "all" | "mentions_only" | "muted";
+
+export interface TimedMuteDto {
+  muted_until: string;
+  previous_mode: ConversationAlertMode;
+}
 
 export interface SessionRestoreDto {
   status: SessionRestoreStatus;
@@ -133,6 +147,11 @@ export interface SessionRestoreDto {
   locked_display_name: string | null;
   muted_conversation_ids: string[];
   conversation_alert_modes: Record<string, ConversationAlertMode>;
+  my_availability: AvailabilityStatus;
+  my_status_note: string | null;
+  archived_conversation_ids: string[];
+  timed_mutes: Record<string, TimedMuteDto>;
+  bookmarked_message_ids: string[];
 }
 
 export type NotificationPrivacyMode = "sealed" | "sender_only" | "full_preview";
@@ -145,6 +164,33 @@ export interface DesktopPreferencesDto {
   lock_on_windows_lock: boolean;
   idle_lock_minutes: IdleLockMinutes;
   notification_sound_enabled: boolean;
+  launch_at_startup: boolean;
+  send_read_receipts: boolean;
+  show_typing_indicators: boolean;
+}
+
+export interface PollVoterDto {
+  user_id: string;
+  display_name: string;
+}
+
+export interface PollOptionStateDto {
+  index: number;
+  label: string;
+  vote_count: number;
+  voted_by_me: boolean;
+  voters: PollVoterDto[];
+}
+
+export interface PollStateDto {
+  question: string;
+  allow_multiple: boolean;
+  options: PollOptionStateDto[];
+  total_voters: number;
+  is_closed: boolean;
+  closed_by_id: string | null;
+  closed_by_display_name: string | null;
+  closed_at: string | null;
 }
 
 export interface MessageDto {
@@ -170,12 +216,86 @@ export interface MessageDto {
   created_at: string;
   seen_by: SeenReceiptDto[];
   reactions: ReactionSummaryDto[];
+  poll: PollStateDto | null;
   /** Client-only optimistic placeholder flag; never serialized over IPC. */
   pending?: boolean;
   /** Client-only offline outbox status; never serialized over IPC. */
   outboxStatus?: OutboxStatus;
   /** Client-only offline outbox error message; never serialized over IPC. */
   outboxError?: string | null;
+}
+
+export interface StagedFilePreviewDto {
+  file_path: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  kind: AttachmentKind;
+  is_executable: boolean;
+  preview_data_url: string | null;
+  error: string | null;
+}
+
+export interface OutboxBatchItemInput {
+  text?: string;
+  attachment_path?: string;
+  reply_to_message_id?: string;
+  pasted_attachment?: PastedAttachmentInput;
+}
+
+export interface SharedMediaItemDto {
+  message_id: string;
+  sender_id: string;
+  sender_display_name: string;
+  created_at: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  kind: "image" | "video";
+  media_url: string;
+}
+
+export interface SharedFileItemDto {
+  message_id: string;
+  sender_id: string;
+  sender_display_name: string;
+  created_at: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  is_executable: boolean;
+}
+
+export interface SharedLinkItemDto {
+  message_id: string;
+  sender_id: string;
+  sender_display_name: string;
+  created_at: string;
+  url: string;
+}
+
+export interface ConversationSharedItemsDto {
+  conversation_id: string;
+  media: SharedMediaItemDto[];
+  files: SharedFileItemDto[];
+  links: SharedLinkItemDto[];
+}
+
+export interface SavedBookmarkDto {
+  conversation_id: string;
+  conversation_title: string;
+  message_id: string;
+  sender_id: string;
+  sender_display_name: string;
+  text_preview: string | null;
+  attachment_file_name: string | null;
+  message_created_at: string;
+  saved_at: string;
+}
+
+export interface BookmarkToggleResultDto {
+  saved: boolean;
+  bookmarked_message_ids: string[];
 }
 
 export interface SearchHitDto {

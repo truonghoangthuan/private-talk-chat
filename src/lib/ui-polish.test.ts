@@ -15,7 +15,6 @@ import {
   computeComposerCharacterState,
   computeDocumentTitle,
   computeScrollFollowState,
-  executeAttachmentBatchSend,
   filterContacts,
   filterConversations,
   filterPinnedMessages,
@@ -47,15 +46,9 @@ import {
   reconcileMutedConversationIds,
   loadThemePreference,
   loadClockFormatPreference,
-  MAX_STAGED_ATTACHMENTS,
-  normalizeLocalPathKey,
-  planLocalAttachmentBatch,
   QUICK_EMOJIS,
   recordRecentEmoji,
-  removeStagedAttachment,
-  disambiguatePastedFileName,
   resolveComposerEscapeAction,
-  type StagedAttachmentItem,
   resolveMessageBubbleEscapeAction,
   saveManuallyUnreadConversationIds,
   saveComposerSendShortcutPreference,
@@ -155,6 +148,7 @@ function makeMsg(overrides: Partial<MessageDto> = {}): MessageDto {
     created_at: "2026-11-20T00:00:00Z",
     seen_by: [],
     reactions: [],
+    poll: null,
     ...overrides,
   };
 }
@@ -275,6 +269,8 @@ function makeConv(overrides: Partial<ConversationDto> = {}): ConversationDto {
         display_name: "Me",
         avatar_url: null,
         is_online: true,
+        availability: "available",
+        status_note: null,
         is_host: false,
         joined_at: "2026-11-20T00:00:00Z",
       },
@@ -284,6 +280,8 @@ function makeConv(overrides: Partial<ConversationDto> = {}): ConversationDto {
         display_name: "Bob Builder",
         avatar_url: null,
         is_online: false,
+        availability: "offline",
+        status_note: null,
         is_host: false,
         joined_at: "2026-11-20T00:00:00Z",
       },
@@ -2017,6 +2015,8 @@ describe("filterContacts", () => {
       display_name: "Alice Nguyen",
       avatar_url: null,
       is_online: true,
+      availability: "available",
+      status_note: null,
       ...overrides,
     };
   }
@@ -2879,6 +2879,8 @@ describe("sortContactsForSidebar", () => {
     display_name: "Alice",
     avatar_url: null,
     is_online: false,
+    availability: "offline",
+    status_note: null,
     ...overrides,
   });
 
@@ -3321,6 +3323,7 @@ describe("shouldShowMessageNotificationToast with alertMode", () => {
     created_at: "2026-11-27T00:00:00Z",
     seen_by: [],
     reactions: [],
+    poll: null,
   };
 
   it("gates mentions_only to @mentions and direct replies to self", () => {
@@ -3410,172 +3413,78 @@ describe("per-user conversation alert mode persistence", () => {
     expect(recFromRust.alertModes).toEqual({ c1: "mentions_only", c2: "muted" });
     expect(recFromRust.needsRustSync).toBe(false);
   });
-});
 
-describe("multi-file attachment queue helpers", () => {
-  it("normalizes local file path keys case-insensitively with forward slashes", () => {
-    expect(normalizeLocalPathKey(" C:\\Users\\Alice\\Pic.PNG ")).toBe(
-      "c:/users/alice/pic.png"
-    );
-    expect(normalizeLocalPathKey("c:/users/alice/pic.png")).toBe(
-      "c:/users/alice/pic.png"
-    );
-  });
-
-  it("disambiguates repeated pasted filenames without colliding case-insensitively", () => {
-    expect(disambiguatePastedFileName("pasted-image.png", [])).toBe("pasted-image.png");
+  it("suppresses toast notifications when myAvailability is dnd", async () => {
+    const { shouldShowMessageNotificationToast, getPresenceMeta } = await import("./ui-polish");
+    const msg = makeMsg({ id: "m-dnd", sender_id: "u2", conversation_id: "c2", text: "ping @alice" });
     expect(
-      disambiguatePastedFileName("pasted-image.png", ["pasted-image.png"])
-    ).toBe("pasted-image-2.png");
+      shouldShowMessageNotificationToast(msg, "u1", "c1", [], "all", "alice", "dnd")
+    ).toBe(false);
     expect(
-      disambiguatePastedFileName("pasted-image.png", [
-        "PASTED-IMAGE.PNG",
-        "pasted-image-2.png",
-      ])
-    ).toBe("pasted-image-3.png");
+      shouldShowMessageNotificationToast(msg, "u1", "c1", [], "all", "alice", "available")
+    ).toBe(true);
+    expect(getPresenceMeta("offline").label).toBe("Offline");
+    expect(getPresenceMeta("dnd").label).toBe("Do Not Disturb");
   });
 
-  it("preserves order, deduplicates case-insensitively, and enforces 10-item cap", () => {
-    const existing = [
-      { normalizedPathKey: normalizeLocalPathKey("C:\\a\\one.png") },
-      { normalizedPathKey: normalizeLocalPathKey("C:\\a\\two.png") },
-    ];
-    const plan = planLocalAttachmentBatch(existing, [
-      "c:/a/ONE.png",
-      "C:\\a\\three.png",
-      "c:/a/THREE.png",
-      "C:\\a\\four.png",
-    ]);
-    expect(plan.candidatePaths).toEqual(["C:\\a\\three.png", "C:\\a\\four.png"]);
-    expect(plan.duplicateCount).toBe(2);
-    expect(plan.remainingSlots).toBe(MAX_STAGED_ATTACHMENTS - 2);
-    expect(plan.skippedForCap).toBe(0);
+  it("searches offline emoji catalog and formats reaction tooltips with You first", async () => {
+    const { searchEmojiCatalog } = await import("./emoji-catalog");
+    const { formatReactionTooltip } = await import("./reactions");
 
-    const fullQueue = Array.from({ length: MAX_STAGED_ATTACHMENTS }, (_, i) => ({
-      normalizedPathKey: `c:/a/${i}.png`,
-    }));
-    const fullPlan = planLocalAttachmentBatch(fullQueue, [
-      "C:\\a\\extra1.png",
-      "C:\\a\\extra2.png",
-    ]);
-    expect(fullPlan.candidatePaths).toEqual([]);
-    expect(fullPlan.remainingSlots).toBe(0);
-    expect(fullPlan.skippedForCap).toBe(2);
+    const rockets = searchEmojiCatalog("rocket");
+    expect(rockets.some((e) => e.emoji === "🚀")).toBe(true);
+    const hearts = searchEmojiCatalog("heart", "Hearts & Symbols");
+    expect(hearts.length).toBeGreaterThan(5);
+    expect(hearts.every((e) => e.category === "Hearts & Symbols")).toBe(true);
+
+    expect(
+      formatReactionTooltip(
+        [
+          { user_id: "u2", display_name: "Bob" },
+          { user_id: "u1", display_name: "Alice" },
+          { user_id: "u3", display_name: "Carol" },
+        ],
+        "u1"
+      )
+    ).toBe("You, Bob, Carol");
   });
 
-  it("removes a single staged item by id without mutating remaining items", () => {
-    const items = [
-      {
-        id: "1",
-        source: "file" as const,
-        filePath: "C:\\a\\1.png",
-        normalizedPathKey: "c:/a/1.png",
-        fileName: "1.png",
-        sizeBytes: 100,
-        previewKind: "image" as const,
-        previewUrl: null,
-      },
-      {
-        id: "2",
-        source: "pasted" as const,
-        fileName: "pasted-image.png",
-        sizeBytes: 200,
-        previewKind: "image" as const,
-        previewUrl: "blob:2",
-      },
-      {
-        id: "3",
-        source: "file" as const,
-        filePath: "C:\\a\\3.pdf",
-        normalizedPathKey: "c:/a/3.pdf",
-        fileName: "3.pdf",
-        sizeBytes: 300,
-        previewKind: "file" as const,
-        previewUrl: null,
-      },
-    ];
-    const next = removeStagedAttachment(items, "2");
-    expect(next.map((i) => i.id)).toEqual(["1", "3"]);
-    expect(items).toHaveLength(3);
+  it("filters conversations by All, Unread, Groups, Archived and formats timed mutes", async () => {
+    const {
+      buildTimedMuteEntry,
+      filterConversationsByTab,
+      formatTimedMuteRemaining,
+    } = await import("./conversations");
+    const c1 = makeConv({ id: "c1", is_group: false, unread_count: 2 });
+    const c2 = makeConv({ id: "c2", is_group: true, unread_count: 0 });
+    const c3 = makeConv({ id: "c3", is_group: true, unread_count: 1 });
+    const all = [c1, c2, c3];
+    const archived = ["c3"];
+
+    expect(filterConversationsByTab(all, "all", archived, []).map((c) => c.id)).toEqual(["c1", "c2"]);
+    expect(filterConversationsByTab(all, "unread", archived, []).map((c) => c.id)).toEqual(["c1"]);
+    expect(filterConversationsByTab(all, "groups", archived, []).map((c) => c.id)).toEqual(["c2"]);
+    expect(filterConversationsByTab(all, "archived", archived, []).map((c) => c.id)).toEqual(["c3"]);
+
+    const now = new Date("2026-11-30T12:00:00Z");
+    const mute = buildTimedMuteEntry(8, "mentions_only", now);
+    expect(mute.previous_mode).toBe("mentions_only");
+    expect(formatTimedMuteRemaining(mute.muted_until, now)).toBe("8h");
   });
 
-  it("blocks ArrowUp edit-last-message when attachments are staged", () => {
-    expect(shouldTriggerEditLastMessage("", false, false)).toBe(true);
-    expect(shouldTriggerEditLastMessage("", false, true)).toBe(false);
-    expect(shouldTriggerEditLastMessage("draft", false, false)).toBe(false);
-  });
-
-  it("pairs caption only with item 0 and preserves unsent items on mid-batch failure", async () => {
-    let queue: StagedAttachmentItem[] = [
-      {
-        id: "1",
-        source: "file" as const,
-        filePath: "C:\\a\\1.png",
-        normalizedPathKey: "c:/a/1.png",
-        fileName: "1.png",
-        sizeBytes: 100,
-        previewKind: "image" as const,
-        previewUrl: null,
-      },
-      {
-        id: "2",
-        source: "file" as const,
-        filePath: "C:\\a\\2.png",
-        normalizedPathKey: "c:/a/2.png",
-        fileName: "2.png",
-        sizeBytes: 200,
-        previewKind: "image" as const,
-        previewUrl: null,
-      },
-      {
-        id: "3",
-        source: "file" as const,
-        filePath: "C:\\a\\3.png",
-        normalizedPathKey: "c:/a/3.png",
-        fileName: "3.png",
-        sizeBytes: 300,
-        previewKind: "image" as const,
-        previewUrl: null,
-      },
-    ];
-    const calls: Array<{ text: string | undefined; filePath: string | undefined }> = [];
-    let failSecond = true;
-
-    const firstAttempt = await executeAttachmentBatchSend(queue, "Batch caption", {
-      sendItem: async (text, filePath) => {
-        calls.push({ text, filePath });
-        if (failSecond && filePath === "C:\\a\\2.png") {
-          throw new Error("File missing");
-        }
-      },
-      onItemCommitted: (item) => {
-        queue = removeStagedAttachment(queue, item.id);
-      },
-    });
-
-    expect(firstAttempt.ok).toBe(false);
-    expect(calls).toEqual([
-      { text: "Batch caption", filePath: "C:\\a\\1.png" },
-      { text: undefined, filePath: "C:\\a\\2.png" },
-    ]);
-    expect(queue.map((i) => i.id)).toEqual(["2", "3"]);
-
-    // Retry with empty caption: only remaining items 2 and 3 send
-    failSecond = false;
-    calls.length = 0;
-    const retryAttempt = await executeAttachmentBatchSend(queue, "", {
-      sendItem: async (text, filePath) => {
-        calls.push({ text, filePath });
-      },
-      onItemCommitted: (item) => {
-        queue = removeStagedAttachment(queue, item.id);
-      },
-    });
-    expect(retryAttempt.ok).toBe(true);
-    expect(calls).toEqual([
-      { text: undefined, filePath: "C:\\a\\2.png" },
-      { text: undefined, filePath: "C:\\a\\3.png" },
-    ]);
-    expect(queue).toEqual([]);
+  it("defaults launch_at_startup to false in DesktopPreferencesDto", () => {
+    const prefs: import("./types").DesktopPreferencesDto = {
+      notification_privacy: "sealed",
+      close_to_tray: true,
+      lock_on_windows_lock: true,
+      idle_lock_minutes: 15,
+      notification_sound_enabled: true,
+      launch_at_startup: false,
+      send_read_receipts: true,
+      show_typing_indicators: true,
+    };
+    expect(prefs.launch_at_startup).toBe(false);
+    expect(prefs.send_read_receipts).toBe(true);
+    expect(prefs.show_typing_indicators).toBe(true);
   });
 });

@@ -49,6 +49,7 @@ function makeMediaMsg(idx: number): MessageDto {
     created_at: "2026-11-26T10:00:00Z",
     seen_by: [],
     reactions: [],
+    poll: null,
   };
 }
 
@@ -89,5 +90,53 @@ describe("VaultInspector", () => {
       />
     );
     expect(html).toContain("Pending key rotation (rotates automatically on next message).");
+  });
+
+  it("renders Media, Files, and Links tabs and excludes removed or unverified entries", () => {
+    const fileMsg: MessageDto = {
+      ...makeMediaMsg(1),
+      id: "file-1",
+      attachment: {
+        mime_type: "application/pdf",
+        file_name: "report.pdf",
+        size_bytes: 2048,
+        kind: "file",
+        is_executable: false,
+        media_url: null,
+      },
+    };
+    const removedLinkMsg: MessageDto = {
+      ...makeMediaMsg(2),
+      id: "rem-1",
+      attachment: null,
+      text: "https://removed.example.com",
+      is_removed: true,
+      status: "removed",
+    };
+    const activeLinkMsg: MessageDto = {
+      ...makeMediaMsg(3),
+      id: "link-1",
+      attachment: null,
+      text: "See https://bloop.example.com/docs",
+    };
+
+    const html = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={baseConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[makeMediaMsg(0), fileMsg, removedLinkMsg, activeLinkMsg]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(html).toContain("Media (1)");
+    expect(html).toContain("Files (1)");
+    expect(html).toContain("Links (1)");
+    expect(html).not.toContain("https://removed.example.com");
   });
 });

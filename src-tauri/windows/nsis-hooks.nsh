@@ -14,6 +14,7 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro _PRIVATE_TALK_STOP_RUNNING_APP
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Bloop"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

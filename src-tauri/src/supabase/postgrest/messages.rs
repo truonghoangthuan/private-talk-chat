@@ -3,8 +3,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::supabase::{
-    ConversationMemberKeyRow, ConversationMemberRow,
-    ConversationRow, MessageReactionRow, MessageReadRow, MessageRow, PinnedMessageRow, ProfileRow, SupabaseClient, SupabaseError,
+    ConversationMemberKeyRow, ConversationMemberRow, ConversationRow, MessageReactionRow,
+    MessageReadRow, MessageRow, PinnedMessageRow, PollClosureRow, PollVoteRow, ProfileRow,
+    SupabaseClient, SupabaseError,
 };
 
 impl SupabaseClient {
@@ -471,6 +472,8 @@ impl SupabaseClient {
         msg.removed_at = Some(Utc::now());
         store.pinned_messages.retain(|p| p.message_id != message_id);
         store.reactions.retain(|r| r.message_id != message_id);
+        store.poll_votes.retain(|v| v.message_id != message_id);
+        store.poll_closures.retain(|c| c.message_id != message_id);
         Ok(old_path)
     }
 
@@ -1478,6 +1481,416 @@ impl SupabaseClient {
                 && r.message_id == message_id
                 && r.user_id == user_id)
         });
+        Ok(())
+    }
+
+    pub async fn count_unread_messages_after(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        user_id: Uuid,
+        created_at: chrono::DateTime<Utc>,
+        message_id: Uuid,
+    ) -> Result<u32, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let ts = created_at.to_rfc3339();
+            let or_filter = format!("(created_at.gt.{ts},and(created_at.eq.{ts},id.gt.{message_id}))");
+            let resp = self
+                .http
+                .head(format!("{}/rest/v1/messages", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .header("Prefer", "count=exact")
+                .bearer_auth(access_token)
+                .query(&[
+                    ("conversation_id", format!("eq.{conversation_id}")),
+                    ("sender_id", format!("neq.{user_id}")),
+                    ("is_removed", "eq.false".to_string()),
+                    ("or", or_filter),
+                ])
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                return Err(SupabaseError::Forbidden("cannot count unread messages"));
+            }
+            let total = resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.rsplit('/').next())
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(0);
+            return Ok(total);
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let count = store
+            .messages
+            .iter()
+            .filter(|m| {
+                m.conversation_id == conversation_id
+                    && m.sender_id != user_id
+                    && !m.is_removed
+                    && (m.created_at > created_at
+                        || (m.created_at == created_at && m.id > message_id))
+            })
+            .count();
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    pub async fn list_poll_votes_for_messages(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        message_ids: &[Uuid],
+    ) -> Result<Vec<PollVoteRow>, SupabaseError> {
+        #[derive(Deserialize)]
+        struct RemotePollVoteDto {
+            conversation_id: Uuid,
+            message_id: Uuid,
+            user_id: Uuid,
+            epoch: i32,
+            nonce: String,
+            ciphertext: String,
+            signature: String,
+            updated_at: chrono::DateTime<Utc>,
+        }
+
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if let Some(cfg) = &self.config {
+            let mut out = Vec::new();
+            for chunk in message_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/poll_votes", cfg.url))
+                    .query(&[
+                        ("conversation_id", format!("eq.{conversation_id}")),
+                        ("message_id", format!("in.({})", ids.join(","))),
+                        ("select", "*".to_string()),
+                    ])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let dtos: Vec<RemotePollVoteDto> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                for dto in dtos {
+                    out.push(PollVoteRow {
+                        conversation_id: dto.conversation_id,
+                        message_id: dto.message_id,
+                        user_id: dto.user_id,
+                        epoch: dto.epoch,
+                        nonce: pg_bytea_to_vec(&dto.nonce)?,
+                        ciphertext: pg_bytea_to_vec(&dto.ciphertext)?,
+                        signature: pg_bytea_to_vec(&dto.signature)?,
+                        updated_at: dto.updated_at,
+                    });
+                }
+            }
+            return Ok(out);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(store
+            .poll_votes
+            .iter()
+            .filter(|v| v.conversation_id == conversation_id && id_set.contains(&v.message_id))
+            .cloned()
+            .collect())
+    }
+
+    pub async fn upsert_poll_vote(
+        &self,
+        access_token: &str,
+        row: &PollVoteRow,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let body = serde_json::json!({
+                "conversation_id": row.conversation_id,
+                "message_id": row.message_id,
+                "user_id": row.user_id,
+                "epoch": row.epoch,
+                "nonce": vec_to_pg_bytea(&row.nonce),
+                "ciphertext": vec_to_pg_bytea(&row.ciphertext),
+                "signature": vec_to_pg_bytea(&row.signature),
+                "updated_at": row.updated_at,
+            });
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/poll_votes", cfg.url))
+                .query(&[("on_conflict", "conversation_id,message_id,user_id")])
+                .header("apikey", &cfg.anon_key)
+                .header("Prefer", "resolution=merge-duplicates")
+                .bearer_auth(access_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::Forbidden("cannot upsert poll vote"));
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let conv = store
+            .conversations
+            .get(&row.conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?;
+        if !conv.is_group {
+            return Err(SupabaseError::Forbidden("polls require a group conversation"));
+        }
+        if conv.needs_rekey {
+            return Err(SupabaseError::Forbidden("conversation needs rekey"));
+        }
+        let is_member = store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == row.conversation_id && m.user_id == row.user_id);
+        if !is_member {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        let msg_valid = store.messages.iter().any(|m| {
+            m.id == row.message_id
+                && m.conversation_id == row.conversation_id
+                && !m.is_removed
+        });
+        if !msg_valid {
+            return Err(SupabaseError::Forbidden("target poll unavailable or removed"));
+        }
+        if let Some(existing) = store.poll_votes.iter_mut().find(|v| {
+            v.conversation_id == row.conversation_id
+                && v.message_id == row.message_id
+                && v.user_id == row.user_id
+        }) {
+            *existing = row.clone();
+        } else {
+            store.poll_votes.push(row.clone());
+        }
+        Ok(())
+    }
+
+    pub async fn delete_poll_vote(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .delete(format!("{}/rest/v1/poll_votes", cfg.url))
+                .query(&[
+                    ("conversation_id", format!("eq.{conversation_id}")),
+                    ("message_id", format!("eq.{message_id}")),
+                    ("user_id", format!("eq.{user_id}")),
+                ])
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::Forbidden("cannot delete poll vote"));
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let is_member = store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == user_id);
+        if !is_member {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        store.poll_votes.retain(|v| {
+            !(v.conversation_id == conversation_id
+                && v.message_id == message_id
+                && v.user_id == user_id)
+        });
+        Ok(())
+    }
+
+    pub async fn list_poll_closures_for_messages(
+        &self,
+        access_token: &str,
+        conversation_id: Uuid,
+        message_ids: &[Uuid],
+    ) -> Result<Vec<PollClosureRow>, SupabaseError> {
+        #[derive(Deserialize)]
+        struct RemotePollClosureDto {
+            conversation_id: Uuid,
+            message_id: Uuid,
+            closed_by: Uuid,
+            epoch: i32,
+            signature: String,
+            closed_at: chrono::DateTime<Utc>,
+        }
+
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if let Some(cfg) = &self.config {
+            let mut out = Vec::new();
+            for chunk in message_ids.chunks(50) {
+                let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+                let resp = self
+                    .http
+                    .get(format!("{}/rest/v1/poll_closures", cfg.url))
+                    .query(&[
+                        ("conversation_id", format!("eq.{conversation_id}")),
+                        ("message_id", format!("in.({})", ids.join(","))),
+                        ("select", "*".to_string()),
+                    ])
+                    .header("apikey", &cfg.anon_key)
+                    .bearer_auth(access_token)
+                    .send()
+                    .await
+                    .map_err(|_| SupabaseError::NetworkError)?;
+                if !resp.status().is_success() {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    if is_auth_error(status, &text) {
+                        return Err(SupabaseError::AuthRejected(
+                            "session expired, please log in again",
+                        ));
+                    }
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                let dtos: Vec<RemotePollClosureDto> = resp
+                    .json()
+                    .await
+                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                for dto in dtos {
+                    out.push(PollClosureRow {
+                        conversation_id: dto.conversation_id,
+                        message_id: dto.message_id,
+                        closed_by: dto.closed_by,
+                        epoch: dto.epoch,
+                        signature: pg_bytea_to_vec(&dto.signature)?,
+                        closed_at: dto.closed_at,
+                    });
+                }
+            }
+            return Ok(out);
+        }
+
+        let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
+        let store = self.local_store.lock().expect("local store lock");
+        Ok(store
+            .poll_closures
+            .iter()
+            .filter(|c| c.conversation_id == conversation_id && id_set.contains(&c.message_id))
+            .cloned()
+            .collect())
+    }
+
+    pub async fn insert_poll_closure(
+        &self,
+        access_token: &str,
+        row: &PollClosureRow,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let body = serde_json::json!({
+                "conversation_id": row.conversation_id,
+                "message_id": row.message_id,
+                "closed_by": row.closed_by,
+                "epoch": row.epoch,
+                "signature": vec_to_pg_bytea(&row.signature),
+                "closed_at": row.closed_at,
+            });
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/poll_closures", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                return Err(SupabaseError::Forbidden("cannot close poll"));
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let conv = store
+            .conversations
+            .get(&row.conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?;
+        if !conv.is_group {
+            return Err(SupabaseError::Forbidden("polls require a group conversation"));
+        }
+        let is_member = store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == row.conversation_id && m.user_id == row.closed_by);
+        if !is_member {
+            return Err(SupabaseError::Forbidden("not a conversation member"));
+        }
+        let msg = store
+            .messages
+            .iter()
+            .find(|m| {
+                m.id == row.message_id
+                    && m.conversation_id == row.conversation_id
+                    && !m.is_removed
+            })
+            .ok_or(SupabaseError::NotFound("poll message"))?;
+        if msg.sender_id != row.closed_by && conv.host_id != Some(row.closed_by) {
+            return Err(SupabaseError::Forbidden("only poll creator or group host can close poll"));
+        }
+        if store
+            .poll_closures
+            .iter()
+            .any(|c| c.conversation_id == row.conversation_id && c.message_id == row.message_id)
+        {
+            return Err(SupabaseError::Conflict("poll already closed"));
+        }
+        store.poll_closures.push(row.clone());
         Ok(())
     }
 }

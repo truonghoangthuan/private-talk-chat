@@ -11,14 +11,14 @@ use crate::crypto::aead::{
     AttachmentMetadata,
 };
 use crate::platform::clipboard::{
-    copy_image_bytes, create_image_thumbnail_png, sanitize_download_filename,
+    copy_image_bytes, generate_image_thumbnail_data_url, sanitize_download_filename,
 };
 use crate::state::media_cache::{MediaCacheEntry, MediaDescriptor};
 
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached,
-    AppError, AppState, AttachmentKind, MediaAttachmentDto, StagedAttachmentPreviewDto,
+    AppError, AppState, AttachmentKind, MediaAttachmentDto, StagedFilePreviewDto,
 };
 
 use super::to_fixed_32;
@@ -26,7 +26,7 @@ use super::to_fixed_32;
 pub(crate) const MAX_CHAT_MEDIA_BYTES: usize = 50 * 1024 * 1024; // 50 MB (52,428,800 bytes)
 pub(crate) const MAX_PASTE_B64_LEN: usize = MAX_CHAT_MEDIA_BYTES.div_ceil(3) * 4;
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PastedAttachmentInput {
     pub file_name: String,
     pub mime_type: String,
@@ -313,120 +313,139 @@ pub async fn message_copy_image(
     copy_image_bytes(&entry.mime_type, &entry.bytes)
 }
 
-const THUMBNAIL_PASSTHROUGH_MAX_BYTES: usize = 256 * 1024;
-const THUMBNAIL_MAX_DIMENSION: u32 = 256;
+const MAX_STAGED_PREVIEW_ITEMS: usize = 10;
+const DIRECT_PREVIEW_MAX_BYTES: usize = 2 * 1024 * 1024;
 
-pub async fn message_preview_attachment_file_core(
+pub async fn attachment_stage_preview_core(
     state: &AppState,
-    file_path: String,
-) -> Result<StagedAttachmentPreviewDto, AppError> {
+    file_paths: Vec<String>,
+) -> Result<Vec<StagedFilePreviewDto>, AppError> {
     let _sess = state.ensure_active_session().await?;
+    if file_paths.len() > MAX_STAGED_PREVIEW_ITEMS {
+        return Err(AppError::new(
+            "TOO_MANY_ATTACHMENTS",
+            format!("You can attach up to {MAX_STAGED_PREVIEW_ITEMS} files per batch."),
+        ));
+    }
 
     tokio::task::spawn_blocking(move || {
-        let trimmed = file_path.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::new(
-                "INVALID_ATTACHMENT",
-                "Attachment path is empty.",
-            ));
-        }
-        let path = Path::new(trimmed);
-        let meta = fs::metadata(path).map_err(|_| {
-            AppError::new("IO_ERROR", "Selected attachment file could not be read.")
-        })?;
-        if !meta.is_file() {
-            return Err(AppError::new(
-                "INVALID_ATTACHMENT",
-                "Selected attachment is not a regular file.",
-            ));
-        }
-        let size_bytes = meta.len();
-        if size_bytes == 0 {
-            return Err(AppError::new(
-                "INVALID_ATTACHMENT",
-                "Selected attachment is empty.",
-            ));
-        }
-        if size_bytes > MAX_CHAT_MEDIA_BYTES as u64 {
-            return Err(AppError::new(
-                "FILE_TOO_LARGE",
-                "Attachment exceeds the 50 MB limit.",
-            ));
-        }
+        let mut results = Vec::with_capacity(file_paths.len());
+        for raw_path in file_paths {
+            let path = Path::new(&raw_path);
+            let raw_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("attachment");
+            let file_name = sanitize_download_filename(raw_name);
+            let mime_type = detect_attachment_mime(path).to_string();
+            let kind = classify_attachment_kind(&mime_type);
+            let is_executable = is_executable_filename(&file_name);
 
-        let raw_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("attachment");
-        let file_name = sanitize_download_filename(raw_name);
-        let ext_mime = detect_attachment_mime(path);
-        let kind = classify_attachment_kind(ext_mime);
+            let meta = match fs::metadata(path) {
+                Ok(m) if m.is_file() => m,
+                Ok(_) => {
+                    results.push(StagedFilePreviewDto {
+                        file_path: raw_path,
+                        file_name,
+                        mime_type,
+                        size_bytes: 0,
+                        kind,
+                        is_executable,
+                        preview_data_url: None,
+                        error: Some("Selected path is not a readable file.".to_string()),
+                    });
+                    continue;
+                }
+                Err(_) => {
+                    results.push(StagedFilePreviewDto {
+                        file_path: raw_path,
+                        file_name,
+                        mime_type,
+                        size_bytes: 0,
+                        kind,
+                        is_executable,
+                        preview_data_url: None,
+                        error: Some("Unable to read attachment file.".to_string()),
+                    });
+                    continue;
+                }
+            };
 
-        if kind != AttachmentKind::Image {
-            return Ok(StagedAttachmentPreviewDto {
-                file_name,
-                size_bytes,
-                mime_type: ext_mime.to_string(),
-                kind,
-                thumbnail_data_url: None,
-            });
-        }
+            let size_bytes = meta.len();
+            if size_bytes == 0 {
+                results.push(StagedFilePreviewDto {
+                    file_path: raw_path,
+                    file_name,
+                    mime_type,
+                    size_bytes: 0,
+                    kind,
+                    is_executable,
+                    preview_data_url: None,
+                    error: Some("Attachment file cannot be empty.".to_string()),
+                });
+                continue;
+            }
+            if size_bytes as usize > MAX_CHAT_MEDIA_BYTES {
+                results.push(StagedFilePreviewDto {
+                    file_path: raw_path,
+                    file_name,
+                    mime_type,
+                    size_bytes,
+                    kind,
+                    is_executable,
+                    preview_data_url: None,
+                    error: Some("Attachment exceeds the 50 MB limit.".to_string()),
+                });
+                continue;
+            }
 
-        let bytes = Zeroizing::new(fs::read(path).map_err(|_| {
-            AppError::new("IO_ERROR", "Selected attachment file could not be read.")
-        })?);
-        if bytes.is_empty() {
-            return Err(AppError::new(
-                "INVALID_ATTACHMENT",
-                "Selected attachment is empty.",
-            ));
-        }
-        if bytes.len() > MAX_CHAT_MEDIA_BYTES {
-            return Err(AppError::new(
-                "FILE_TOO_LARGE",
-                "Attachment exceeds the 50 MB limit.",
-            ));
-        }
-
-        let actual_size = bytes.len() as u64;
-        let (mime_type, thumbnail_data_url) = match detect_pasted_image_mime(&bytes) {
-            None => (ext_mime.to_string(), None),
-            Some(detected_mime) => {
-                if bytes.len() <= THUMBNAIL_PASSTHROUGH_MAX_BYTES {
-                    (
-                        detected_mime.to_string(),
-                        Some(format!("data:{detected_mime};base64,{}", B64.encode(&*bytes))),
-                    )
-                } else if let Some(png_bytes) =
-                    create_image_thumbnail_png(&bytes, THUMBNAIL_MAX_DIMENSION)
-                {
-                    (
-                        detected_mime.to_string(),
-                        Some(format!("data:image/png;base64,{}", B64.encode(&*png_bytes))),
-                    )
-                } else {
-                    (detected_mime.to_string(), None)
+            let mut preview_data_url = None;
+            let mut effective_mime = mime_type;
+            let mut effective_kind = kind;
+            if kind == AttachmentKind::Image {
+                if let Ok(raw) = fs::read(path) {
+                    let bytes = Zeroizing::new(raw);
+                    if let Some(magic_mime) = detect_pasted_image_mime(&bytes) {
+                        effective_mime = magic_mime.to_string();
+                        effective_kind = AttachmentKind::Image;
+                        if bytes.len() <= DIRECT_PREVIEW_MAX_BYTES {
+                            preview_data_url = Some(format!(
+                                "data:{};base64,{}",
+                                magic_mime,
+                                B64.encode(&*bytes)
+                            ));
+                        } else {
+                            preview_data_url = generate_image_thumbnail_data_url(&bytes, 256);
+                        }
+                    } else {
+                        effective_mime = "application/octet-stream".to_string();
+                        effective_kind = AttachmentKind::File;
+                    }
                 }
             }
-        };
 
-        Ok(StagedAttachmentPreviewDto {
-            file_name,
-            size_bytes: actual_size,
-            mime_type,
-            kind,
-            thumbnail_data_url,
-        })
+            results.push(StagedFilePreviewDto {
+                file_path: raw_path,
+                file_name,
+                mime_type: effective_mime,
+                size_bytes,
+                kind: effective_kind,
+                is_executable,
+                preview_data_url,
+                error: None,
+            });
+        }
+        results
     })
     .await
-    .map_err(|_| AppError::new("IO_ERROR", "Attachment preview task failed."))?
+    .map_err(|_| AppError::new("IO_ERROR", "Failed staging attachment previews."))
 }
 
 #[tauri::command]
-pub async fn message_preview_attachment_file(
+pub async fn attachment_stage_preview(
     state: State<'_, AppState>,
-    file_path: String,
-) -> Result<StagedAttachmentPreviewDto, AppError> {
-    message_preview_attachment_file_core(&state, file_path).await
+    file_paths: Vec<String>,
+) -> Result<Vec<StagedFilePreviewDto>, AppError> {
+    attachment_stage_preview_core(&state, file_paths).await
 }
 

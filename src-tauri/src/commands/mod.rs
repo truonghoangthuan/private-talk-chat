@@ -443,12 +443,33 @@ pub async fn compute_total_unread(
         .supabase
         .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
         .await?;
-    Ok(counts
-        .iter()
-        .filter(|(cid, _)| {
-            sess.conversation_alert_modes.get(cid) != Some(&ConversationAlertMode::Muted)
-                && !sess.muted_conversation_ids.contains(cid)
-        })
-        .map(|(_, &v)| v)
-        .fold(0u32, |acc, v| acc.saturating_add(v)))
+    let now = chrono::Utc::now();
+    let mut total = 0u32;
+    for (cid, &server_unread) in &counts {
+        if resolve_effective_alert_mode(sess, *cid, now) == ConversationAlertMode::Muted {
+            continue;
+        }
+        let effective_unread = if server_unread > 0 {
+            if let Some(wm) = sess.local_read_watermarks.get(cid) {
+                state
+                    .supabase
+                    .count_unread_messages_after(
+                        &sess.supabase_access_token,
+                        *cid,
+                        sess.user_id,
+                        wm.created_at,
+                        wm.message_id,
+                    )
+                    .await
+                    .map(|local| local.min(server_unread))
+                    .unwrap_or(server_unread)
+            } else {
+                server_unread
+            }
+        } else {
+            0
+        };
+        total = total.saturating_add(effective_unread);
+    }
+    Ok(total)
 }

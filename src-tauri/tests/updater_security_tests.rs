@@ -246,6 +246,12 @@ async fn t005_concurrent_lock_and_dpapi_session_preservation() {
         muted_conversation_ids: Vec::new(),
         conversation_alert_modes: HashMap::new(),
         outbox: Vec::new(),
+        my_availability: Default::default(),
+        my_status_note: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        local_read_watermarks: HashMap::new(),
     };
     save_session_to_path(&session_path, &session).expect("dpapi save");
     let before_bytes = std::fs::read(&session_path).expect("read dpapi");

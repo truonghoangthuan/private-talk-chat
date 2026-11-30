@@ -160,6 +160,10 @@ pub fn run() {
             platform::taskbar::apply_main_window_icons(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 platform::window::apply_window_frame_attributes(&window, true);
+                if !platform::startup::should_start_minimized(std::env::args()) {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
             let _ = platform::tray::setup_system_tray(app.handle());
             platform::window::register_session_lock_listener(app.handle());
@@ -176,10 +180,22 @@ pub fn run() {
                         .idle_lock_minutes;
                     let is_unlocked = st
                         .active_session()
-                        .map(|s| !s.is_locked)
-                        .unwrap_or(false);
+                        .map(|s| (!s.is_locked).then_some(s.user_id))
+                        .ok()
+                        .flatten();
+                    if let Some(uid) = is_unlocked {
+                        if matches!(
+                            commands::reconcile_expired_timed_mutes(&st, uid, chrono::Utc::now()).await,
+                            Ok(true)
+                        ) {
+                            if let Ok(sess) = st.active_session() {
+                                commands::emit_conversation_organization_updated(&idle_app, &sess);
+                            }
+                            commands::refresh_taskbar_badge(&idle_app, &st).await;
+                        }
+                    }
                     let idle_ms = platform::window::system_idle_duration_ms();
-                    if platform::window::should_idle_lock(idle_ms, timeout_minutes, is_unlocked) {
+                    if platform::window::should_idle_lock(idle_ms, timeout_minutes, is_unlocked.is_some()) {
                         if commands::auth::seal_session_keys_immediately(&st) {
                             platform::taskbar::update_taskbar_unread_badge(&idle_app, 0);
                             if let Ok(dto) = commands::auth::auth_lock_session_core(&st).await {
@@ -315,6 +331,9 @@ pub fn run() {
             commands::messages::message_list,
             commands::messages::message_list_around,
             commands::messages::search_messages,
+            commands::messages::conversation_list_shared_items,
+            commands::messages::bookmark_toggle,
+            commands::messages::bookmark_list,
             commands::messages::message_forward,
             commands::messages::message_send,
             commands::messages::message_edit,
@@ -323,14 +342,19 @@ pub fn run() {
             commands::messages::message_unpin,
             commands::messages::message_list_pinned,
             commands::messages::message_toggle_reaction,
+            commands::messages::poll_create,
+            commands::messages::poll_vote,
+            commands::messages::poll_close,
             commands::messages::message_mark_seen,
             commands::messages::message_save_attachment,
+            commands::messages::attachment_stage_preview,
             commands::messages::message_copy_image,
-            commands::messages::message_preview_attachment_file,
             commands::messages::typing_set_status,
             commands::messages::realtime_set_active_conversation,
+            commands::realtime::presence_set_status,
             commands::outbox::outbox_list,
             commands::outbox::outbox_enqueue,
+            commands::outbox::outbox_enqueue_batch,
             commands::outbox::outbox_flush,
             commands::outbox::outbox_retry,
             commands::outbox::outbox_cancel,

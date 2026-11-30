@@ -176,12 +176,15 @@ async fn build_conversation_dto_with_unread(
             None => get_profile_cached(state, &sess.supabase_access_token, mr.user_id).await?,
         };
         let avatar_url = resolve_avatar_url(&profile.avatar_path);
+        let presence = state.realtime.get_user_presence(mr.user_id);
         members.push(ConversationMemberDto {
             user_id: mr.user_id.to_string(),
             username: profile.username,
             display_name: profile.display_name,
             avatar_url,
-            is_online: state.realtime.is_user_online(mr.user_id),
+            is_online: presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline,
+            availability: presence.availability,
+            status_note: presence.status_note,
             is_host: conv.host_id == Some(mr.user_id),
             joined_at: mr.joined_at,
         });
@@ -217,11 +220,16 @@ async fn build_conversation_dto_with_unread(
                         sig,
                     ) {
                         Ok(env) => {
-                            latest_preview = env.text.or_else(|| {
-                                env.attachment
-                                    .as_ref()
-                                    .map(|a| format!("[{}]", a.file_name))
-                            });
+                            latest_preview = env
+                                .text
+                                .or_else(|| {
+                                    env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
+                                })
+                                .or_else(|| {
+                                    env.attachment
+                                        .as_ref()
+                                        .map(|a| format!("[{}]", a.file_name))
+                                });
                         }
                         Err(DecryptionStatus::VerificationFailed) => {
                             latest_preview = Some("Verification failed — content blocked".to_string());
@@ -400,7 +408,27 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
 
     let mut out = Vec::with_capacity(convs.len());
     for conv in convs {
-        let unread_count = unread_map.get(&conv.id).copied().unwrap_or(0);
+        let server_unread = unread_map.get(&conv.id).copied().unwrap_or(0);
+        let unread_count = if server_unread > 0 {
+            if let Some(wm) = sess.local_read_watermarks.get(&conv.id) {
+                state
+                    .supabase
+                    .count_unread_messages_after(
+                        &sess.supabase_access_token,
+                        conv.id,
+                        sess.user_id,
+                        wm.created_at,
+                        wm.message_id,
+                    )
+                    .await
+                    .map(|local| local.min(server_unread))
+                    .unwrap_or(server_unread)
+            } else {
+                server_unread
+            }
+        } else {
+            0
+        };
         let member_rows = members_by_conv.remove(&conv.id).unwrap_or_default();
         let mut members = Vec::with_capacity(member_rows.len());
         for mr in member_rows {
@@ -409,12 +437,15 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                 None => get_profile_cached(state, token, mr.user_id).await?,
             };
             let avatar_url = resolve_avatar_url(&profile.avatar_path);
+            let presence = state.realtime.get_user_presence(mr.user_id);
             members.push(ConversationMemberDto {
                 user_id: mr.user_id.to_string(),
                 username: profile.username,
                 display_name: profile.display_name,
                 avatar_url,
-                is_online: state.realtime.is_user_online(mr.user_id),
+                is_online: presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline,
+                availability: presence.availability,
+                status_note: presence.status_note,
                 is_host: conv.host_id == Some(mr.user_id),
                 joined_at: mr.joined_at,
             });
@@ -449,11 +480,16 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                             sig,
                         ) {
                             Ok(env) => {
-                                latest_preview = env.text.or_else(|| {
-                                    env.attachment
-                                        .as_ref()
-                                        .map(|a| format!("[{}]", a.file_name))
-                                });
+                                latest_preview = env
+                                    .text
+                                    .or_else(|| {
+                                        env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
+                                    })
+                                    .or_else(|| {
+                                        env.attachment
+                                            .as_ref()
+                                            .map(|a| format!("[{}]", a.file_name))
+                                    });
                             }
                             Err(DecryptionStatus::VerificationFailed) => {
                                 latest_preview =
@@ -949,6 +985,7 @@ pub async fn purge_local_conversation_state(
         .mutate_session_for_user(user_id, move |cur| {
             cur.cached_epoch_keys
                 .retain(|k, _| !k.starts_with(&prefix));
+            cur.saved_bookmarks.retain(|b| b.conversation_id != cid);
             let mut ids = removed_ids_ref.lock().expect("removed_ids");
             cur.outbox.retain(|e| {
                 if e.conversation_id == cid {
@@ -1087,6 +1124,55 @@ pub async fn conversation_leave_group<R: Runtime>(
 
 pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, AppError> {
     let sess = state.ensure_active_session().await?;
+    let send_receipts = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .send_read_receipts;
+
+    if !send_receipts {
+        let convs = state
+            .supabase
+            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+            .await?;
+        let mut updates = Vec::new();
+        for conv in convs {
+            if let Ok(rows) = state
+                .supabase
+                .list_messages(&sess.supabase_access_token, conv.id, 1, None, None)
+                .await
+            {
+                if let Some(last) = rows.into_iter().next() {
+                    updates.push((
+                        conv.id,
+                        crate::platform::dpapi::LocalReadWatermark {
+                            created_at: last.created_at,
+                            message_id: last.id,
+                        },
+                    ));
+                }
+            }
+        }
+        state
+            .mutate_session_for_user(sess.user_id, move |cur| {
+                for (cid, wm) in updates {
+                    let should_update = cur
+                        .local_read_watermarks
+                        .get(&cid)
+                        .map(|existing| {
+                            (wm.created_at, wm.message_id)
+                                > (existing.created_at, existing.message_id)
+                        })
+                        .unwrap_or(true);
+                    if should_update {
+                        cur.local_read_watermarks.insert(cid, wm);
+                    }
+                }
+            })
+            .await?;
+        return Ok(0);
+    }
+
     let count = state
         .supabase
         .rpc_mark_all_conversations_read(&sess.supabase_access_token, sess.user_id)

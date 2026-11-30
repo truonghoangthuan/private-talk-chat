@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod dpapi;
 pub mod notifications;
 pub mod preferences;
+pub mod startup;
 pub mod taskbar;
 pub mod tray;
 pub mod window;
@@ -23,6 +24,8 @@ pub enum PlatformError {
     NotificationError,
     #[error("clipboard image operation failed")]
     ClipboardError,
+    #[error("startup registry operation failed")]
+    StartupRegistryError,
 }
 
 #[cfg(windows)]

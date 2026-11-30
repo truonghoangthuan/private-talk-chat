@@ -1,6 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
-import { MediaViewer } from "./MediaViewer";
+import { describe, expect, it, vi } from "vitest";
+import { MediaLightbox, MediaViewer } from "./MediaViewer";
+import {
+  buildConversationMediaGallery,
+  reconcileLightboxAfterRemoval,
+  resolveLightboxStepIndex,
+} from "../../lib/timeline";
 
 const { initialState } = vi.hoisted(() => ({ initialState: vi.fn((value: unknown) => value) }));
 vi.mock("react", async (importOriginal) => {
@@ -55,4 +60,150 @@ it("renders user-facing alert when save or copy action fails", () => {
   const markup = renderImageAttachment();
   expect(markup).toContain('role="alert"');
   expect(markup).toContain("Copy failed: Clipboard unavailable");
+});
+
+describe("MediaLightbox & gallery helpers", () => {
+  const sampleItems = [1, 2, 3, 4, 5].map((n) => ({
+    messageId: `m${n}`,
+    conversationId: "c1",
+    createdAt: `2026-01-0${n}T00:00:00Z`,
+    kind: (n === 4 ? "video" : "image") as "image" | "video",
+    mimeType: n === 4 ? "video/mp4" : "image/png",
+    fileName: n === 4 ? `clip-${n}.mp4` : `img-${n}.png`,
+    mediaUrl: `privatetalk-media://localhost/c1/m${n}`,
+    sizeBytes: 1024 * n,
+  }));
+
+  it("renders 3 / 5 position counter and navigation controls at middle item", () => {
+    const markup = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m3" onSelectMessageId={() => {}} />
+    );
+    expect(markup).toContain("3 / 5");
+    expect(markup).toContain('aria-label="Previous media"');
+    expect(markup).toContain('aria-label="Next media"');
+    expect(markup).toContain('aria-label="Reset zoom (100%)"');
+    expect(markup).toContain('aria-label="Copy image"');
+    expect(markup).toContain('aria-label="Download attachment"');
+  });
+
+  it("disables Previous at 1 / 5 and Next at 5 / 5", () => {
+    const firstMarkup = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m1" onSelectMessageId={() => {}} />
+    );
+    expect(firstMarkup).toContain("1 / 5");
+    expect(firstMarkup).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Previous media"/);
+
+    const lastMarkup = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m5" onSelectMessageId={() => {}} />
+    );
+    expect(lastMarkup).toContain("5 / 5");
+    expect(lastMarkup).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Next media"/);
+  });
+
+  it("renders video controls without image-only copy or zoom controls on video slides", () => {
+    const markup = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m4" onSelectMessageId={() => {}} />
+    );
+    expect(markup).toContain("4 / 5");
+    expect(markup).toContain("<video");
+    expect(markup).toContain("controls");
+    expect(markup).not.toContain('aria-label="Copy image"');
+    expect(markup).not.toContain("Reset zoom");
+    expect(markup).toContain('aria-label="Download attachment"');
+  });
+
+  it("builds deduplicated chronological gallery and reconciles removal cleanly", () => {
+    const gallery = buildConversationMediaGallery(
+      [
+        {
+          id: "m2",
+          conversation_id: "c1",
+          sender_id: "u1",
+          sender_username: "a",
+          sender_display_name: "A",
+          sender_avatar_url: null,
+          epoch: 1,
+          status: "verified",
+          text: null,
+          attachment: {
+            mime_type: "image/png",
+            file_name: "two.png",
+            size_bytes: 10,
+            kind: "image",
+            is_executable: false,
+            media_url: "/2.png",
+          },
+          reply_to: null,
+          is_forwarded: false,
+          is_pinned: false,
+          pinned_at: null,
+          pinned_by_display_name: null,
+          is_edited: false,
+          edited_at: null,
+          is_removed: false,
+          removed_at: null,
+          created_at: "2026-01-02T00:00:00Z",
+          seen_by: [],
+          reactions: [],
+          poll: null,
+        },
+        {
+          id: "m1",
+          conversation_id: "c1",
+          sender_id: "u1",
+          sender_username: "a",
+          sender_display_name: "A",
+          sender_avatar_url: null,
+          epoch: 1,
+          status: "verified",
+          text: null,
+          attachment: null,
+          reply_to: null,
+          is_forwarded: false,
+          is_pinned: false,
+          pinned_at: null,
+          pinned_by_display_name: null,
+          is_edited: false,
+          edited_at: null,
+          is_removed: true,
+          removed_at: "2026-01-03T00:00:00Z",
+          created_at: "2026-01-01T00:00:00Z",
+          seen_by: [],
+          reactions: [],
+          poll: null,
+        },
+      ],
+      [
+        {
+          message_id: "m1",
+          sender_id: "u1",
+          sender_display_name: "A",
+          created_at: "2026-01-01T00:00:00Z",
+          file_name: "removed.png",
+          mime_type: "image/png",
+          size_bytes: 10,
+          kind: "image",
+          media_url: "/1.png",
+        },
+        {
+          message_id: "m0",
+          sender_id: "u1",
+          sender_display_name: "A",
+          created_at: "2026-01-00T00:00:00Z",
+          file_name: "older.mp4",
+          mime_type: "video/mp4",
+          size_bytes: 20,
+          kind: "video",
+          media_url: "/0.mp4",
+        },
+      ],
+      "c1"
+    );
+    expect(gallery.map((g) => g.messageId)).toEqual(["m0", "m2"]);
+    expect(resolveLightboxStepIndex(0, 5, -1)).toBe(0);
+    expect(resolveLightboxStepIndex(4, 5, 1)).toBe(4);
+    expect(resolveLightboxStepIndex(2, 5, 1)).toBe(3);
+    expect(reconcileLightboxAfterRemoval(sampleItems.slice(0, 2), "m3", 2)).toBe("m2");
+    expect(reconcileLightboxAfterRemoval([], "m1", 0)).toBeNull();
+  });
 });

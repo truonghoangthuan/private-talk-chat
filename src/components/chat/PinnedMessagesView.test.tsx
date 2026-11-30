@@ -39,6 +39,7 @@ describe("PinnedMessagesView", () => {
               created_at: createdAt,
               seen_by: [],
               reactions: [],
+              poll: null,
             },
           },
         ]}

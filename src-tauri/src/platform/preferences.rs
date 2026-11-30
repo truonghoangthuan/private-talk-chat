@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::dpapi::{default_session_path, ConversationAlertMode};
+use super::dpapi::{default_session_path, ConversationAlertMode, TimedMuteEntry};
 use super::PlatformError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -26,7 +26,21 @@ pub struct DesktopPreferences {
     pub idle_lock_minutes: u32,
     pub notification_sound_enabled: bool,
     #[serde(default)]
+    pub launch_at_startup: bool,
+    #[serde(default = "default_true")]
+    pub send_read_receipts: bool,
+    #[serde(default = "default_true")]
+    pub show_typing_indicators: bool,
+    #[serde(default)]
     pub conversation_alert_modes_by_user: HashMap<Uuid, HashMap<Uuid, ConversationAlertMode>>,
+    #[serde(default)]
+    pub archived_conversations_by_user: HashMap<Uuid, Vec<Uuid>>,
+    #[serde(default)]
+    pub timed_mutes_by_user: HashMap<Uuid, HashMap<Uuid, TimedMuteEntry>>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for DesktopPreferences {
@@ -37,7 +51,12 @@ impl Default for DesktopPreferences {
             lock_on_windows_lock: true,
             idle_lock_minutes: 15,
             notification_sound_enabled: true,
+            launch_at_startup: false,
+            send_read_receipts: true,
+            show_typing_indicators: true,
             conversation_alert_modes_by_user: HashMap::new(),
+            archived_conversations_by_user: HashMap::new(),
+            timed_mutes_by_user: HashMap::new(),
         }
     }
 }

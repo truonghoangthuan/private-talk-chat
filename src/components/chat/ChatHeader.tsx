@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { Lock, PanelRight, Search, Settings2, Users } from "lucide-react";
-import type { ConversationDto } from "../../lib/types";
+import { getPresenceMeta } from "../../lib/conversations";
+import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
 
 interface ChatHeaderProps {
   conversation: ConversationDto;
   currentUserId: string;
   onlineUserIds: Set<string>;
+  presenceByUser?: Record<string, PresenceInfoDto>;
   inspectorOpen: boolean;
   pinnedCount: number;
   searchOpen: boolean;
@@ -18,6 +20,7 @@ export function ChatHeader({
   conversation,
   currentUserId,
   onlineUserIds,
+  presenceByUser = {},
   inspectorOpen,
   pinnedCount,
   searchOpen,
@@ -38,19 +41,41 @@ export function ChatHeader({
     ? conversation.name || "Untitled Group"
     : peer?.display_name || peer?.username || "Direct Chat";
 
+  const peerPresence = peer
+    ? presenceByUser[peer.user_id] ?? {
+        availability:
+          peer.is_online || onlineUserIds.has(peer.user_id)
+            ? peer.availability !== "offline"
+              ? peer.availability
+              : ("available" as const)
+            : ("offline" as const),
+        status_note: peer.status_note,
+      }
+    : null;
+
   const isOnline = conversation.is_group
     ? conversation.members.some(
         (m) => m.user_id !== currentUserId && (m.is_online || onlineUserIds.has(m.user_id))
       )
-    : peer
-    ? peer.is_online || onlineUserIds.has(peer.user_id)
-    : false;
+    : peerPresence !== null && peerPresence.availability !== "offline";
+
+  const peerMeta = peerPresence ? getPresenceMeta(peerPresence.availability) : null;
 
   const subtitle = conversation.is_group
     ? `${conversation.members.length} members`
-    : isOnline
-    ? "Online"
+    : peerMeta
+    ? peerPresence?.status_note
+      ? `${peerMeta.label} · ${peerPresence.status_note}`
+      : peerPresence?.availability === "available"
+      ? "Online"
+      : peerMeta.label
     : "Offline";
+
+  const dotClass = conversation.is_group
+    ? isOnline
+      ? "bg-[var(--status-online)]"
+      : "bg-slate-500"
+    : peerMeta?.dotClass ?? "bg-slate-500";
 
   return (
     <header className="h-14 shrink-0 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
@@ -74,9 +99,7 @@ export function ChatHeader({
           )}
           <span
             aria-hidden="true"
-            className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
-              isOnline ? "bg-[var(--status-online)]" : "bg-slate-500"
-            }`}
+            className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${dotClass}`}
           />
         </div>
 

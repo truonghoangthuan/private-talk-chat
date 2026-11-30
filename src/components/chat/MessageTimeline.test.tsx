@@ -29,6 +29,7 @@ function makeMessage(overrides: Partial<MessageDto> = {}): MessageDto {
     created_at: "2026-11-26T15:05:00.000Z",
     seen_by: [],
     reactions: [],
+    poll: null,
     ...overrides,
   };
 }
@@ -118,5 +119,83 @@ describe("MessageTimeline historical jump-to-present banner", () => {
     );
     expect(html).not.toContain("Viewing older messages");
     expect(html).not.toContain("Jump to present");
+  });
+});
+
+describe("MessageTimeline poll card rendering", () => {
+  it("renders poll options, percentage bars, voter attribution, and creator/host-only Close Poll", () => {
+    const pollMsg = makeMessage({
+      id: "m-poll",
+      sender_id: "u1",
+      text: null,
+      poll: {
+        question: "Ship today?",
+        allow_multiple: false,
+        options: [
+          {
+            index: 0,
+            label: "Yes",
+            vote_count: 2,
+            voted_by_me: true,
+            voters: [
+              { user_id: "u1", display_name: "Alice" },
+              { user_id: "u2", display_name: "Bob" },
+            ],
+          },
+          {
+            index: 1,
+            label: "No",
+            vote_count: 0,
+            voted_by_me: false,
+            voters: [],
+          },
+        ],
+        total_voters: 2,
+        is_closed: false,
+        closed_by_id: null,
+        closed_by_display_name: null,
+        closed_at: null,
+      },
+    });
+
+    const creatorHtml = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[pollMsg]}
+        currentUserId="u1"
+        groupHostId="u1"
+        isGroup
+        highlightedMessageId={null}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+        onVotePoll={async () => {}}
+        onClosePoll={async () => {}}
+      />
+    );
+    expect(creatorHtml).toContain("Ship today?");
+    expect(creatorHtml).toContain("2 (100%)");
+    expect(creatorHtml).toContain("You, Bob");
+    expect(creatorHtml).toContain("Close Poll");
+    expect(creatorHtml).not.toContain('aria-label="Edit message"');
+
+    const memberHtml = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[pollMsg]}
+        currentUserId="u3"
+        groupHostId="u1"
+        isGroup
+        highlightedMessageId={null}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+        onVotePoll={async () => {}}
+        onClosePoll={async () => {}}
+      />
+    );
+    expect(memberHtml).not.toContain("Close Poll");
   });
 });

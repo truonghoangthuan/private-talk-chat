@@ -21,13 +21,13 @@ Verify compliance with the Constitution before finalizing any design or code cha
   - All backend, auth, crypto, and OS calls go through `src/lib/tauri-client.ts` (`invoke` / `listen`) using DTOs in `src/lib/types.ts`.
   - **Never** import Supabase clients, store tokens/keys, or perform cryptography in `src/`.
 - **Rust Core (`src-tauri/src/`)**:
-  - `crypto/`: `kdf.rs` (split-credential `HKDF` + `Argon2id`), `keys.rs` (`X25519` + `Ed25519` + bundle/epoch wrapping), `aead.rs` (`ChaCha20-Poly1305` + `Ed25519` message/media envelopes, including `reply_to_message_id` inside `EncryptedMessageEnvelope`).
-  - `platform/`: Windows-native `dpapi.rs` (`CryptProtectData`/`CryptUnprotectData`), `preferences.rs` (`preferences.json`), `tray.rs` (system tray), `taskbar.rs` (`ITaskbarList3`), `notifications.rs`. Guard Win32 code with `#[cfg(windows)]`.
+  - `crypto/`: `kdf.rs` (split-credential `HKDF` + `Argon2id`), `keys.rs` (`X25519` + `Ed25519` + bundle/epoch wrapping), `aead.rs` (`ChaCha20-Poly1305` + `Ed25519` message/media/reaction/poll envelopes), `emoji_catalog.rs`.
+  - `platform/`: Windows-native `dpapi.rs` (`CryptProtectData`/`CryptUnprotectData`), `preferences.rs` (`preferences.json`), `startup.rs` (HKCU `Run\Bloop --minimized`), `tray.rs` (system tray), `taskbar.rs` (`ITaskbarList3`), `notifications.rs`. Guard Win32 code with `#[cfg(windows)]`.
   - `state/media_cache.rs`: `DecryptedMediaCache` storing `Zeroizing<Vec<u8>>` in RAM (max 64 entries / 150 MiB).
   - `supabase/`: HTTP/WebSocket clients (`auth.rs`, `postgrest.rs`, `storage.rs`, `realtime.rs`) plus `LocalLoopbackStore` fallback when Supabase env vars are absent.
-  - `commands/`: Tauri IPC handlers (`auth.rs` including `auth_lock_session`, `auth_unlock_session`, `avatar_preview_file`, `contacts.rs`, `conversations.rs` including `conversation_mark_all_read`, `messages.rs` including `message_pin`, `message_unpin`, `message_list_pinned`, `message_toggle_reaction`, and reply verification/preview resolution, `mod.rs` including `preferences_get`, `preferences_update`).
+  - `commands/`: Tauri IPC handlers (`auth.rs` including `auth_lock_session`, `auth_unlock_session`, `avatar_preview_file`, `contacts.rs`, `conversations.rs` including `conversation_mark_all_read`, `messages/` including `polls.rs`, `bookmarks.rs`, `pins.rs`, `reactions.rs`, `media.rs`, `search.rs`, `preferences.rs`, `outbox.rs`, `realtime.rs`).
   - `lib.rs`: Initializes tracing, registers `privatetalk-media://` custom URI handler, emits `window:focus_changed`, and registers all Tauri commands.
-- **Database (`supabase/`)**: PostgreSQL schema, `citext`, RLS policies, `SECURITY DEFINER` RPCs (`add_mutual_contact`, `remove_or_leave_group_member`, `remove_sent_message`), `avatars` / `chat-media` storage buckets in `supabase/migrations/0001_private_talk_schema.sql`, and `public.pinned_messages` + auto-unpin in `supabase/migrations/0002_pinned_messages.sql`.
+- **Database (`supabase/`)**: PostgreSQL schema, `citext`, RLS policies, `SECURITY DEFINER` RPCs, `avatars` / `chat-media` storage buckets in `supabase/migrations/0001_private_talk_schema.sql` through `0010_group_polls.sql` (`poll_votes`, `poll_closures`).
 
 ## Non-Negotiable Security Invariants
 

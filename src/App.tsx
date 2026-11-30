@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
@@ -8,6 +8,7 @@ import { UserStatusDock } from "./components/layout/UserStatusDock";
 import { playNotificationChime } from "./lib/sound";
 import { ChatHeader } from "./components/chat/ChatHeader";
 import { MessageTimeline } from "./components/chat/MessageTimeline";
+import { MediaLightbox } from "./components/chat/MediaViewer";
 import { VaultInspector } from "./components/chat/VaultInspector";
 import { TypingIndicator } from "./components/chat/TypingIndicator";
 import { MessageComposer } from "./components/chat/MessageComposer";
@@ -19,6 +20,7 @@ import { ProfileModal } from "./components/modals/ProfileModal";
 import { GroupManageDrawer } from "./components/modals/GroupManageDrawer";
 import { KeyboardShortcutsModal } from "./components/modals/KeyboardShortcutsModal";
 import { ForwardMessageModal } from "./components/modals/ForwardMessageModal";
+import { PollCreatorModal } from "./components/modals/PollCreatorModal";
 import { QuickSwitcherModal } from "./components/modals/QuickSwitcherModal";
 import { tauriClient } from "./lib/tauri-client";
 import { useDrafts } from "./hooks/useDrafts";
@@ -67,6 +69,7 @@ import {
   saveVaultInspectorOpen,
 } from "./lib/preferences";
 import type {
+  AvailabilityStatus,
   ContactDto,
   ContactRequestsOverviewDto,
   ConversationAlertMode,
@@ -74,11 +77,19 @@ import type {
   DesktopPreferencesDto,
   MessageDto,
   NotificationPrivacyMode,
+  PresenceInfoDto,
+  SavedBookmarkDto,
+  SharedMediaItemDto,
+  TimedMuteDto,
   TypingUserDto,
   UpdateStatusDto,
   UserProfileDto,
 } from "./lib/types";
-import type { MessageNotificationToast } from "./lib/ui-polish";
+import {
+  buildConversationMediaGallery,
+  type MessageNotificationToast,
+  reconcileLightboxAfterRemoval,
+} from "./lib/ui-polish";
 
 const INITIAL_UPDATE_STATUS: UpdateStatusDto = {
   phase: "idle",
@@ -137,9 +148,12 @@ export function App() {
     Record<string, TypingUserDto[]>
   >({});
   const [activeModal, setActiveModal] = useState<
-    null | "profile" | "shortcuts" | "quick_switcher" | "group_create" | "group_manage"
+    null | "profile" | "shortcuts" | "quick_switcher" | "group_create" | "group_manage" | "poll_create"
   >(null);
   const [forwardingMessageIds, setForwardingMessageIds] = useState<string[] | null>(null);
+  const [lightboxMessageId, setLightboxMessageId] = useState<string | null>(null);
+  const [hydratedSharedMedia, setHydratedSharedMedia] = useState<SharedMediaItemDto[]>([]);
+  const lastLightboxIndexRef = useRef<number>(0);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusDto>(
     INITIAL_UPDATE_STATUS
   );
@@ -162,11 +176,23 @@ export function App() {
     lock_on_windows_lock: true,
     idle_lock_minutes: 15,
     notification_sound_enabled: true,
+    launch_at_startup: false,
+    send_read_receipts: true,
+    show_typing_indicators: true,
   });
   const [manuallyUnreadConversationIds, setManuallyUnreadConversationIds] = useState<string[]>(
     []
   );
   const [messageToasts, setMessageToasts] = useState<MessageNotificationToast[]>([]);
+  const [presenceByUser, setPresenceByUser] = useState<Record<string, PresenceInfoDto>>({});
+  const [myAvailability, setMyAvailability] = useState<AvailabilityStatus>("available");
+  const [myStatusNote, setMyStatusNote] = useState<string | null>(null);
+  const [savedBookmarks, setSavedBookmarks] = useState<SavedBookmarkDto[]>([]);
+  const [bookmarkedMessageIds, setBookmarkedMessageIds] = useState<Set<string>>(() => new Set());
+  const [archivedConversationIds, setArchivedConversationIds] = useState<string[]>([]);
+  const [timedMutes, setTimedMutes] = useState<Record<string, TimedMuteDto>>({});
+  const myAvailabilityRef = useRef<AvailabilityStatus>(myAvailability);
+  myAvailabilityRef.current = myAvailability;
   // Refs (not state) so the `onMessageUpsert` realtime handler below always
   // reads the latest value without needing `conversations`/
   // `mutedConversationIds` in its effect's dependency array — adding them
@@ -314,6 +340,13 @@ export function App() {
     clearDrafts();
     setMessageToasts([]);
     setOnlineUserIds(new Set());
+    setPresenceByUser({});
+    setMyAvailability("available");
+    setMyStatusNote(null);
+    setSavedBookmarks([]);
+    setBookmarkedMessageIds(new Set());
+    setArchivedConversationIds([]);
+    setTimedMutes({});
     setTypingByConv({});
     setSearchOpen(false);
     setSearchQuery("");
@@ -368,6 +401,15 @@ export function App() {
     async (password: string) => {
       const dto = await tauriClient.authUnlockSession(password);
       if (dto.status === "unlocked" && dto.profile) {
+        setMyAvailability(dto.my_availability ?? "available");
+        setMyStatusNote(dto.my_status_note ?? null);
+        setBookmarkedMessageIds(new Set(dto.bookmarked_message_ids ?? []));
+        setArchivedConversationIds(dto.archived_conversation_ids ?? []);
+        setTimedMutes(dto.timed_mutes ?? {});
+        void tauriClient
+          .bookmarkList()
+          .then(setSavedBookmarks)
+          .catch(() => {});
         const pendingCid = pendingOpenConversationIdRef.current;
         pendingOpenConversationIdRef.current = null;
         setLockedSession(null);
@@ -392,6 +434,9 @@ export function App() {
       lockOnWindowsLock?: boolean;
       idleLockMinutes?: number;
       notificationSoundEnabled?: boolean;
+      launchAtStartup?: boolean;
+      sendReadReceipts?: boolean;
+      showTypingIndicators?: boolean;
     }) => {
       const updated = await tauriClient.preferencesUpdate(patch);
       setDesktopPreferences(updated);
@@ -658,7 +703,7 @@ export function App() {
     let active = true;
     const unlisten = tauriClient
       .onNotificationPlaySound(() => {
-        if (active) playNotificationChime();
+        if (active && myAvailabilityRef.current !== "dnd") playNotificationChime();
       })
       .catch(() => null);
     return () => {
@@ -682,6 +727,15 @@ export function App() {
           });
         } else if (restored.status === "unlocked" && restored.profile) {
           setUser(restored.profile);
+          setMyAvailability(restored.my_availability ?? "available");
+          setMyStatusNote(restored.my_status_note ?? null);
+          setBookmarkedMessageIds(new Set(restored.bookmarked_message_ids ?? []));
+          setArchivedConversationIds(restored.archived_conversation_ids ?? []);
+          setTimedMutes(restored.timed_mutes ?? {});
+          void tauriClient
+            .bookmarkList()
+            .then(setSavedBookmarks)
+            .catch(() => {});
           hydrateAlertModes(
             restored.profile.id,
             restored.conversation_alert_modes ?? {},
@@ -822,6 +876,8 @@ export function App() {
     handleTogglePinMessage,
     handleUnpinMessage,
     handleToggleReaction,
+    handleVotePoll,
+    handleClosePoll,
     handleCancelReply,
     handleAutoEditConsumed,
     resetOnLogout,
@@ -926,11 +982,11 @@ export function App() {
 
   const handleTypingChangeForActive = useCallback(
     (isTyping: boolean) => {
-      if (selectedConversationId) {
+      if (selectedConversationId && desktopPreferences.show_typing_indicators) {
         tauriClient.typingSetStatus(selectedConversationId, isTyping).catch(() => {});
       }
     },
-    [selectedConversationId]
+    [selectedConversationId, desktopPreferences.show_typing_indicators]
   );
 
   const handleConversationRemoved = useCallback((cid: string) => {
@@ -958,9 +1014,11 @@ export function App() {
     conversationsRef,
     mutedConversationIdsRef,
     conversationAlertModesRef,
+    myAvailabilityRef,
     notificationSoundEnabledRef,
     isWindowFocusedRef,
     setOnlineUserIds,
+    setPresenceByUser,
     setTypingByConv,
     setMessages,
     setPinnedMessages,
@@ -970,6 +1028,12 @@ export function App() {
     onConversationRemoved: handleConversationRemoved,
     isViewingHistoricalRef,
     onHistoricalNewMessage: handleHistoricalNewMessage,
+    onConversationOrganizationUpdated: (payload) => {
+      setConversationAlertModes(payload.conversation_alert_modes);
+      setMutedConversationIds(payload.muted_conversation_ids);
+      setTimedMutes(payload.timed_mutes);
+      setArchivedConversationIds(payload.archived_conversation_ids);
+    },
   });
 
   if (booting) {
@@ -1107,6 +1171,32 @@ export function App() {
   const activeConversation =
     conversations.find((c) => c.id === selectedConversationId) || null;
 
+  const galleryItems = useMemo(
+    () =>
+      activeConversation
+        ? buildConversationMediaGallery(messages, hydratedSharedMedia, activeConversation.id)
+        : [],
+    [activeConversation, messages, hydratedSharedMedia]
+  );
+
+  useEffect(() => {
+    setLightboxMessageId(null);
+    setHydratedSharedMedia([]);
+    lastLightboxIndexRef.current = 0;
+  }, [selectedConversationId]);
+
+  useEffect(() => {
+    if (!lightboxMessageId) return;
+    const idx = galleryItems.findIndex((item) => item.messageId === lightboxMessageId);
+    if (idx >= 0) {
+      lastLightboxIndexRef.current = idx;
+      return;
+    }
+    setLightboxMessageId((prev) =>
+      reconcileLightboxAfterRemoval(galleryItems, prev, lastLightboxIndexRef.current)
+    );
+  }, [galleryItems, lightboxMessageId]);
+
   const activeTypingUsers = activeConversation
     ? (typingByConv[activeConversation.id] || []).filter(
         (t) => t.user_id !== user.id
@@ -1137,6 +1227,7 @@ export function App() {
             conversations={conversations}
             selectedConversationId={selectedConversationId}
             onlineUserIds={onlineUserIds}
+            presenceByUser={presenceByUser}
             typingByConversation={typingByConv}
             mutedConversationIds={mutedConversationIds}
             pinnedConversationIds={pinnedConversationIds}
@@ -1147,6 +1238,13 @@ export function App() {
               <UserStatusDock
                 user={user}
                 darkMode={darkMode}
+                myAvailability={myAvailability}
+                myStatusNote={myStatusNote}
+                onChangePresence={async (availability, statusNote) => {
+                  const res = await tauriClient.presenceSetStatus(availability, statusNote);
+                  setMyAvailability(res.availability);
+                  setMyStatusNote(res.status_note);
+                }}
                 onToggleDarkMode={() => setDarkMode((d) => !d)}
                 onLockSession={() => {
                   void handleLockSession();
@@ -1174,6 +1272,76 @@ export function App() {
             onOpenCreateGroup={handleOpenCreateGroup}
             onOpenGroupSettings={handleOpenGroupSettings}
             onLeaveGroup={handleLeaveGroup}
+            savedBookmarks={savedBookmarks}
+            onJumpToBookmark={(cid, mid) => {
+              if (cid === selectedConversationId) {
+                scrollToMessage(mid);
+              } else {
+                scheduleJumpToMessage(cid, mid);
+                setSelectedConversationId(cid);
+              }
+            }}
+            onRemoveBookmark={(cid, mid) => {
+              void tauriClient
+                .bookmarkToggle(cid, mid)
+                .then((res) => {
+                  setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
+                  setSavedBookmarks((prev) => prev.filter((b) => b.message_id !== mid));
+                })
+                .catch(() => {});
+            }}
+            archivedConversationIds={archivedConversationIds}
+            timedMutes={timedMutes}
+            onToggleArchived={(cid) => {
+              const next = archivedConversationIds.includes(cid)
+                ? archivedConversationIds.filter((id) => id !== cid)
+                : [...archivedConversationIds, cid];
+              setArchivedConversationIds(next);
+              void tauriClient.preferencesUpdate({ archivedConversationIds: next }).catch(() => {});
+            }}
+            onSetTimedMute={(cid, durationHours) => {
+              if (!user) return;
+              if (durationHours === null) {
+                const nextTimed = { ...timedMutes };
+                const prevMode = nextTimed[cid]?.previous_mode ?? "all";
+                delete nextTimed[cid];
+                const nextModes = { ...conversationAlertModes, [cid]: prevMode };
+                const nextMuted = Object.entries(nextModes).filter(([, m]) => m === "muted").map(([id]) => id);
+                setTimedMutes(nextTimed);
+                setConversationAlertModes(nextModes);
+                setMutedConversationIds(nextMuted);
+                saveConversationAlertModes(user.id, nextModes);
+                saveMutedConversationIds(user.id, nextMuted);
+                void tauriClient
+                  .preferencesUpdate({
+                    timedMutes: nextTimed,
+                    conversationAlertModes: nextModes,
+                    mutedConversationIds: nextMuted,
+                  })
+                  .catch(() => {});
+                return;
+              }
+              const curMode = conversationAlertModes[cid] ?? (mutedConversationIds.includes(cid) ? "muted" : "all");
+              const entry: TimedMuteDto = {
+                muted_until: new Date(Date.now() + durationHours * 3600_000).toISOString(),
+                previous_mode: curMode === "muted" ? "all" : curMode,
+              };
+              const nextTimed = { ...timedMutes, [cid]: entry };
+              const nextModes = { ...conversationAlertModes, [cid]: "muted" as const };
+              const nextMuted = Array.from(new Set([...mutedConversationIds, cid]));
+              setTimedMutes(nextTimed);
+              setConversationAlertModes(nextModes);
+              setMutedConversationIds(nextMuted);
+              saveConversationAlertModes(user.id, nextModes);
+              saveMutedConversationIds(user.id, nextMuted);
+              void tauriClient
+                .preferencesUpdate({
+                  timedMutes: nextTimed,
+                  conversationAlertModes: nextModes,
+                  mutedConversationIds: nextMuted,
+                })
+                .catch(() => {});
+            }}
           />
         }
         inspector={
@@ -1183,6 +1351,7 @@ export function App() {
               conversation={activeConversation}
               currentUserId={user.id}
               onlineUserIds={onlineUserIds}
+              presenceByUser={presenceByUser}
               messages={messages}
               pinnedMessages={pinnedMessages}
               use24Hour={use24Hour}
@@ -1193,6 +1362,8 @@ export function App() {
               onJumpToMessage={scrollToMessage}
               onUnpinMessage={handleUnpinMessage}
               onOpenGroupDrawer={() => setActiveModal("group_manage")}
+              onOpenLightbox={setLightboxMessageId}
+              onSharedMediaLoaded={setHydratedSharedMedia}
               alertMode={
                 conversationAlertModes[activeConversation.id] ??
                 (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all")
@@ -1200,6 +1371,37 @@ export function App() {
               onChangeAlertMode={(mode) =>
                 handleSetConversationAlertMode(activeConversation.id, mode)
               }
+              timedMute={timedMutes[activeConversation.id]}
+              onSetTimedMute={(durationHours) => {
+                if (!user || durationHours === null) return;
+                const curMode =
+                  conversationAlertModes[activeConversation.id] ??
+                  (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all");
+                const entry: TimedMuteDto = {
+                  muted_until: new Date(Date.now() + durationHours * 3600_000).toISOString(),
+                  previous_mode: curMode === "muted" ? "all" : curMode,
+                };
+                const nextTimed = { ...timedMutes, [activeConversation.id]: entry };
+                const nextModes = {
+                  ...conversationAlertModes,
+                  [activeConversation.id]: "muted" as const,
+                };
+                const nextMuted = Array.from(
+                  new Set([...mutedConversationIds, activeConversation.id])
+                );
+                setTimedMutes(nextTimed);
+                setConversationAlertModes(nextModes);
+                setMutedConversationIds(nextMuted);
+                saveConversationAlertModes(user.id, nextModes);
+                saveMutedConversationIds(user.id, nextMuted);
+                void tauriClient
+                  .preferencesUpdate({
+                    timedMutes: nextTimed,
+                    conversationAlertModes: nextModes,
+                    mutedConversationIds: nextMuted,
+                  })
+                  .catch(() => {});
+              }}
             />
           ) : undefined
         }
@@ -1258,6 +1460,7 @@ export function App() {
                   conversation={activeConversation}
                   currentUserId={user.id}
                   onlineUserIds={onlineUserIds}
+                  presenceByUser={presenceByUser}
                   inspectorOpen={inspectorOpen}
                   pinnedCount={pinnedMessages.length}
                   searchOpen={searchOpen}
@@ -1298,6 +1501,13 @@ export function App() {
                       onReplyMessage={setReplyingTo}
                       onTogglePinMessage={handleTogglePinMessage}
                       onToggleReaction={handleToggleReaction}
+                      bookmarkedMessageIds={bookmarkedMessageIds}
+                      onToggleBookmarkMessage={async (msg) => {
+                        const res = await tauriClient.bookmarkToggle(msg.conversation_id, msg.id);
+                        setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
+                        const list = await tauriClient.bookmarkList().catch(() => null);
+                        if (list) setSavedBookmarks(list);
+                      }}
                       onJumpToMessage={scrollToMessage}
                       autoEditMessageId={autoEditMessageId}
                       onAutoEditConsumed={handleAutoEditConsumed}
@@ -1307,6 +1517,11 @@ export function App() {
                       isViewingHistorical={isViewingHistorical}
                       historicalNewCount={historicalNewCount}
                       onJumpToPresent={() => void handleJumpToPresent()}
+                      isGroup={activeConversation.is_group}
+                      groupHostId={activeConversation.host_id}
+                      onOpenLightbox={setLightboxMessageId}
+                      onVotePoll={handleVotePoll}
+                      onClosePoll={handleClosePoll}
                     />
                     <TypingIndicator typingUsers={activeTypingUsers} />
                     <MessageComposer
@@ -1314,6 +1529,11 @@ export function App() {
                       initialText={getDraft(activeConversation.id)}
                       members={activeConversation.members}
                       isGroup={activeConversation.is_group}
+                      onOpenPollCreator={
+                        activeConversation.is_group
+                          ? () => setActiveModal("poll_create")
+                          : undefined
+                      }
                       onEditLastMessage={handleEditLastMessage}
                       onDraftChange={handleDraftChangeForActive}
                       replyingTo={replyingTo}
@@ -1436,6 +1656,29 @@ export function App() {
             }
           }}
           onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === "poll_create" && activeConversation?.is_group && (
+        <PollCreatorModal
+          onCreate={async (question, options, allowMultiple) => {
+            await tauriClient.pollCreate(
+              activeConversation.id,
+              question,
+              options,
+              allowMultiple
+            );
+            await refreshContactsAndConversations();
+          }}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeConversation && (
+        <MediaLightbox
+          items={galleryItems}
+          activeMessageId={lightboxMessageId}
+          onSelectMessageId={setLightboxMessageId}
         />
       )}
 

@@ -1,16 +1,17 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
-use tauri::{AppHandle, Manager, Runtime};
+use chrono::{DateTime, Utc};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use uuid::Uuid;
 
-use crate::platform::dpapi::ConversationAlertMode;
+use crate::platform::dpapi::{ConversationAlertMode, DpapiProtectedSession, TimedMuteEntry};
 use crate::platform::preferences::{
     is_valid_idle_lock_minutes, save_preferences_to_path, NotificationPrivacyMode,
 };
 use crate::platform::taskbar::update_taskbar_unread_badge;
 
-use super::{compute_total_unread, AppError, AppState, DesktopPreferencesDto};
+use super::{compute_total_unread, AppError, AppState, DesktopPreferencesDto, TimedMuteDto};
 
 pub fn preferences_get_core(state: &AppState) -> DesktopPreferencesDto {
     let prefs = state.preferences.lock().expect("preferences mutex");
@@ -20,6 +21,9 @@ pub fn preferences_get_core(state: &AppState) -> DesktopPreferencesDto {
         lock_on_windows_lock: prefs.lock_on_windows_lock,
         idle_lock_minutes: prefs.idle_lock_minutes,
         notification_sound_enabled: prefs.notification_sound_enabled,
+        launch_at_startup: prefs.launch_at_startup,
+        send_read_receipts: prefs.send_read_receipts,
+        show_typing_indicators: prefs.show_typing_indicators,
     }
 }
 
@@ -28,17 +32,145 @@ pub fn preferences_get(state: tauri::State<'_, AppState>) -> Result<DesktopPrefe
     Ok(preferences_get_core(&state))
 }
 
-pub async fn preferences_update_core(
+#[derive(Debug, Default)]
+pub struct PreferencesUpdatePatch {
+    pub notification_privacy: Option<NotificationPrivacyMode>,
+    pub close_to_tray: Option<bool>,
+    pub lock_on_windows_lock: Option<bool>,
+    pub idle_lock_minutes: Option<u32>,
+    pub notification_sound_enabled: Option<bool>,
+    pub launch_at_startup: Option<bool>,
+    pub send_read_receipts: Option<bool>,
+    pub show_typing_indicators: Option<bool>,
+    pub muted_conversation_ids: Option<Vec<String>>,
+    pub conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
+    pub archived_conversation_ids: Option<Vec<String>>,
+    pub timed_mutes: Option<HashMap<String, TimedMuteDto>>,
+}
+
+pub fn resolve_effective_alert_mode(
+    sess: &DpapiProtectedSession,
+    cid: Uuid,
+    now: DateTime<Utc>,
+) -> ConversationAlertMode {
+    if let Some(entry) = sess.timed_mutes.get(&cid) {
+        if now < entry.muted_until {
+            return ConversationAlertMode::Muted;
+        }
+        return entry.previous_mode;
+    }
+    sess.conversation_alert_modes
+        .get(&cid)
+        .copied()
+        .unwrap_or_else(|| {
+            if sess.muted_conversation_ids.contains(&cid) {
+                ConversationAlertMode::Muted
+            } else {
+                ConversationAlertMode::All
+            }
+        })
+}
+
+pub fn emit_conversation_organization_updated<R: Runtime>(
+    app: &AppHandle<R>,
+    sess: &DpapiProtectedSession,
+) {
+    let modes: HashMap<String, ConversationAlertMode> = sess
+        .conversation_alert_modes
+        .iter()
+        .map(|(cid, mode)| (cid.to_string(), *mode))
+        .collect();
+    let muted: Vec<String> = sess
+        .muted_conversation_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let timed: HashMap<String, TimedMuteDto> = sess
+        .timed_mutes
+        .iter()
+        .map(|(cid, entry)| {
+            (
+                cid.to_string(),
+                TimedMuteDto {
+                    muted_until: entry.muted_until,
+                    previous_mode: entry.previous_mode,
+                },
+            )
+        })
+        .collect();
+    let archived: Vec<String> = sess
+        .archived_conversation_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let _ = app.emit(
+        "preferences:conversation_organization_updated",
+        serde_json::json!({
+            "conversation_alert_modes": modes,
+            "muted_conversation_ids": muted,
+            "timed_mutes": timed,
+            "archived_conversation_ids": archived,
+        }),
+    );
+}
+
+pub async fn reconcile_expired_timed_mutes(
     state: &AppState,
-    notification_privacy: Option<NotificationPrivacyMode>,
-    close_to_tray: Option<bool>,
-    lock_on_windows_lock: Option<bool>,
-    idle_lock_minutes: Option<u32>,
-    notification_sound_enabled: Option<bool>,
-    muted_conversation_ids: Option<Vec<String>>,
-    conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<bool, AppError> {
+    let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let changed_ref = std::sync::Arc::clone(&changed);
+    let updated = state
+        .mutate_session_for_user(user_id, move |cur| {
+            let expired_cids: Vec<(Uuid, ConversationAlertMode)> = cur
+                .timed_mutes
+                .iter()
+                .filter(|(_, entry)| now >= entry.muted_until)
+                .map(|(cid, entry)| (*cid, entry.previous_mode))
+                .collect();
+            if expired_cids.is_empty() {
+                return;
+            }
+            changed_ref.store(true, Ordering::SeqCst);
+            for (cid, prev_mode) in expired_cids {
+                cur.timed_mutes.remove(&cid);
+                cur.conversation_alert_modes.insert(cid, prev_mode);
+            }
+            cur.muted_conversation_ids = cur
+                .conversation_alert_modes
+                .iter()
+                .filter_map(|(cid, m)| (*m == ConversationAlertMode::Muted).then_some(*cid))
+                .collect();
+        })
+        .await?;
+
+    if !changed.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+
+    if let Some(s) = updated {
+        let _file_guard = state
+            .preferences_file_lock
+            .lock()
+            .expect("preferences file lock");
+        let mut prefs = state.preferences.lock().expect("preferences mutex");
+        prefs
+            .conversation_alert_modes_by_user
+            .insert(user_id, s.conversation_alert_modes.clone());
+        prefs
+            .timed_mutes_by_user
+            .insert(user_id, s.timed_mutes.clone());
+        let _ = save_preferences_to_path(&state.preferences_path, &prefs);
+    }
+    Ok(true)
+}
+
+pub async fn preferences_update_extended_core(
+    state: &AppState,
+    patch: PreferencesUpdatePatch,
 ) -> Result<DesktopPreferencesDto, AppError> {
-    if let Some(mins) = idle_lock_minutes {
+    if let Some(mins) = patch.idle_lock_minutes {
         if !is_valid_idle_lock_minutes(mins) {
             return Err(AppError::new(
                 "INVALID_PREFERENCE",
@@ -47,33 +179,96 @@ pub async fn preferences_update_core(
         }
     }
 
+    let parsed_timed_mutes: Option<HashMap<Uuid, TimedMuteEntry>> =
+        if let Some(raw_timed) = patch.timed_mutes {
+            let mut map = HashMap::with_capacity(raw_timed.len());
+            for (raw_cid, dto) in raw_timed {
+                if dto.previous_mode == ConversationAlertMode::Muted {
+                    return Err(AppError::new(
+                        "INVALID_PREFERENCE",
+                        "Timed mute previous_mode cannot be Muted.",
+                    ));
+                }
+                let cid = Uuid::parse_str(raw_cid.trim())
+                    .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+                map.insert(
+                    cid,
+                    TimedMuteEntry {
+                        muted_until: dto.muted_until,
+                        previous_mode: dto.previous_mode,
+                    },
+                );
+            }
+            Some(map)
+        } else {
+            None
+        };
+
+    let parsed_archived: Option<Vec<Uuid>> = if let Some(raw_archived) = patch.archived_conversation_ids {
+        let mut list = Vec::with_capacity(raw_archived.len());
+        for raw_cid in raw_archived {
+            let cid = Uuid::parse_str(raw_cid.trim())
+                .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+            if !list.contains(&cid) {
+                list.push(cid);
+            }
+        }
+        Some(list)
+    } else {
+        None
+    };
+
     let updated_prefs = {
         let _file_guard = state
             .preferences_file_lock
             .lock()
             .expect("preferences file lock");
+        if let Some(launch) = patch.launch_at_startup {
+            let is_test_profile = state
+                .preferences_path
+                .parent()
+                .and_then(|p| p.to_str())
+                .is_some_and(|s| s.contains("Temp") || s.contains("tmp"));
+            if !is_test_profile {
+                crate::platform::startup::set_launch_at_startup(launch, None).map_err(|_| {
+                    AppError::new(
+                        "STARTUP_REGISTRY_ERROR",
+                        "Failed to update Windows startup registry entry.",
+                    )
+                })?;
+            }
+        }
         let mut prefs = state.preferences.lock().expect("preferences mutex");
-        if let Some(np) = notification_privacy {
+        if let Some(np) = patch.notification_privacy {
             prefs.notification_privacy = np;
         }
-        if let Some(ctt) = close_to_tray {
+        if let Some(ctt) = patch.close_to_tray {
             prefs.close_to_tray = ctt;
         }
-        if let Some(lowl) = lock_on_windows_lock {
+        if let Some(lowl) = patch.lock_on_windows_lock {
             prefs.lock_on_windows_lock = lowl;
         }
-        if let Some(ilm) = idle_lock_minutes {
+        if let Some(ilm) = patch.idle_lock_minutes {
             prefs.idle_lock_minutes = ilm;
         }
-        if let Some(nse) = notification_sound_enabled {
+        if let Some(nse) = patch.notification_sound_enabled {
             prefs.notification_sound_enabled = nse;
+        }
+        if let Some(launch) = patch.launch_at_startup {
+            prefs.launch_at_startup = launch;
+        }
+        if let Some(srr) = patch.send_read_receipts {
+            prefs.send_read_receipts = srr;
+        }
+        if let Some(sti) = patch.show_typing_indicators {
+            prefs.show_typing_indicators = sti;
         }
         save_preferences_to_path(&state.preferences_path, &prefs)
             .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
         prefs.clone()
     };
 
-    if let Some(modes_raw) = conversation_alert_modes {
+    if let Some(modes_raw) = patch.conversation_alert_modes {
         let mut parsed_modes = HashMap::with_capacity(modes_raw.len());
         let mut parsed_muted = Vec::new();
         for (raw_cid, mode) in modes_raw {
@@ -105,7 +300,7 @@ pub async fn preferences_update_core(
                 })
                 .await?;
         }
-    } else if let Some(muted_raw) = muted_conversation_ids {
+    } else if let Some(muted_raw) = patch.muted_conversation_ids {
         let mut parsed_muted = Vec::with_capacity(muted_raw.len());
         for raw in muted_raw {
             let cid = Uuid::parse_str(raw.trim())
@@ -143,13 +338,74 @@ pub async fn preferences_update_core(
         }
     }
 
+    if let Ok(sess) = state.active_session() {
+        if parsed_archived.is_some() || parsed_timed_mutes.is_some() {
+            let archived_for_prefs = parsed_archived.clone();
+            let timed_for_prefs = parsed_timed_mutes.clone();
+            {
+                let _file_guard = state
+                    .preferences_file_lock
+                    .lock()
+                    .expect("preferences file lock");
+                let mut prefs = state.preferences.lock().expect("preferences mutex");
+                if let Some(arch) = archived_for_prefs {
+                    prefs.archived_conversations_by_user.insert(sess.user_id, arch);
+                }
+                if let Some(tm) = timed_for_prefs {
+                    prefs.timed_mutes_by_user.insert(sess.user_id, tm);
+                }
+                save_preferences_to_path(&state.preferences_path, &prefs)
+                    .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
+            }
+            state
+                .mutate_session_for_user(sess.user_id, move |cur| {
+                    if let Some(arch) = parsed_archived {
+                        cur.archived_conversation_ids = arch;
+                    }
+                    if let Some(tm) = parsed_timed_mutes {
+                        cur.timed_mutes = tm;
+                    }
+                })
+                .await?;
+        }
+    }
+
     Ok(DesktopPreferencesDto {
         notification_privacy: updated_prefs.notification_privacy,
         close_to_tray: updated_prefs.close_to_tray,
         lock_on_windows_lock: updated_prefs.lock_on_windows_lock,
         idle_lock_minutes: updated_prefs.idle_lock_minutes,
         notification_sound_enabled: updated_prefs.notification_sound_enabled,
+        launch_at_startup: updated_prefs.launch_at_startup,
+        send_read_receipts: updated_prefs.send_read_receipts,
+        show_typing_indicators: updated_prefs.show_typing_indicators,
     })
+}
+
+pub async fn preferences_update_core(
+    state: &AppState,
+    notification_privacy: Option<NotificationPrivacyMode>,
+    close_to_tray: Option<bool>,
+    lock_on_windows_lock: Option<bool>,
+    idle_lock_minutes: Option<u32>,
+    notification_sound_enabled: Option<bool>,
+    muted_conversation_ids: Option<Vec<String>>,
+    conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
+) -> Result<DesktopPreferencesDto, AppError> {
+    preferences_update_extended_core(
+        state,
+        PreferencesUpdatePatch {
+            notification_privacy,
+            close_to_tray,
+            lock_on_windows_lock,
+            idle_lock_minutes,
+            notification_sound_enabled,
+            muted_conversation_ids,
+            conversation_alert_modes,
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -161,18 +417,30 @@ pub async fn preferences_update<R: Runtime>(
     lock_on_windows_lock: Option<bool>,
     idle_lock_minutes: Option<u32>,
     notification_sound_enabled: Option<bool>,
+    launch_at_startup: Option<bool>,
+    send_read_receipts: Option<bool>,
+    show_typing_indicators: Option<bool>,
     muted_conversation_ids: Option<Vec<String>>,
     conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
+    archived_conversation_ids: Option<Vec<String>>,
+    timed_mutes: Option<HashMap<String, TimedMuteDto>>,
 ) -> Result<DesktopPreferencesDto, AppError> {
-    let dto = preferences_update_core(
+    let dto = preferences_update_extended_core(
         &state,
-        notification_privacy,
-        close_to_tray,
-        lock_on_windows_lock,
-        idle_lock_minutes,
-        notification_sound_enabled,
-        muted_conversation_ids,
-        conversation_alert_modes,
+        PreferencesUpdatePatch {
+            notification_privacy,
+            close_to_tray,
+            lock_on_windows_lock,
+            idle_lock_minutes,
+            notification_sound_enabled,
+            launch_at_startup,
+            send_read_receipts,
+            show_typing_indicators,
+            muted_conversation_ids,
+            conversation_alert_modes,
+            archived_conversation_ids,
+            timed_mutes,
+        },
     )
     .await?;
     refresh_taskbar_badge(&app, &state).await;
@@ -212,6 +480,10 @@ pub fn message_mentions_user(text: Option<&str>, username: &str) -> bool {
     false
 }
 
+pub fn message_mentions_user_or_all(text: Option<&str>, username: &str, is_group: bool) -> bool {
+    message_mentions_user(text, username) || (is_group && message_mentions_user(text, "all"))
+}
+
 pub fn should_notify_for_message(
     mode: ConversationAlertMode,
     is_locked: bool,
@@ -219,8 +491,9 @@ pub fn should_notify_for_message(
     sender_id: Uuid,
     current_user_id: Uuid,
     is_mention_or_reply: bool,
+    is_dnd: bool,
 ) -> bool {
-    if sender_id == current_user_id || is_focused || mode == ConversationAlertMode::Muted {
+    if is_dnd || sender_id == current_user_id || is_focused || mode == ConversationAlertMode::Muted {
         return false;
     }
     match mode {

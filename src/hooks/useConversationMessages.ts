@@ -294,11 +294,35 @@ export function useConversationMessages({
     async (
       text?: string,
       attachmentPath?: string,
-      pastedAttachment?: PastedAttachmentInput
+      pastedAttachment?: PastedAttachmentInput,
+      attachments?: import("../lib/composer").StagedAttachmentItem[]
     ) => {
       if (!user || !selectedConversationId) return;
       const convId = selectedConversationId;
       const replyTarget = replyingToRef.current;
+
+      if (attachments && attachments.length > 0) {
+        const batchItems: import("../lib/types").OutboxBatchItemInput[] = attachments.map(
+          (item, index) => ({
+            text: index === 0 ? text : undefined,
+            attachment_path: item.source === "path" ? item.filePath : undefined,
+            reply_to_message_id: index === 0 ? replyTarget?.id : undefined,
+            pasted_attachment: item.source === "pasted" ? item.pasted : undefined,
+          })
+        );
+        const queued = await tauriClient.outboxEnqueueBatch(convId, batchItems);
+        setReplyingTo(null);
+        setOutboxItems((prev) => {
+          const next = [...prev];
+          for (const q of queued) {
+            if (!next.some((i) => i.client_id === q.client_id)) {
+              next.push(q);
+            }
+          }
+          return next;
+        });
+        return;
+      }
 
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         const queued = await tauriClient.outboxEnqueue(
@@ -308,7 +332,6 @@ export function useConversationMessages({
           replyTarget?.id,
           pastedAttachment
         );
-        replyingToRef.current = null;
         setReplyingTo(null);
         setOutboxItems((prev) =>
           prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
@@ -325,7 +348,6 @@ export function useConversationMessages({
           epoch: conv?.current_epoch ?? 1,
           replyingTo: replyTarget,
         });
-        replyingToRef.current = null;
         setReplyingTo(null);
         setMessages((prev) => [...prev, optimistic]);
         try {
@@ -369,7 +391,6 @@ export function useConversationMessages({
           replyTarget?.id,
           pastedAttachment
         );
-        replyingToRef.current = null;
         setReplyingTo(null);
         if (selectedConvRef.current === convId) {
           setMessages((prev) => upsertMessageWithReplySync(prev, sent));
@@ -384,7 +405,6 @@ export function useConversationMessages({
             replyTarget?.id,
             pastedAttachment
           );
-          replyingToRef.current = null;
           setReplyingTo(null);
           setOutboxItems((prev) =>
             prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
@@ -476,6 +496,32 @@ export function useConversationMessages({
     [selectedConversationId]
   );
 
+  const handleVotePoll = useCallback(
+    async (messageId: string, optionIndices: number[]) => {
+      if (!selectedConversationId) return;
+      const updatedPoll = await tauriClient.pollVote(
+        selectedConversationId,
+        messageId,
+        optionIndices
+      );
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, poll: updatedPoll } : m))
+      );
+    },
+    [selectedConversationId]
+  );
+
+  const handleClosePoll = useCallback(
+    async (messageId: string) => {
+      if (!selectedConversationId) return;
+      const updatedPoll = await tauriClient.pollClose(selectedConversationId, messageId);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, poll: updatedPoll } : m))
+      );
+    },
+    [selectedConversationId]
+  );
+
   const resetOnLogout = useCallback(() => {
     cancelPendingScroll();
     setMessages([]);
@@ -547,6 +593,7 @@ export function useConversationMessages({
           created_at: item.created_at,
           seen_by: [],
           reactions: [],
+          poll: null,
           pending: item.status !== "failed",
           outboxStatus: item.status,
           outboxError: item.error_message,
@@ -586,6 +633,8 @@ export function useConversationMessages({
     handleTogglePinMessage,
     handleUnpinMessage,
     handleToggleReaction,
+    handleVotePoll,
+    handleClosePoll,
     handleCancelReply,
     handleAutoEditConsumed,
     resetOnLogout,

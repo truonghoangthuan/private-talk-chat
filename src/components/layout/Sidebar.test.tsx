@@ -62,7 +62,7 @@ it("renders incoming/outgoing requests, remove/block actions, and blocked users 
     <Sidebar
       currentUserId="me"
       contacts={[
-        { id: "u1", username: "bob", display_name: "Bob", avatar_url: null, is_online: true },
+        { id: "u1", username: "bob", display_name: "Bob", avatar_url: null, is_online: true, availability: "available", status_note: null },
       ]}
       contactRequests={{
         incoming: [
@@ -165,4 +165,74 @@ it("orders controlled pinnedConversationIds at the top of the sidebar", () => {
     />
   );
   expect(html.indexOf("Beta")).toBeLessThan(html.indexOf("Alpha"));
+});
+
+it("renders Saved tab list, Jump and Unsave callbacks, empty state, and 3-tab navigation", () => {
+  const emptyHtml = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="me"
+      contacts={[]}
+      conversations={[]}
+      selectedConversationId={null}
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="saved"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+      savedBookmarks={[]}
+    />,
+  );
+  expect(emptyHtml).toContain("No saved messages yet.");
+  expect(emptyHtml).toContain('id="sidebar-tab-saved"');
+
+  const populatedHtml = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="me"
+      contacts={[]}
+      conversations={[]}
+      selectedConversationId={null}
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="saved"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+      savedBookmarks={[
+        {
+          conversation_id: "c1",
+          conversation_title: "Design Team",
+          message_id: "m1",
+          sender_id: "u1",
+          sender_display_name: "Bob",
+          text_preview: "Ship checklist",
+          attachment_file_name: null,
+          message_created_at: "2026-11-26T10:00:00Z",
+          saved_at: "2026-11-26T11:00:00Z",
+        },
+      ]}
+      onJumpToBookmark={() => {}}
+      onRemoveBookmark={() => {}}
+    />,
+  );
+  expect(populatedHtml).toContain("Design Team");
+  expect(populatedHtml).toContain("Ship checklist");
+  expect(populatedHtml).toContain("Jump");
+  expect(populatedHtml).toContain("Unsave");
 });

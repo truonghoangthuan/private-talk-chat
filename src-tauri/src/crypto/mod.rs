@@ -1,4 +1,5 @@
 pub mod aead;
+pub mod emoji_catalog;
 pub mod kdf;
 pub mod keys;
 

@@ -5,22 +5,104 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use uuid::Uuid;
 
-use crate::platform::dpapi::{ConversationAlertMode, DpapiProtectedSession};
+use crate::platform::dpapi::{AvailabilityStatus, ConversationAlertMode, DpapiProtectedSession};
 use crate::platform::notifications::dispatch_message_notification;
 use crate::platform::preferences::NotificationPrivacyMode;
 use crate::supabase::auth::jwt_is_expiring;
 
 use super::{
-    conversations, messages, message_mentions_user, outbox, schedule_taskbar_badge_refresh,
-    should_notify_for_message, AppState,
+    conversations, messages, outbox, schedule_taskbar_badge_refresh,
+    should_notify_for_message, AppError, AppState, PresenceInfoDto,
 };
+
+pub fn emit_presence_changed<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
+    let ids = state.realtime.online_user_ids();
+    let presence_by_user = state.realtime.presence_map();
+    let _ = app.emit(
+        "realtime:presence_changed",
+        serde_json::json!({
+            "online_user_ids": ids,
+            "presence_by_user": presence_by_user,
+        }),
+    );
+}
+
+pub async fn presence_set_status_core(
+    state: &AppState,
+    availability: AvailabilityStatus,
+    status_note: Option<String>,
+) -> Result<PresenceInfoDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    if availability == AvailabilityStatus::Offline {
+        return Err(AppError::new(
+            "INVALID_AVAILABILITY",
+            "Cannot manually set status to Offline while signed in.",
+        ));
+    }
+    let sanitized_note = match status_note {
+        Some(raw) => {
+            let cleaned: String = raw
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_string();
+            if cleaned.chars().count() > 60 {
+                return Err(AppError::new(
+                    "INVALID_STATUS_NOTE",
+                    "Status note must be 60 characters or fewer.",
+                ));
+            }
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            }
+        }
+        None => None,
+    };
+
+    let note_for_session = sanitized_note.clone();
+    state
+        .mutate_session_for_user(sess.user_id, move |cur| {
+            cur.my_availability = availability;
+            cur.my_status_note = note_for_session;
+        })
+        .await?;
+
+    state
+        .realtime
+        .set_local_presence(sess.user_id, availability, sanitized_note.clone());
+
+    Ok(PresenceInfoDto {
+        availability,
+        status_note: sanitized_note,
+    })
+}
+
+#[tauri::command]
+pub async fn presence_set_status<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    availability: AvailabilityStatus,
+    status_note: Option<String>,
+) -> Result<PresenceInfoDto, AppError> {
+    let res = presence_set_status_core(&state, availability, status_note).await?;
+    emit_presence_changed(&app, &state);
+    Ok(res)
+}
 
 pub fn connect_realtime_for_session<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
     sess: &DpapiProtectedSession,
 ) {
-    state.realtime.set_user_online(sess.user_id, true);
+    state.realtime.set_local_presence(
+        sess.user_id,
+        sess.my_availability,
+        sess.my_status_note.clone(),
+    );
+    state.realtime.set_locked_away(sess.user_id, sess.is_locked);
     if let Some(cfg) = state.supabase.config.clone() {
         let app_handle = app.clone();
         let current_user = sess.user_id;
@@ -75,14 +157,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                         let _ = outbox::outbox_flush_core(&st, Some(&app_clone)).await;
                     });
                 } else if event == "presence_state" || event == "presence_diff" {
-                    let ids = app_handle
-                        .state::<AppState>()
-                        .realtime
-                        .online_user_ids();
-                    let _ = app_handle.emit(
-                        "realtime:presence_changed",
-                        serde_json::json!({ "online_user_ids": ids }),
-                    );
+                    emit_presence_changed(&app_handle, &app_handle.state::<AppState>());
                 } else if event == "broadcast" {
                     if let Some(cid_s) = val
                         .pointer("/payload/payload/conversation_id")
@@ -170,6 +245,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                     sid,
                                                     current_user,
                                                     false,
+                                                    sess.my_availability == AvailabilityStatus::Dnd,
                                                 ) {
                                                     dispatch_message_notification(
                                                         &app_clone,
@@ -207,32 +283,96 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                     )
                                     .await
                                     {
+                                        if dto.is_removed
+                                            || dto.status != crate::crypto::aead::DecryptionStatus::Verified
+                                        {
+                                            let _ = st
+                                                .mutate_session_for_user(current_user, move |cur| {
+                                                    cur.saved_bookmarks.retain(|b| b.message_id != mid);
+                                                })
+                                                .await;
+                                        }
                                         let _ = app_clone.emit("realtime:message_upsert", &dto);
                                         if sid != current_user && !dto.is_removed {
+                                            if let Ok(s) = st.active_session() {
+                                                let eff_mode = super::resolve_effective_alert_mode(
+                                                    &s,
+                                                    cid,
+                                                    chrono::Utc::now(),
+                                                );
+                                                if eff_mode != ConversationAlertMode::Muted
+                                                    && s.archived_conversation_ids.contains(&cid)
+                                                {
+                                                    if let Ok(Some(updated)) = st
+                                                        .mutate_session_for_user(current_user, move |cur| {
+                                                            cur.archived_conversation_ids.retain(|id| *id != cid);
+                                                        })
+                                                        .await
+                                                    {
+                                                        {
+                                                            let _fg = st.preferences_file_lock.lock().expect("preferences file lock");
+                                                            let mut prefs = st.preferences.lock().expect("preferences mutex");
+                                                            prefs.archived_conversations_by_user.insert(
+                                                                current_user,
+                                                                updated.archived_conversation_ids.clone(),
+                                                            );
+                                                            let _ = crate::platform::preferences::save_preferences_to_path(
+                                                                &st.preferences_path,
+                                                                &prefs,
+                                                            );
+                                                        }
+                                                        super::emit_conversation_organization_updated(&app_clone, &updated);
+                                                    }
+                                                }
+                                            }
                                             let is_focused = app_clone
                                                 .get_webview_window("main")
                                                 .and_then(|w| w.is_focused().ok())
                                                 .unwrap_or(false);
                                             if !is_focused {
-                                                let (mode, is_locked, my_username) = st
+                                                let (mode, is_locked, my_username, is_dnd) = st
                                                     .active_session()
                                                     .map(|s| {
-                                                        let m = s
-                                                            .conversation_alert_modes
-                                                            .get(&cid)
-                                                            .copied()
-                                                            .unwrap_or_else(|| {
-                                                                if s.muted_conversation_ids.contains(&cid) {
-                                                                    ConversationAlertMode::Muted
-                                                                } else {
-                                                                    ConversationAlertMode::All
-                                                                }
-                                                            });
-                                                        (m, s.is_locked, s.username.clone())
+                                                        let m = super::resolve_effective_alert_mode(
+                                                            &s,
+                                                            cid,
+                                                            chrono::Utc::now(),
+                                                        );
+                                                        (
+                                                            m,
+                                                            s.is_locked,
+                                                            s.username.clone(),
+                                                            s.my_availability == AvailabilityStatus::Dnd,
+                                                        )
                                                     })
-                                                    .unwrap_or((ConversationAlertMode::All, false, String::new()));
+                                                    .unwrap_or((
+                                                        ConversationAlertMode::All,
+                                                        false,
+                                                        String::new(),
+                                                        false,
+                                                    ));
+                                                let is_group = if mode == ConversationAlertMode::MentionsOnly && !is_locked {
+                                                    if let Ok(sess) = st.active_session() {
+                                                        st.supabase
+                                                            .get_conversation_by_id(
+                                                                &sess.supabase_access_token,
+                                                                cid,
+                                                            )
+                                                            .await
+                                                            .map(|c| c.is_group)
+                                                            .unwrap_or(false)
+                                                    } else {
+                                                        false
+                                                    }
+                                                } else {
+                                                    false
+                                                };
                                                 let is_mention_or_reply =
-                                                    message_mentions_user(dto.text.as_deref(), &my_username)
+                                                    super::message_mentions_user_or_all(
+                                                        dto.text.as_deref(),
+                                                        &my_username,
+                                                        is_group,
+                                                    )
                                                         || dto
                                                             .reply_to
                                                             .as_ref()
@@ -244,6 +384,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                     sid,
                                                     current_user,
                                                     is_mention_or_reply,
+                                                    is_dnd,
                                                 ) {
                                                     let (privacy, sound_on) = {
                                                         let p = st.preferences.lock().expect("preferences mutex");
@@ -393,6 +534,42 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                 "conversation_id": cid.to_string(),
                                                 "message_id": mid.to_string(),
                                                 "reactions": reactions,
+                                            }),
+                                        );
+                                    }
+                                });
+                            }
+                        }
+                        "poll_votes" | "poll_closures" => {
+                            let conv_id_opt = val
+                                .pointer("/payload/data/record/conversation_id")
+                                .or_else(|| val.pointer("/payload/data/old_record/conversation_id"))
+                                .and_then(|v| v.as_str())
+                                .and_then(|s| Uuid::parse_str(s).ok());
+                            let msg_id_opt = val
+                                .pointer("/payload/data/record/message_id")
+                                .or_else(|| val.pointer("/payload/data/old_record/message_id"))
+                                .and_then(|v| v.as_str())
+                                .and_then(|s| Uuid::parse_str(s).ok());
+                            if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
+                                tauri::async_runtime::spawn(async move {
+                                    let st = app_clone.state::<AppState>();
+                                    let Ok(sess) = st.active_session() else {
+                                        return;
+                                    };
+                                    if sess.is_locked {
+                                        return;
+                                    }
+                                    if let Ok(Some(poll)) =
+                                        messages::hydrate_poll_for_message(&st, &sess, cid, mid)
+                                            .await
+                                    {
+                                        let _ = app_clone.emit(
+                                            "realtime:poll_updated",
+                                            serde_json::json!({
+                                                "conversation_id": cid.to_string(),
+                                                "message_id": mid.to_string(),
+                                                "poll": poll,
                                             }),
                                         );
                                     }

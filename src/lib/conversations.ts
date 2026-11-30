@@ -1,4 +1,81 @@
-import type { ContactDto, ConversationAlertMode, ConversationDto, MessageDto } from "./types";
+import { messageMentionsViewer } from "./formatting";
+import type {
+  AvailabilityStatus,
+  ContactDto,
+  ConversationAlertMode,
+  ConversationDto,
+  MessageDto,
+  TimedMuteDto,
+} from "./types";
+
+export type SidebarConversationFilter = "all" | "unread" | "groups" | "archived";
+
+export function filterConversationsByTab(
+  conversations: ConversationDto[],
+  filter: SidebarConversationFilter,
+  archivedIds: string[],
+  manuallyUnreadIds: string[]
+): ConversationDto[] {
+  const archivedSet = new Set(archivedIds);
+  if (filter === "archived") {
+    return conversations.filter((c) => archivedSet.has(c.id));
+  }
+  const active = conversations.filter((c) => !archivedSet.has(c.id));
+  if (filter === "unread") {
+    return active.filter((c) => isConversationUnreadForDisplay(c, manuallyUnreadIds));
+  }
+  if (filter === "groups") {
+    return active.filter((c) => c.is_group);
+  }
+  return active;
+}
+
+export function formatTimedMuteRemaining(
+  mutedUntil: string,
+  now: Date = new Date()
+): string | null {
+  const targetMs = Date.parse(mutedUntil);
+  if (Number.isNaN(targetMs)) return null;
+  const diffMs = targetMs - now.getTime();
+  if (diffMs <= 0) return null;
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+export function buildTimedMuteEntry(
+  durationHours: 1 | 8 | 24,
+  currentMode: ConversationAlertMode,
+  now: Date = new Date()
+): TimedMuteDto {
+  const previous_mode: ConversationAlertMode =
+    currentMode === "muted" ? "all" : currentMode;
+  const muted_until = new Date(now.getTime() + durationHours * 3600_000).toISOString();
+  return { muted_until, previous_mode };
+}
+
+export function getPresenceMeta(availability: AvailabilityStatus): {
+  label: string;
+  dotClass: string;
+} {
+  switch (availability) {
+    case "available":
+      return { label: "Available", dotClass: "bg-[var(--status-online)]" };
+    case "busy":
+      return { label: "Busy", dotClass: "bg-[#F59E0B]" };
+    case "dnd":
+      return { label: "Do Not Disturb", dotClass: "bg-[#EF4444]" };
+    case "away":
+      return { label: "Away", dotClass: "bg-[#EAB308]" };
+    case "offline":
+    default:
+      return { label: "Offline", dotClass: "bg-slate-500" };
+  }
+}
 
 export interface ConversationPreviewLabel {
   text: string;
@@ -220,23 +297,17 @@ export function getNextUnreadConversationId(
   return null;
 }
 
-function messageMentionsUsername(
-  text: string | null | undefined,
-  username: string | undefined
-): boolean {
-  if (!text || !username) return false;
-  const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^A-Za-z0-9_])@${escaped}(?:$|[^A-Za-z0-9_])`, "i").test(text);
-}
-
 export function shouldShowMessageNotificationToast(
   message: MessageDto,
   currentUserId: string,
   selectedConversationId: string | null,
   mutedConversationIds: string[],
   alertMode?: ConversationAlertMode,
-  currentUsername?: string
+  currentUsername?: string,
+  myAvailability?: AvailabilityStatus,
+  isGroup: boolean = false
 ): boolean {
+  if (myAvailability === "dnd") return false;
   if (message.sender_id === currentUserId) return false;
   if (message.is_removed || message.status !== "verified") return false;
   if (message.conversation_id === selectedConversationId) return false;
@@ -245,7 +316,7 @@ export function shouldShowMessageNotificationToast(
   }
   if (alertMode === "mentions_only") {
     const isDirectReply = message.reply_to?.sender_id === currentUserId;
-    const isMention = messageMentionsUsername(message.text, currentUsername);
+    const isMention = messageMentionsViewer(message.text, currentUsername, isGroup);
     return isDirectReply || isMention;
   }
   return true;
@@ -257,6 +328,12 @@ export function buildMessageNotificationPreview(message: MessageDto): string {
     return trimmed.length > TOAST_PREVIEW_MAX_CHARS
       ? `${trimmed.slice(0, TOAST_PREVIEW_MAX_CHARS)}…`
       : trimmed;
+  }
+  if (message.poll) {
+    const q = `Poll: ${message.poll.question}`;
+    return q.length > TOAST_PREVIEW_MAX_CHARS
+      ? `${q.slice(0, TOAST_PREVIEW_MAX_CHARS)}…`
+      : q;
   }
   if (message.attachment) return "Sent an attachment";
   return "Sent a message";

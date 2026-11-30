@@ -223,6 +223,12 @@ export function computeDocumentTitle(appName: string, totalUnread: number): stri
   return `(${display}) ${appName}`;
 }
 
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function formatOfflineDuration(durationMs: number): string {
   const totalSeconds =
     Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs / 1000) : 0;
@@ -256,6 +262,23 @@ export function messageMentionsUser(
     MENTION_REGEX_CACHE.set(cacheKey, pattern);
   }
   return pattern.test(text);
+}
+
+const ALL_MENTION_REGEX = /(^|\s)@all(?!\w)/i;
+
+export function messageMentionsAll(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return ALL_MENTION_REGEX.test(text);
+}
+
+export function messageMentionsViewer(
+  text: string | null | undefined,
+  username: string | undefined,
+  isGroup: boolean = false
+): boolean {
+  if (username && messageMentionsUser(text, username)) return true;
+  if (isGroup && messageMentionsAll(text)) return true;
+  return false;
 }
 
 export type PasswordStrengthLabel = "Too short" | "Weak" | "Fair" | "Good" | "Strong";

@@ -46,6 +46,25 @@ fn is_false(v: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PollDefinitionEnvelope {
+    pub question: String,
+    pub options: Vec<String>,
+    pub allow_multiple: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EncryptedPollVoteEnvelope {
+    pub option_indices: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EncryptedPollVotePayload {
+    pub nonce: [u8; 12],
+    pub ciphertext: Vec<u8>,
+    pub signature: [u8; 64],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EncryptedMessageEnvelope {
     pub text: Option<String>,
     pub attachment: Option<AttachmentMetadata>,
@@ -53,6 +72,8 @@ pub struct EncryptedMessageEnvelope {
     pub reply_to_message_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_forwarded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<PollDefinitionEnvelope>,
 }
 
 #[derive(Debug, Clone)]
@@ -196,8 +217,14 @@ pub fn verify_and_decrypt_message(
         return Err(DecryptionStatus::VerificationFailed);
     };
 
-    serde_json::from_slice::<EncryptedMessageEnvelope>(&plain)
-        .map_err(|_| DecryptionStatus::VerificationFailed)
+    let envelope = serde_json::from_slice::<EncryptedMessageEnvelope>(&plain)
+        .map_err(|_| DecryptionStatus::VerificationFailed)?;
+    if let Some(poll) = &envelope.poll {
+        if envelope.attachment.is_some() || !validate_poll_definition(poll) {
+            return Err(DecryptionStatus::VerificationFailed);
+        }
+    }
+    Ok(envelope)
 }
 
 pub fn encrypt_media_attachment(
@@ -297,7 +324,7 @@ fn validate_reaction_emojis(emojis: &[String]) -> bool {
     }
     let mut seen = std::collections::HashSet::with_capacity(emojis.len());
     for emoji in emojis {
-        if !CURATED_REACTION_EMOJIS.contains(&emoji.as_str()) {
+        if !crate::crypto::emoji_catalog::is_valid_reaction_emoji(emoji.as_str()) {
             return false;
         }
         if !seen.insert(emoji.as_str()) {
@@ -463,4 +490,257 @@ pub fn verify_and_decrypt_reaction(
         return Err(DecryptionStatus::VerificationFailed);
     }
     Ok(envelope)
+}
+
+const POLL_VOTE_AEAD_INFO: &[u8] = b"privatetalk-poll-vote-aead-v1";
+const POLL_VOTE_SIG_PREFIX: &[u8] = b"privatetalk-poll-vote-sig-v1";
+const POLL_CLOSE_SIG_PREFIX: &[u8] = b"privatetalk-poll-close-v1";
+
+pub fn validate_poll_definition(poll: &PollDefinitionEnvelope) -> bool {
+    let q = poll.question.trim();
+    if q.is_empty() || q.chars().count() > 200 {
+        return false;
+    }
+    if !(2..=6).contains(&poll.options.len()) {
+        return false;
+    }
+    poll.options.iter().all(|opt| {
+        let t = opt.trim();
+        !t.is_empty() && t.chars().count() <= 80
+    })
+}
+
+pub fn validate_poll_vote_indices(
+    indices: &[u8],
+    option_count: usize,
+    allow_multiple: bool,
+) -> bool {
+    if indices.is_empty() || indices.len() > 6 {
+        return false;
+    }
+    if !allow_multiple && indices.len() != 1 {
+        return false;
+    }
+    let mut prev: Option<u8> = None;
+    for &idx in indices {
+        if usize::from(idx) >= option_count {
+            return false;
+        }
+        if let Some(p) = prev {
+            if idx <= p {
+                return false;
+            }
+        }
+        prev = Some(idx);
+    }
+    true
+}
+
+fn derive_poll_vote_subkey(
+    epoch_key: &[u8; 32],
+    message_id: Uuid,
+    user_id: Uuid,
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mut salt = [0u8; 32];
+    salt[..16].copy_from_slice(message_id.as_bytes());
+    salt[16..].copy_from_slice(user_id.as_bytes());
+    let hk = Hkdf::<Sha256>::new(Some(&salt), epoch_key);
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hk.expand(POLL_VOTE_AEAD_INFO, okm.as_mut())
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+    Ok(okm)
+}
+
+fn poll_vote_aad(conversation_id: Uuid, message_id: Uuid, user_id: Uuid, epoch: i32) -> [u8; 52] {
+    let mut aad = [0u8; 52];
+    aad[..16].copy_from_slice(conversation_id.as_bytes());
+    aad[16..32].copy_from_slice(message_id.as_bytes());
+    aad[32..48].copy_from_slice(user_id.as_bytes());
+    aad[48..52].copy_from_slice(&epoch.to_be_bytes());
+    aad
+}
+
+fn poll_vote_signature_bytes(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    user_id: Uuid,
+    epoch: i32,
+    nonce: &[u8; 12],
+    ciphertext: &[u8],
+) -> Vec<u8> {
+    let ct_hash = Sha256::digest(ciphertext);
+    let mut buf = Vec::with_capacity(POLL_VOTE_SIG_PREFIX.len() + 16 + 16 + 16 + 4 + 12 + 32);
+    buf.extend_from_slice(POLL_VOTE_SIG_PREFIX);
+    buf.extend_from_slice(conversation_id.as_bytes());
+    buf.extend_from_slice(message_id.as_bytes());
+    buf.extend_from_slice(user_id.as_bytes());
+    buf.extend_from_slice(&epoch.to_be_bytes());
+    buf.extend_from_slice(nonce);
+    buf.extend_from_slice(&ct_hash);
+    buf
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encrypt_and_sign_poll_vote(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    user_id: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    sender_ed25519_priv: &[u8; 32],
+    envelope: &EncryptedPollVoteEnvelope,
+    option_count: usize,
+    allow_multiple: bool,
+) -> Result<EncryptedPollVotePayload, CryptoError> {
+    if !validate_poll_vote_indices(&envelope.option_indices, option_count, allow_multiple) {
+        return Err(CryptoError::SerializationError);
+    }
+    let json_bytes = Zeroizing::new(
+        serde_json::to_vec(envelope).map_err(|_| CryptoError::SerializationError)?,
+    );
+    let subkey = derive_poll_vote_subkey(epoch_key, message_id, user_id)?;
+    let cipher = ChaCha20Poly1305::new_from_slice(&*subkey)
+        .map_err(|_| CryptoError::InvalidKeyLength)?;
+
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+
+    let aad = poll_vote_aad(conversation_id, message_id, user_id, epoch);
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &*json_bytes,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+
+    let sig_input = poll_vote_signature_bytes(
+        conversation_id,
+        message_id,
+        user_id,
+        epoch,
+        &nonce,
+        &ciphertext,
+    );
+    let signing_key = SigningKey::from_bytes(sender_ed25519_priv);
+    let signature = signing_key.sign(&sig_input).to_bytes();
+
+    Ok(EncryptedPollVotePayload {
+        nonce,
+        ciphertext,
+        signature,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_decrypt_poll_vote(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    user_id: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    sender_ed25519_pub: &[u8; 32],
+    nonce: &[u8],
+    ciphertext: &[u8],
+    signature: &[u8],
+    option_count: usize,
+    allow_multiple: bool,
+) -> Result<EncryptedPollVoteEnvelope, DecryptionStatus> {
+    let Ok(nonce_arr): Result<[u8; 12], _> = nonce.try_into() else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(sig_arr): Result<[u8; 64], _> = signature.try_into() else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(verifying_key) = VerifyingKey::from_bytes(sender_ed25519_pub) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let sig = Signature::from_bytes(&sig_arr);
+    let sig_input = poll_vote_signature_bytes(
+        conversation_id,
+        message_id,
+        user_id,
+        epoch,
+        &nonce_arr,
+        ciphertext,
+    );
+    if verifying_key.verify(&sig_input, &sig).is_err() {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+
+    let Ok(subkey) = derive_poll_vote_subkey(epoch_key, message_id, user_id) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(cipher) = ChaCha20Poly1305::new_from_slice(&*subkey) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let aad = poll_vote_aad(conversation_id, message_id, user_id, epoch);
+    let Ok(plain) = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_arr),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .map(Zeroizing::new)
+    else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+
+    let Ok(envelope) = serde_json::from_slice::<EncryptedPollVoteEnvelope>(&plain) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    if !validate_poll_vote_indices(&envelope.option_indices, option_count, allow_multiple) {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    Ok(envelope)
+}
+
+fn poll_close_signature_bytes(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    closed_by: Uuid,
+    epoch: i32,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(POLL_CLOSE_SIG_PREFIX.len() + 16 + 16 + 16 + 4);
+    buf.extend_from_slice(POLL_CLOSE_SIG_PREFIX);
+    buf.extend_from_slice(conversation_id.as_bytes());
+    buf.extend_from_slice(message_id.as_bytes());
+    buf.extend_from_slice(closed_by.as_bytes());
+    buf.extend_from_slice(&epoch.to_be_bytes());
+    buf
+}
+
+pub fn sign_poll_close(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    closed_by: Uuid,
+    epoch: i32,
+    sender_ed25519_priv: &[u8; 32],
+) -> [u8; 64] {
+    let input = poll_close_signature_bytes(conversation_id, message_id, closed_by, epoch);
+    let signing_key = SigningKey::from_bytes(sender_ed25519_priv);
+    signing_key.sign(&input).to_bytes()
+}
+
+pub fn verify_poll_close(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    closed_by: Uuid,
+    epoch: i32,
+    sender_ed25519_pub: &[u8; 32],
+    signature: &[u8],
+) -> bool {
+    let Ok(sig_arr): Result<[u8; 64], _> = signature.try_into() else {
+        return false;
+    };
+    let Ok(verifying_key) = VerifyingKey::from_bytes(sender_ed25519_pub) else {
+        return false;
+    };
+    let sig = Signature::from_bytes(&sig_arr);
+    let input = poll_close_signature_bytes(conversation_id, message_id, closed_by, epoch);
+    verifying_key.verify(&input, &sig).is_ok()
 }

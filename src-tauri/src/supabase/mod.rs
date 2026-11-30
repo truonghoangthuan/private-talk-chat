@@ -188,6 +188,28 @@ pub struct MessageReactionRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PollVoteRow {
+    pub conversation_id: Uuid,
+    pub message_id: Uuid,
+    pub user_id: Uuid,
+    pub epoch: i32,
+    pub nonce: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PollClosureRow {
+    pub conversation_id: Uuid,
+    pub message_id: Uuid,
+    pub closed_by: Uuid,
+    pub epoch: i32,
+    pub signature: Vec<u8>,
+    pub closed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContactRequestRow {
     pub requester_id: Uuid,
     pub recipient_id: Uuid,
@@ -217,6 +239,8 @@ pub struct LocalLoopbackStore {
     pub reads: Vec<MessageReadRow>,
     pub pinned_messages: Vec<PinnedMessageRow>,
     pub reactions: Vec<MessageReactionRow>,
+    pub poll_votes: Vec<PollVoteRow>,
+    pub poll_closures: Vec<PollClosureRow>,
     pub avatars: HashMap<String, Vec<u8>>,
     pub chat_media: HashMap<String, Vec<u8>>,
 }

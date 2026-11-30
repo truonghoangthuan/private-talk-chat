@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,9 +12,69 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use uuid::Uuid;
 
+use crate::platform::dpapi::AvailabilityStatus;
+
 use super::SupabaseConfig;
 
 pub type TokenProvider = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceState {
+    pub availability: AvailabilityStatus,
+    pub status_note: Option<String>,
+}
+
+impl Default for PresenceState {
+    fn default() -> Self {
+        Self {
+            availability: AvailabilityStatus::Available,
+            status_note: None,
+        }
+    }
+}
+
+pub fn sanitize_incoming_status_note(raw: Option<&str>) -> Option<String> {
+    let cleaned: String = raw?
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.chars().take(60).collect())
+    }
+}
+
+fn parse_availability_str(raw: Option<&str>) -> AvailabilityStatus {
+    match raw {
+        Some("busy") => AvailabilityStatus::Busy,
+        Some("dnd") => AvailabilityStatus::Dnd,
+        Some("away") => AvailabilityStatus::Away,
+        Some("offline") => AvailabilityStatus::Offline,
+        _ => AvailabilityStatus::Available,
+    }
+}
+
+fn parse_presence_entry(val: &serde_json::Value) -> PresenceState {
+    let meta = val
+        .get("metas")
+        .and_then(|m| m.as_array())
+        .and_then(|arr| arr.first());
+    let availability = parse_availability_str(
+        meta.and_then(|m| m.get("availability"))
+            .and_then(|v| v.as_str()),
+    );
+    let status_note = sanitize_incoming_status_note(
+        meta.and_then(|m| m.get("status_note"))
+            .and_then(|v| v.as_str()),
+    );
+    PresenceState {
+        availability,
+        status_note,
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypingUserDto {
@@ -31,7 +91,10 @@ pub struct TypingEntry {
 /// Manages online presence (`presence:global`), ephemeral typing state (`room:<conversation_id>`),
 /// supervised reconnection, token refresh push, and Phoenix WebSocket connection to Supabase Realtime.
 pub struct RealtimeManager {
-    online_users: Arc<Mutex<HashSet<Uuid>>>,
+    presence_by_user: Arc<Mutex<HashMap<Uuid, PresenceState>>>,
+    local_presence: Arc<Mutex<PresenceState>>,
+    local_user_id: Arc<Mutex<Option<Uuid>>>,
+    locked_away: Arc<AtomicBool>,
     typing_by_conv: Arc<Mutex<HashMap<Uuid, HashMap<Uuid, TypingEntry>>>>,
     active_room: Arc<Mutex<Option<Uuid>>>,
     current_token: Arc<Mutex<Option<String>>>,
@@ -49,7 +112,10 @@ impl Default for RealtimeManager {
 impl RealtimeManager {
     pub fn new() -> Self {
         Self {
-            online_users: Arc::new(Mutex::new(HashSet::new())),
+            presence_by_user: Arc::new(Mutex::new(HashMap::new())),
+            local_presence: Arc::new(Mutex::new(PresenceState::default())),
+            local_user_id: Arc::new(Mutex::new(None)),
+            locked_away: Arc::new(AtomicBool::new(false)),
             typing_by_conv: Arc::new(Mutex::new(HashMap::new())),
             active_room: Arc::new(Mutex::new(None)),
             current_token: Arc::new(Mutex::new(None)),
@@ -63,23 +129,117 @@ impl RealtimeManager {
         self.ref_seq.fetch_add(1, Ordering::Relaxed).to_string()
     }
 
+    fn build_presence_track_frame(
+        user_id: Uuid,
+        presence: &PresenceState,
+        ref_id: &str,
+    ) -> String {
+        serde_json::json!({
+            "topic": "realtime:presence:global",
+            "event": "presence",
+            "payload": {
+                "type": "presence",
+                "event": "track",
+                "payload": {
+                    "user_id": user_id.to_string(),
+                    "status": "online",
+                    "availability": presence.availability,
+                    "status_note": presence.status_note,
+                    "online_at": Utc::now().to_rfc3339()
+                }
+            },
+            "ref": ref_id
+        })
+        .to_string()
+    }
+
+    fn effective_local_presence(&self) -> PresenceState {
+        if self.locked_away.load(Ordering::SeqCst) {
+            PresenceState {
+                availability: AvailabilityStatus::Away,
+                status_note: None,
+            }
+        } else {
+            self.local_presence.lock().expect("local_presence lock").clone()
+        }
+    }
+
     pub fn set_user_online(&self, user_id: Uuid, online: bool) {
-        let mut guard = self.online_users.lock().expect("online_users lock");
+        let mut guard = self.presence_by_user.lock().expect("presence_by_user lock");
         if online {
-            guard.insert(user_id);
+            guard.entry(user_id).or_default();
         } else {
             guard.remove(&user_id);
         }
     }
 
+    pub fn set_local_presence(
+        &self,
+        user_id: Uuid,
+        availability: AvailabilityStatus,
+        status_note: Option<String>,
+    ) {
+        *self.local_user_id.lock().expect("local_user_id lock") = Some(user_id);
+        *self.local_presence.lock().expect("local_presence lock") = PresenceState {
+            availability,
+            status_note,
+        };
+        let eff = self.effective_local_presence();
+        self.presence_by_user
+            .lock()
+            .expect("presence_by_user lock")
+            .insert(user_id, eff.clone());
+        let frame = Self::build_presence_track_frame(user_id, &eff, &self.next_ref());
+        self.send_frame(frame);
+    }
+
+    pub fn set_locked_away(&self, user_id: Uuid, locked: bool) {
+        *self.local_user_id.lock().expect("local_user_id lock") = Some(user_id);
+        self.locked_away.store(locked, Ordering::SeqCst);
+        let eff = self.effective_local_presence();
+        self.presence_by_user
+            .lock()
+            .expect("presence_by_user lock")
+            .insert(user_id, eff.clone());
+        let frame = Self::build_presence_track_frame(user_id, &eff, &self.next_ref());
+        self.send_frame(frame);
+    }
+
+    pub fn get_user_presence(&self, user_id: Uuid) -> PresenceState {
+        self.presence_by_user
+            .lock()
+            .expect("presence_by_user lock")
+            .get(&user_id)
+            .cloned()
+            .unwrap_or(PresenceState {
+                availability: AvailabilityStatus::Offline,
+                status_note: None,
+            })
+    }
+
+    pub fn presence_map(&self) -> HashMap<String, PresenceState> {
+        self.presence_by_user
+            .lock()
+            .expect("presence_by_user lock")
+            .iter()
+            .map(|(uid, st)| (uid.to_string(), st.clone()))
+            .collect()
+    }
+
     pub fn is_user_online(&self, user_id: Uuid) -> bool {
-        let guard = self.online_users.lock().expect("online_users lock");
-        guard.contains(&user_id)
+        let guard = self.presence_by_user.lock().expect("presence_by_user lock");
+        guard
+            .get(&user_id)
+            .is_some_and(|p| p.availability != AvailabilityStatus::Offline)
     }
 
     pub fn online_user_ids(&self) -> Vec<String> {
-        let guard = self.online_users.lock().expect("online_users lock");
-        guard.iter().map(|id| id.to_string()).collect()
+        let guard = self.presence_by_user.lock().expect("presence_by_user lock");
+        guard
+            .iter()
+            .filter(|(_, p)| p.availability != AvailabilityStatus::Offline)
+            .map(|(id, _)| id.to_string())
+            .collect()
     }
 
     pub fn prune_and_get_typing(&self, conversation_id: Uuid) -> Vec<TypingUserDto> {
@@ -206,9 +366,18 @@ impl RealtimeManager {
         F: Fn(serde_json::Value) + Send + Sync + 'static,
     {
         let preserved_room = *self.active_room.lock().expect("active_room lock");
+        let preserved_local = self.local_presence.lock().expect("local_presence lock").clone();
+        let preserved_locked = self.locked_away.load(Ordering::SeqCst);
         self.disconnect();
         *self.active_room.lock().expect("active_room lock") = preserved_room;
-        self.set_user_online(user_id, true);
+        *self.local_presence.lock().expect("local_presence lock") = preserved_local.clone();
+        *self.local_user_id.lock().expect("local_user_id lock") = Some(user_id);
+        self.locked_away.store(preserved_locked, Ordering::SeqCst);
+        let eff_initial = self.effective_local_presence();
+        self.presence_by_user
+            .lock()
+            .expect("presence_by_user lock")
+            .insert(user_id, eff_initial);
         *self.current_token.lock().expect("token lock") = Some(initial_access_token.clone());
 
         let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
@@ -223,7 +392,9 @@ impl RealtimeManager {
             cfg.anon_key
         );
 
-        let online_users = Arc::clone(&self.online_users);
+        let presence_by_user = Arc::clone(&self.presence_by_user);
+        let local_presence = Arc::clone(&self.local_presence);
+        let locked_away = Arc::clone(&self.locked_away);
         let typing_by_conv = Arc::clone(&self.typing_by_conv);
         let active_room = Arc::clone(&self.active_room);
         let current_token = Arc::clone(&self.current_token);
@@ -292,6 +463,8 @@ impl RealtimeManager {
                                 { "event": "*", "schema": "public", "table": "message_reads" },
                                 { "event": "*", "schema": "public", "table": "pinned_messages" },
                                 { "event": "*", "schema": "public", "table": "message_reactions" },
+                                { "event": "*", "schema": "public", "table": "poll_votes" },
+                                { "event": "*", "schema": "public", "table": "poll_closures" },
                                 { "event": "*", "schema": "public", "table": "conversations" },
                                 { "event": "*", "schema": "public", "table": "conversation_members" },
                                 { "event": "*", "schema": "public", "table": "contacts" },
@@ -318,21 +491,15 @@ impl RealtimeManager {
                 .to_string();
                 let _ = write.send(WsMessage::Text(join_presence.into())).await;
 
-                let track_presence = serde_json::json!({
-                    "topic": "realtime:presence:global",
-                    "event": "presence",
-                    "payload": {
-                        "type": "presence",
-                        "event": "track",
-                        "payload": {
-                            "user_id": user_id.to_string(),
-                            "status": "online",
-                            "online_at": Utc::now().to_rfc3339()
-                        }
-                    },
-                    "ref": "3"
-                })
-                .to_string();
+                let eff_presence = if locked_away.load(Ordering::SeqCst) {
+                    PresenceState {
+                        availability: AvailabilityStatus::Away,
+                        status_note: None,
+                    }
+                } else {
+                    local_presence.lock().expect("local_presence lock").clone()
+                };
+                let track_presence = Self::build_presence_track_frame(user_id, &eff_presence, "3");
                 let _ = write.send(WsMessage::Text(track_presence.into())).await;
                 on_event(serde_json::json!({ "event": "realtime_connected" }));
 
@@ -375,29 +542,41 @@ impl RealtimeManager {
                                         let event = val.get("event").and_then(|e| e.as_str()).unwrap_or("");
                                         if event == "presence_state" {
                                             if let Some(map) = val.get("payload").and_then(|v| v.as_object()) {
-                                                let mut guard = online_users.lock().expect("online_users");
+                                                let eff_local = if locked_away.load(Ordering::SeqCst) {
+                                                    PresenceState {
+                                                        availability: AvailabilityStatus::Away,
+                                                        status_note: None,
+                                                    }
+                                                } else {
+                                                    local_presence.lock().expect("local_presence lock").clone()
+                                                };
+                                                let mut guard = presence_by_user.lock().expect("presence_by_user");
                                                 guard.clear();
-                                                guard.insert(user_id);
-                                                for k in map.keys() {
+                                                guard.insert(user_id, eff_local);
+                                                for (k, entry_val) in map {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
-                                                        guard.insert(uid);
+                                                        if uid != user_id {
+                                                            guard.insert(uid, parse_presence_entry(entry_val));
+                                                        }
                                                     }
                                                 }
                                             }
                                         } else if event == "presence_diff" {
                                             if let Some(joins) = val.pointer("/payload/joins").and_then(|v| v.as_object()) {
-                                                let mut guard = online_users.lock().expect("online_users");
-                                                for k in joins.keys() {
+                                                let mut guard = presence_by_user.lock().expect("presence_by_user");
+                                                for (k, entry_val) in joins {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
-                                                        guard.insert(uid);
+                                                        guard.insert(uid, parse_presence_entry(entry_val));
                                                     }
                                                 }
                                             }
                                             if let Some(leaves) = val.pointer("/payload/leaves").and_then(|v| v.as_object()) {
-                                                let mut guard = online_users.lock().expect("online_users");
+                                                let mut guard = presence_by_user.lock().expect("presence_by_user");
                                                 for k in leaves.keys() {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
-                                                        guard.remove(&uid);
+                                                        if uid != user_id {
+                                                            guard.remove(&uid);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -486,7 +665,10 @@ impl RealtimeManager {
         *self.outbound_tx.lock().expect("outbound lock") = None;
         *self.current_token.lock().expect("token lock") = None;
         *self.active_room.lock().expect("active_room lock") = None;
-        self.online_users.lock().expect("online lock").clear();
+        *self.local_user_id.lock().expect("local_user_id lock") = None;
+        *self.local_presence.lock().expect("local_presence lock") = PresenceState::default();
+        self.locked_away.store(false, Ordering::SeqCst);
+        self.presence_by_user.lock().expect("presence_by_user lock").clear();
         self.typing_by_conv.lock().expect("typing lock").clear();
     }
 }

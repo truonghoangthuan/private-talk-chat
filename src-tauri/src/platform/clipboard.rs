@@ -69,137 +69,6 @@ pub fn encode_bgra_as_dib(width: u32, height: u32, top_down_bgra: &[u8]) -> Resu
 }
 
 #[cfg(windows)]
-fn copy_to_hglobal(data: &[u8]) -> Result<windows::Win32::Foundation::HGLOBAL, AppError> {
-    use windows::Win32::Foundation::GlobalFree;
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-
-    unsafe {
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, data.len())
-            .map_err(|_| AppError::new("CLIPBOARD_ERROR", "Failed allocating clipboard memory."))?;
-        let ptr = GlobalLock(hmem);
-        if ptr.is_null() {
-            let _ = GlobalFree(hmem);
-            return Err(AppError::new("CLIPBOARD_ERROR", "Failed locking clipboard memory."));
-        }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-        let _ = GlobalUnlock(hmem);
-        Ok(hmem)
-    }
-}
-
-#[cfg(windows)]
-pub fn create_image_thumbnail_png(bytes: &[u8], max_dim: u32) -> Option<Zeroizing<Vec<u8>>> {
-    if bytes.is_empty() || max_dim == 0 {
-        return None;
-    }
-
-    use windows::Win32::Foundation::{BOOL, GlobalFree, HGLOBAL};
-    use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_ContainerFormatPng, IWICBitmapDecoder, IWICBitmapEncoder,
-        IWICBitmapScaler, IWICImagingFactory, WICBitmapEncoderNoCache,
-        WICBitmapInterpolationModeFant, WICDecodeMetadataCacheOnLoad,
-    };
-    use windows::Win32::System::Com::StructuredStorage::{
-        CreateStreamOnHGlobal, GetHGlobalFromStream,
-    };
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED,
-    };
-    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-
-    unsafe {
-        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let should_uninit = hr.is_ok();
-
-        let result = (|| -> Option<Zeroizing<Vec<u8>>> {
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-
-            let in_hmem = copy_to_hglobal(bytes).ok()?;
-            let in_stream = match CreateStreamOnHGlobal(in_hmem, BOOL(1)) {
-                Ok(s) => s,
-                Err(_) => {
-                    let _ = GlobalFree(in_hmem);
-                    return None;
-                }
-            };
-
-            let decoder: IWICBitmapDecoder = factory
-                .CreateDecoderFromStream(&in_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-                .ok()?;
-            let frame = decoder.GetFrame(0).ok()?;
-
-            let mut width = 0u32;
-            let mut height = 0u32;
-            frame.GetSize(&mut width, &mut height).ok()?;
-            if width == 0 || height == 0 {
-                return None;
-            }
-
-            let (target_w, target_h) = if width <= max_dim && height <= max_dim {
-                (width, height)
-            } else if width >= height {
-                let h = ((height as u64 * max_dim as u64) / width as u64).max(1) as u32;
-                (max_dim, h)
-            } else {
-                let w = ((width as u64 * max_dim as u64) / height as u64).max(1) as u32;
-                (w, max_dim)
-            };
-
-            let scaler: IWICBitmapScaler = factory.CreateBitmapScaler().ok()?;
-            scaler
-                .Initialize(&frame, target_w, target_h, WICBitmapInterpolationModeFant)
-                .ok()?;
-
-            let out_stream = CreateStreamOnHGlobal(HGLOBAL::default(), BOOL(1)).ok()?;
-            let encoder: IWICBitmapEncoder = factory
-                .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
-                .ok()?;
-            encoder
-                .Initialize(&out_stream, WICBitmapEncoderNoCache)
-                .ok()?;
-
-            let mut enc_frame = None;
-            let mut prop_bag = None;
-            encoder
-                .CreateNewFrame(&mut enc_frame, &mut prop_bag)
-                .ok()?;
-            let enc_frame = enc_frame?;
-            enc_frame.Initialize(None).ok()?;
-            enc_frame.SetSize(target_w, target_h).ok()?;
-            enc_frame.WriteSource(&scaler, std::ptr::null()).ok()?;
-            enc_frame.Commit().ok()?;
-            encoder.Commit().ok()?;
-
-            let out_hmem = GetHGlobalFromStream(&out_stream).ok()?;
-            let out_size = GlobalSize(out_hmem);
-            if out_size == 0 {
-                return None;
-            }
-            let ptr = GlobalLock(out_hmem);
-            if ptr.is_null() {
-                return None;
-            }
-            let mut png_bytes = Zeroizing::new(vec![0u8; out_size]);
-            std::ptr::copy_nonoverlapping(ptr as *const u8, png_bytes.as_mut_ptr(), out_size);
-            let _ = GlobalUnlock(out_hmem);
-            Some(png_bytes)
-        })();
-
-        if should_uninit {
-            CoUninitialize();
-        }
-        result
-    }
-}
-
-#[cfg(not(windows))]
-pub fn create_image_thumbnail_png(_bytes: &[u8], _max_dim: u32) -> Option<Zeroizing<Vec<u8>>> {
-    None
-}
-
-#[cfg(windows)]
 pub fn copy_image_bytes(mime_type: &str, bytes: &[u8]) -> Result<(), AppError> {
     use std::ffi::c_void;
     use windows::core::w;
@@ -217,7 +86,23 @@ pub fn copy_image_bytes(mime_type: &str, bytes: &[u8]) -> Result<(), AppError> {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::Ole::CF_DIB;
+
+    fn copy_to_hglobal(data: &[u8]) -> Result<windows::Win32::Foundation::HGLOBAL, AppError> {
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, data.len())
+                .map_err(|_| AppError::new("CLIPBOARD_ERROR", "Failed allocating clipboard memory."))?;
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                let _ = GlobalFree(hmem);
+                return Err(AppError::new("CLIPBOARD_ERROR", "Failed locking clipboard memory."));
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+            let _ = GlobalUnlock(hmem);
+            Ok(hmem)
+        }
+    }
 
     unsafe {
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -333,6 +218,140 @@ pub fn copy_image_bytes(_mime_type: &str, _bytes: &[u8]) -> Result<(), AppError>
         "UNSUPPORTED_PLATFORM",
         "Native image clipboard copy is supported only on Windows.",
     ))
+}
+
+#[cfg(windows)]
+pub fn generate_image_thumbnail_data_url(bytes: &[u8], max_edge: u32) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use windows::Win32::Foundation::{BOOL, GlobalFree, HGLOBAL};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatPng, IWICBitmapDecoder, IWICBitmapSource,
+        IWICImagingFactory, WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
+        WICDecodeMetadataCacheOnLoad,
+    };
+    use windows::Win32::System::Com::StructuredStorage::{
+        CreateStreamOnHGlobal, GetHGlobalFromStream,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, STREAM_SEEK_SET,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
+
+    if bytes.is_empty() || max_edge == 0 {
+        return None;
+    }
+
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = hr.is_ok();
+
+        let result = (|| -> Option<String> {
+            let factory: IWICImagingFactory = CoCreateInstance(
+                &CLSID_WICImagingFactory,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )
+            .ok()?;
+
+            let in_hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+            let in_ptr = GlobalLock(in_hmem);
+            if in_ptr.is_null() {
+                let _ = GlobalFree(in_hmem);
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), in_ptr as *mut u8, bytes.len());
+            let _ = GlobalUnlock(in_hmem);
+
+            let in_stream = match CreateStreamOnHGlobal(in_hmem, BOOL(1)) {
+                Ok(s) => s,
+                Err(_) => {
+                    let _ = GlobalFree(in_hmem);
+                    return None;
+                }
+            };
+
+            let decoder: IWICBitmapDecoder = factory
+                .CreateDecoderFromStream(&in_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+
+            let mut width = 0u32;
+            let mut height = 0u32;
+            frame.GetSize(&mut width, &mut height).ok()?;
+            if width == 0 || height == 0 {
+                return None;
+            }
+
+            let (tw, th) = if width <= max_edge && height <= max_edge {
+                (width, height)
+            } else if width >= height {
+                let scaled_h = ((height as u64 * max_edge as u64) / width as u64).max(1) as u32;
+                (max_edge, scaled_h)
+            } else {
+                let scaled_w = ((width as u64 * max_edge as u64) / height as u64).max(1) as u32;
+                (scaled_w, max_edge)
+            };
+
+            let source: IWICBitmapSource = if tw != width || th != height {
+                let scaler = factory.CreateBitmapScaler().ok()?;
+                scaler
+                    .Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)
+                    .ok()?;
+                windows::core::Interface::cast(&scaler).ok()?
+            } else {
+                windows::core::Interface::cast(&frame).ok()?
+            };
+
+            let out_stream = CreateStreamOnHGlobal(HGLOBAL::default(), BOOL(1)).ok()?;
+            let encoder = factory
+                .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
+                .ok()?;
+            encoder
+                .Initialize(&out_stream, WICBitmapEncoderNoCache)
+                .ok()?;
+
+            let mut out_frame = None;
+            let mut props = None;
+            encoder
+                .CreateNewFrame(&mut out_frame, &mut props)
+                .ok()?;
+            let out_frame = out_frame?;
+            out_frame.Initialize(props.as_ref()).ok()?;
+            out_frame.SetSize(tw, th).ok()?;
+            out_frame.WriteSource(&source, std::ptr::null()).ok()?;
+            out_frame.Commit().ok()?;
+            encoder.Commit().ok()?;
+
+            out_stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+            let out_hmem = GetHGlobalFromStream(&out_stream).ok()?;
+            let out_len = GlobalSize(out_hmem);
+            if out_len == 0 {
+                return None;
+            }
+            let out_ptr = GlobalLock(out_hmem);
+            if out_ptr.is_null() {
+                return None;
+            }
+            let mut buf = Zeroizing::new(vec![0u8; out_len]);
+            std::ptr::copy_nonoverlapping(out_ptr as *const u8, buf.as_mut_ptr(), out_len);
+            let _ = GlobalUnlock(out_hmem);
+
+            Some(format!("data:image/png;base64,{}", B64.encode(&*buf)))
+        })();
+
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
+pub fn generate_image_thumbnail_data_url(_bytes: &[u8], _max_edge: u32) -> Option<String> {
+    None
 }
 
 #[cfg(test)]

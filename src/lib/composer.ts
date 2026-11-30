@@ -1,25 +1,7 @@
 import type { ComposerSendShortcut } from "./preferences";
-import type { PastedAttachmentInput } from "./types";
+import type { AttachmentKind, PastedAttachmentInput } from "./types";
 
 export const COMPOSER_SOFT_CHAR_LIMIT = 4000;
-export const MAX_STAGED_ATTACHMENTS = 10;
-
-export interface StagedAttachmentItem {
-  id: string;
-  source: "file" | "pasted";
-  filePath?: string;
-  normalizedPathKey?: string;
-  pastedAttachment?: PastedAttachmentInput;
-  fileName: string;
-  sizeBytes: number;
-  previewKind: AttachmentPreviewKind;
-  previewUrl: string | null;
-}
-
-export interface BatchSendProgress {
-  current: number;
-  total: number;
-}
 
 export interface ComposerCharacterState {
   show: boolean;
@@ -189,7 +171,7 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcutEntry[] = [
   {
     keys: "Escape",
     description:
-      "Cancel an active reply or clear all staged attachments, cancel an in-progress message edit, or dismiss a pending remove confirmation",
+      "Cancel an active reply or clear a staged attachment, cancel an in-progress message edit, or dismiss a pending remove confirmation",
   },
   { keys: "Enter / Shift + Enter", description: "Jump to the next / previous search match" },
   { keys: "↓ / ↑", description: "Jump to the next / previous search match" },
@@ -272,126 +254,6 @@ export function resolveMessageBubbleEscapeAction(
   if (isEditing) return "cancel_edit";
   if (isConfirmingRemove) return "cancel_remove_confirm";
   return "none";
-}
-
-export function normalizeLocalPathKey(filePath: string): string {
-  return filePath.trim().replace(/\\/g, "/").toLowerCase();
-}
-
-export function disambiguatePastedFileName(
-  desiredName: string,
-  existingNames: Iterable<string>
-): string {
-  const used = new Set<string>();
-  for (const name of existingNames) {
-    used.add(name.toLowerCase());
-  }
-  if (!used.has(desiredName.toLowerCase())) {
-    return desiredName;
-  }
-  const dotIdx = desiredName.lastIndexOf(".");
-  const base = dotIdx > 0 ? desiredName.slice(0, dotIdx) : desiredName;
-  const ext = dotIdx > 0 ? desiredName.slice(dotIdx) : "";
-  let index = 2;
-  while (used.has(`${base}-${index}${ext}`.toLowerCase())) {
-    index += 1;
-  }
-  return `${base}-${index}${ext}`;
-}
-
-export interface LocalAttachmentBatchPlan {
-  candidatePaths: string[];
-  remainingSlots: number;
-  duplicateCount: number;
-  skippedForCap: number;
-}
-
-export function planLocalAttachmentBatch(
-  existingItems: readonly Pick<StagedAttachmentItem, "normalizedPathKey">[],
-  incomingPaths: readonly string[],
-  maxItems: number = MAX_STAGED_ATTACHMENTS
-): LocalAttachmentBatchPlan {
-  const seenKeys = new Set<string>();
-  for (const item of existingItems) {
-    if (item.normalizedPathKey) {
-      seenKeys.add(item.normalizedPathKey);
-    }
-  }
-
-  const uniquePaths: string[] = [];
-  let duplicateCount = 0;
-  for (const raw of incomingPaths) {
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    const key = normalizeLocalPathKey(trimmed);
-    if (seenKeys.has(key)) {
-      duplicateCount += 1;
-      continue;
-    }
-    seenKeys.add(key);
-    uniquePaths.push(trimmed);
-  }
-
-  const remainingSlots = Math.max(0, maxItems - existingItems.length);
-  if (remainingSlots === 0) {
-    return {
-      candidatePaths: [],
-      remainingSlots: 0,
-      duplicateCount,
-      skippedForCap: uniquePaths.length,
-    };
-  }
-
-  return {
-    candidatePaths: uniquePaths,
-    remainingSlots,
-    duplicateCount,
-    skippedForCap: 0,
-  };
-}
-
-export function removeStagedAttachment(
-  items: readonly StagedAttachmentItem[],
-  id: string
-): StagedAttachmentItem[] {
-  return items.filter((item) => item.id !== id);
-}
-
-export interface BatchSendCallbacks {
-  sendItem: (
-    text: string | undefined,
-    filePath: string | undefined,
-    pastedAttachment: PastedAttachmentInput | undefined
-  ) => Promise<void>;
-  onItemCommitted: (item: StagedAttachmentItem, index: number) => void;
-  onProgress?: (progress: BatchSendProgress) => void;
-  isMounted?: () => boolean;
-}
-
-export async function executeAttachmentBatchSend(
-  items: readonly StagedAttachmentItem[],
-  trimmedText: string,
-  callbacks: BatchSendCallbacks
-): Promise<{ ok: true } | { ok: false; failedItem: StagedAttachmentItem; error: unknown }> {
-  const total = items.length;
-  for (let i = 0; i < total; i++) {
-    if (callbacks.isMounted && !callbacks.isMounted()) {
-      return { ok: true };
-    }
-    const item = items[i];
-    callbacks.onProgress?.({ current: i + 1, total });
-    try {
-      await callbacks.sendItem(
-        i === 0 ? trimmedText || undefined : undefined,
-        item.filePath,
-        item.pastedAttachment
-      );
-      callbacks.onItemCommitted(item, i);
-    } catch (error) {
-      return { ok: false, failedItem: item, error };
-    }
-  }
-  return { ok: true };
 }
 
 export function extractFileName(filePath: string): string {
@@ -528,7 +390,8 @@ export function detectMentionQuery(text: string, cursor: number): MentionTrigger
 
 export function filterMentionCandidates<T extends MentionCandidate>(
   members: T[],
-  query: string
+  query: string,
+  includeAll: boolean = false
 ): T[] {
   const needle = query.trim().toLowerCase();
   const ranked = members
@@ -544,7 +407,19 @@ export function filterMentionCandidates<T extends MentionCandidate>(
       (a, b) =>
         a.prefixRank - b.prefixRank || a.member.display_name.localeCompare(b.member.display_name)
     );
-  return ranked.slice(0, MAX_MENTION_SUGGESTIONS).map((entry) => entry.member);
+  const results = ranked.map((entry) => entry.member);
+  if (
+    includeAll &&
+    (!needle || "all".includes(needle) || "everyone".includes(needle))
+  ) {
+    const allCandidate = {
+      user_id: "__all__",
+      username: "all",
+      display_name: "Everyone (all members)",
+    } as T;
+    return [allCandidate, ...results].slice(0, MAX_MENTION_SUGGESTIONS);
+  }
+  return results.slice(0, MAX_MENTION_SUGGESTIONS);
 }
 
 export function applyMentionSelection(
@@ -561,10 +436,9 @@ export function applyMentionSelection(
 
 export function shouldTriggerEditLastMessage(
   text: string,
-  hasMentionDropdownOpen: boolean,
-  hasStagedAttachments: boolean = false
+  hasMentionDropdownOpen: boolean
 ): boolean {
-  if (hasMentionDropdownOpen || hasStagedAttachments) return false;
+  if (hasMentionDropdownOpen) return false;
   return text.length === 0;
 }
 
@@ -629,4 +503,122 @@ export function toggleInlineFormatMarker(
   const newStart = start + markerLen;
   const newEnd = hasSelection ? end + markerLen : newStart;
   return { text: nextText, selectionStart: newStart, selectionEnd: newEnd };
+}
+
+export const MAX_STAGED_ATTACHMENTS = 10;
+
+export interface StagedAttachmentItem {
+  id: string;
+  source: "path" | "pasted";
+  filePath?: string;
+  pasted?: PastedAttachmentInput;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: AttachmentKind;
+  previewUrl: string | null;
+  isExecutable: boolean;
+}
+
+export function extractPastedImageFiles(
+  clipboardData: ClipboardDataLike | null | undefined
+): Exclude<PastedImageExtractionResult, null>[] {
+  if (!clipboardData) return [];
+  const plainText =
+    typeof clipboardData.getData === "function" ? clipboardData.getData("text/plain") : "";
+  if (plainText.length > 0) return [];
+
+  const candidates: File[] = [];
+  if (clipboardData.items) {
+    for (let i = 0; i < clipboardData.items.length; i++) {
+      const item = clipboardData.items[i];
+      if (item.kind === "file" && item.type.toLowerCase().startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) candidates.push(f);
+      }
+    }
+  }
+  if (candidates.length === 0 && clipboardData.files) {
+    for (let i = 0; i < clipboardData.files.length; i++) {
+      const file = clipboardData.files[i];
+      if (file.type.toLowerCase().startsWith("image/")) {
+        candidates.push(file);
+      }
+    }
+  }
+
+  const results: Exclude<PastedImageExtractionResult, null>[] = [];
+  for (const candidate of candidates) {
+    const mimeType = normalizePasteImageMimeType(candidate.type);
+    if (!(ALLOWED_PASTE_IMAGE_MIME_TYPES as readonly string[]).includes(mimeType)) {
+      results.push({
+        ok: false,
+        error: "Allowed pasted image formats: PNG, JPG, WEBP, GIF.",
+      });
+      continue;
+    }
+    if (candidate.size === 0) {
+      results.push({ ok: false, error: "Pasted image is empty." });
+      continue;
+    }
+    if (candidate.size > MAX_ATTACHMENT_BYTES) {
+      results.push({ ok: false, error: "Attachment exceeds the 50 MB limit." });
+      continue;
+    }
+    const ext = mimeType === "image/jpeg" ? "jpg" : mimeType.slice("image/".length);
+    const rawName = candidate.name?.trim();
+    const fileName = rawName ? rawName : `pasted-image.${ext}`;
+    results.push({
+      ok: true,
+      file: candidate,
+      fileName,
+      mimeType: mimeType as PastedImageMimeType,
+    });
+  }
+  return results;
+}
+
+export function disambiguateAttachmentFileName(
+  fileName: string,
+  existingNames: Iterable<string>
+): string {
+  const taken = new Set(Array.from(existingNames, (n) => n.toLowerCase()));
+  if (!taken.has(fileName.toLowerCase())) {
+    return fileName;
+  }
+  const dotIdx = fileName.lastIndexOf(".");
+  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx) : "";
+  let counter = 2;
+  while (taken.has(`${stem}-${counter}${ext}`.toLowerCase())) {
+    counter += 1;
+  }
+  return `${stem}-${counter}${ext}`;
+}
+
+export function stageAttachmentBatch(
+  current: StagedAttachmentItem[],
+  incoming: Array<{ item?: StagedAttachmentItem; error?: string }>
+): { items: StagedAttachmentItem[]; errors: string[] } {
+  const next = [...current];
+  const errors: string[] = [];
+  let capHit = false;
+
+  for (const entry of incoming) {
+    if (entry.error) {
+      errors.push(entry.error);
+      continue;
+    }
+    if (!entry.item) continue;
+    if (next.length >= MAX_STAGED_ATTACHMENTS) {
+      if (!capHit) {
+        errors.push(`You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message.`);
+        capHit = true;
+      }
+      continue;
+    }
+    next.push(entry.item);
+  }
+
+  return { items: next, errors };
 }

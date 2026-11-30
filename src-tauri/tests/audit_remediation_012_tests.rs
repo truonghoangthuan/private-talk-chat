@@ -660,6 +660,11 @@ fn us4_search_index_with_limits_evicts_oldest_and_respects_byte_cap() {
             text: Zeroizing::new(text),
             file_name: None,
             file_name_lower: None,
+            attachment_kind: None,
+            attachment_mime_type: None,
+            attachment_size_bytes: None,
+            attachment_is_executable: false,
+            extracted_urls: Vec::new(),
         });
     }
     assert_eq!(idx.entry_count(), 3);
@@ -730,6 +735,7 @@ async fn us4_global_search_caps_at_200_and_message_remove_returns_wiped_dto() {
                 attachment: None,
                 reply_to_message_id: None,
                 is_forwarded: false,
+                poll: None,
             };
             let enc = encrypt_and_sign_message(
                 cid,

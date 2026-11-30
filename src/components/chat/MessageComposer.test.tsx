@@ -23,8 +23,8 @@ it("explicitly names the attachment picker with the same guidance as its tooltip
       onTypingChange={() => {}}
     />,
   );
-  const button = markup.match(/<button\b[^>]*title="Attach files \(up to 50 MB each\)"[^>]*>/)?.[0];
-  expect(button).toContain('aria-label="Attach files (up to 50 MB each)"');
+  const button = markup.match(/<button\b[^>]*title="Attach file \(up to 50 MB\)"[^>]*>/)?.[0];
+  expect(button).toContain('aria-label="Attach file (up to 50 MB)"');
 });
 
 it("explicitly names the icon-only submit button", () => {
@@ -51,7 +51,7 @@ it("explicitly names the cancel reply button in the reply preview", () => {
         is_forwarded: false,
         is_pinned: false, pinned_at: null, pinned_by_display_name: null,
         is_edited: false, edited_at: null, is_removed: false, removed_at: null,
-        created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [],
+        created_at: "2026-11-23T00:00:00Z", seen_by: [], reactions: [], poll: null,
       }}
       onCancelReply={() => {}}
       onSend={async () => {}}
@@ -130,9 +130,8 @@ it("defaults the composer textarea to overflow-y-hidden instead of permanent ove
 });
 
 it("renders the open emoji picker popover with w-max so 8 columns do not collapse", () => {
-  // State order in MessageComposer: text, stagedAttachments, error, sending,
-  // sendingProgress, isDragOver, showEmojiPicker
-  for (let i = 0; i < 6; i++) {
+  // State order in MessageComposer: text, stagedAttachments, error, sending, isDragOver, showEmojiPicker
+  for (let i = 0; i < 5; i++) {
     initialState.mockImplementationOnce((v) => v);
   }
   initialState.mockReturnValueOnce(true);
@@ -197,114 +196,76 @@ it("extracts valid pasted images without plain text and rejects disallowed or ov
   expect(encodeBytesToBase64(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe("iVBORw==");
 });
 
-it("renders multi-file staged attachment tray with thumbnails, extension badges, sizes, and Clear all", () => {
-  const staged = [
-    {
-      id: "img-1",
-      source: "pasted" as const,
-      fileName: "pasted-image.png",
-      sizeBytes: 2048,
-      previewKind: "image" as const,
-      previewUrl: "blob:http://localhost/shot-1",
-    },
-    {
-      id: "vid-2",
-      source: "file" as const,
-      filePath: "C:\\media\\clip.mp4",
-      normalizedPathKey: "c:/media/clip.mp4",
-      fileName: "clip.mp4",
-      sizeBytes: 1572864,
-      previewKind: "video" as const,
-      previewUrl: null,
-    },
-    {
-      id: "doc-3",
-      source: "file" as const,
-      filePath: "C:\\docs\\notes.pdf",
-      normalizedPathKey: "c:/docs/notes.pdf",
-      fileName: "notes.pdf",
-      sizeBytes: 512,
-      previewKind: "file" as const,
-      previewUrl: null,
-    },
-    {
-      id: "img-fallback",
-      source: "file" as const,
-      filePath: "C:\\pics\\corrupt.png",
-      normalizedPathKey: "c:/pics/corrupt.png",
-      fileName: "corrupt.png",
-      sizeBytes: 120,
-      previewKind: "image" as const,
-      previewUrl: null,
-    },
-  ];
+it("disambiguates duplicate clipboard paste filenames and preserves staged items on partial rejection", async () => {
+  const {
+    disambiguateAttachmentFileName,
+    extractPastedImageFiles,
+    MAX_STAGED_ATTACHMENTS,
+    stageAttachmentBatch,
+  } = await import("../../lib/ui-polish");
 
-  // 0: text, 1: stagedAttachments
-  initialState.mockImplementationOnce((v) => v);
-  initialState.mockReturnValueOnce(staged);
-
-  const markup = renderToStaticMarkup(
-    <MessageComposer
-      replyingTo={null}
-      onCancelReply={() => {}}
-      onSend={async () => {}}
-      onTypingChange={() => {}}
-    />,
+  expect(disambiguateAttachmentFileName("pasted-image.png", [])).toBe("pasted-image.png");
+  expect(disambiguateAttachmentFileName("pasted-image.png", ["pasted-image.png"])).toBe(
+    "pasted-image-2.png"
   );
+  expect(
+    disambiguateAttachmentFileName("pasted-image.png", ["pasted-image.png", "pasted-image-2.png"])
+  ).toBe("pasted-image-3.png");
 
-  expect(markup).toContain('role="list"');
-  expect(markup).toContain('aria-label="Staged attachments"');
-  expect(markup).toContain('aria-label="Clear all staged attachments"');
-  expect(markup).toContain('src="blob:http://localhost/shot-1"');
-  expect(markup).toContain("2.0 KB");
-  expect(markup).toContain("1.5 MB");
-  expect(markup).toContain("512 B");
-  expect(markup).toContain("MP4");
-  expect(markup).toContain("PDF");
-  expect(markup).toContain('aria-label="Remove pasted-image.png"');
-  expect(markup).toContain('aria-label="Remove corrupt.png"');
+  const makeItem = (name: string) => ({
+    id: name,
+    source: "path" as const,
+    filePath: `C:\\temp\\${name}`,
+    fileName: name,
+    mimeType: "image/png",
+    sizeBytes: 128,
+    kind: "image" as const,
+    previewUrl: null,
+    isExecutable: false,
+  });
+
+  const firstBatch = stageAttachmentBatch(
+    [],
+    Array.from({ length: 9 }, (_, i) => ({ item: makeItem(`img-${i}.png`) }))
+  );
+  expect(firstBatch.items).toHaveLength(9);
+  expect(firstBatch.errors).toEqual([]);
+
+  const secondBatch = stageAttachmentBatch(firstBatch.items, [
+    { item: makeItem("img-9.png") },
+    { error: "oversize.bin: Attachment exceeds the 50 MB limit." },
+    { item: makeItem("img-10.png") },
+  ]);
+  expect(secondBatch.items).toHaveLength(MAX_STAGED_ATTACHMENTS);
+  expect(secondBatch.errors).toEqual([
+    "oversize.bin: Attachment exceeds the 50 MB limit.",
+    `You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message.`,
+  ]);
+
+  const makeFile = (name: string, type: string, size: number) =>
+    ({ name, type, size }) as unknown as File;
+  const multiPaste = extractPastedImageFiles({
+    getData: () => "",
+    items: [
+      { kind: "file", type: "image/png", getAsFile: () => makeFile("", "image/png", 100) },
+      { kind: "file", type: "image/jpeg", getAsFile: () => makeFile("shot.jpg", "image/jpeg", 200) },
+    ],
+  });
+  expect(multiPaste).toHaveLength(2);
+  expect(multiPaste[0]).toMatchObject({ ok: true, fileName: "pasted-image.png" });
+  expect(multiPaste[1]).toMatchObject({ ok: true, fileName: "shot.jpg" });
 });
 
-it("renders batch sending progress and multi-file drag-over dropzone prompt", () => {
-  const staged = [
-    {
-      id: "1",
-      source: "file" as const,
-      filePath: "C:\\a\\1.png",
-      normalizedPathKey: "c:/a/1.png",
-      fileName: "1.png",
-      sizeBytes: 100,
-      previewKind: "image" as const,
-      previewUrl: "data:image/png;base64,AA==",
-    },
-    {
-      id: "2",
-      source: "file" as const,
-      filePath: "C:\\a\\2.png",
-      normalizedPathKey: "c:/a/2.png",
-      fileName: "2.png",
-      sizeBytes: 200,
-      previewKind: "image" as const,
-      previewUrl: null,
-    },
+it("includes @all mention candidate only when includeAll is enabled", async () => {
+  const { filterMentionCandidates } = await import("../../lib/composer");
+  const members = [
+    { user_id: "u1", username: "alice", display_name: "Alice" },
+    { user_id: "u2", username: "bob", display_name: "Bob" },
   ];
-  // 0: text, 1: stagedAttachments, 2: error, 3: sending, 4: sendingProgress, 5: isDragOver
-  initialState.mockImplementationOnce((v) => v);
-  initialState.mockReturnValueOnce(staged);
-  initialState.mockImplementationOnce((v) => v);
-  initialState.mockReturnValueOnce(true);
-  initialState.mockReturnValueOnce({ current: 2, total: 2 });
-  initialState.mockReturnValueOnce(true);
-
-  const markup = renderToStaticMarkup(
-    <MessageComposer
-      replyingTo={null}
-      onCancelReply={() => {}}
-      onSend={async () => {}}
-      onTypingChange={() => {}}
-    />,
-  );
-
-  expect(markup).toContain("Sending 2 of 2...");
-  expect(markup).toContain("Drop to attach files (up to 10 files, 50 MB each)");
+  expect(filterMentionCandidates(members, "al", false).map((m) => m.username)).toEqual(["alice"]);
+  expect(filterMentionCandidates(members, "al", true).map((m) => m.username)).toEqual(["all", "alice"]);
+  expect(filterMentionCandidates(members, "", true)[0]).toMatchObject({
+    user_id: "__all__",
+    username: "all",
+  });
 });

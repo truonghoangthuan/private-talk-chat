@@ -46,6 +46,9 @@ interface ProfileModalProps {
     lockOnWindowsLock?: boolean;
     idleLockMinutes?: IdleLockMinutes;
     notificationSoundEnabled?: boolean;
+    launchAtStartup?: boolean;
+    sendReadReceipts?: boolean;
+    showTypingIndicators?: boolean;
   }) => Promise<void>;
   blockedUsers?: BlockedUserDto[];
   onUnblockUser?: (targetUserId: string) => Promise<void>;
@@ -495,6 +498,101 @@ export function ProfileModal({
                 <span
                   className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
                     desktopPreferences.notification_sound_enabled ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium">Start Bloop when Windows signs in</div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Launch minimized to the system tray at Windows sign-in
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Start Bloop when Windows signs in"
+                aria-checked={desktopPreferences.launch_at_startup}
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    launchAtStartup: !desktopPreferences.launch_at_startup,
+                  }).catch((err) => setError(extractErrorMessage(err)))
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                  desktopPreferences.launch_at_startup
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    desktopPreferences.launch_at_startup ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
+              <div>
+                <p className="text-xs font-medium text-[var(--text-primary)]">
+                  Send read receipts
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Let others see when you have read their messages
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={desktopPreferences.send_read_receipts}
+                aria-label="Send read receipts"
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    sendReadReceipts: !desktopPreferences.send_read_receipts,
+                  })
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  desktopPreferences.send_read_receipts
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-hover)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    desktopPreferences.send_read_receipts ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
+              <div>
+                <p className="text-xs font-medium text-[var(--text-primary)]">
+                  Show typing indicators
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Broadcast when you are typing in the active conversation
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={desktopPreferences.show_typing_indicators}
+                aria-label="Show typing indicators"
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    showTypingIndicators: !desktopPreferences.show_typing_indicators,
+                  })
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  desktopPreferences.show_typing_indicators
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-hover)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    desktopPreferences.show_typing_indicators ? "translate-x-4" : "translate-x-0"
                   }`}
                 />
               </button>

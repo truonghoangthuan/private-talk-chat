@@ -6,11 +6,84 @@ use lru::LruCache;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::commands::{MessageDto, SearchHitDto};
+use crate::commands::{
+    media_protocol_url, AttachmentKind, ConversationSharedItemsDto, MessageDto, SearchHitDto,
+    SharedFileItemDto, SharedLinkItemDto, SharedMediaItemDto,
+};
 use crate::crypto::aead::DecryptionStatus;
 
 pub const DEFAULT_MAX_INDEXED_MESSAGES: usize = 10_000;
 pub const DEFAULT_MAX_INDEXED_BYTES: usize = 32 * 1024 * 1024;
+
+pub fn extract_http_urls(text: &str) -> Vec<Zeroizing<String>> {
+    let mut urls = Vec::new();
+    let mut seen = HashSet::new();
+    let mut cursor = 0usize;
+
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        let next_http = rest.find("http://");
+        let next_https = rest.find("https://");
+        let rel_start = match (next_http, next_https) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => break,
+        };
+        let abs_start = cursor + rel_start;
+        // Require boundary before scheme so `javascript:http://` or `foohttps://` is not matched.
+        if abs_start > 0 {
+            let prev = text[..abs_start].chars().next_back();
+            if let Some(ch) = prev {
+                if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '@' | '_' | '-') {
+                    cursor = abs_start + 4;
+                    continue;
+                }
+            }
+        }
+
+        let slice = &text[abs_start..];
+        let mut end = slice.len();
+        for (idx, ch) in slice.char_indices() {
+            if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'' | '`') {
+                end = idx;
+                break;
+            }
+        }
+        let mut candidate = &slice[..end];
+        loop {
+            let trimmed = candidate.trim_end_matches([',', '.', ':', ';', '!', '?']);
+            let mut next = trimmed;
+            if let Some(last) = next.chars().next_back() {
+                let unbalanced = match last {
+                    ')' => next.matches(')').count() > next.matches('(').count(),
+                    ']' => next.matches(']').count() > next.matches('[').count(),
+                    '}' => next.matches('}').count() > next.matches('{').count(),
+                    _ => false,
+                };
+                if unbalanced {
+                    next = &next[..next.len() - last.len_utf8()];
+                }
+            }
+            if next.len() == candidate.len() {
+                break;
+            }
+            candidate = next;
+        }
+
+        let scheme_len = if candidate.starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        if candidate.len() > scheme_len && seen.insert(candidate.to_string()) {
+            urls.push(Zeroizing::new(candidate.to_string()));
+        }
+        cursor = abs_start + end.max(scheme_len);
+    }
+
+    urls
+}
 
 pub struct IndexedMessage {
     pub message_id: Uuid,
@@ -22,6 +95,11 @@ pub struct IndexedMessage {
     pub text_lower: Zeroizing<String>,
     pub file_name: Option<Zeroizing<String>>,
     pub file_name_lower: Option<Zeroizing<String>>,
+    pub attachment_kind: Option<AttachmentKind>,
+    pub attachment_mime_type: Option<String>,
+    pub attachment_size_bytes: Option<u64>,
+    pub attachment_is_executable: bool,
+    pub extracted_urls: Vec<Zeroizing<String>>,
 }
 
 impl IndexedMessage {
@@ -30,6 +108,8 @@ impl IndexedMessage {
             + self.text_lower.len()
             + self.file_name.as_ref().map_or(0, |s| s.len())
             + self.file_name_lower.as_ref().map_or(0, |s| s.len())
+            + self.attachment_mime_type.as_ref().map_or(0, |s| s.len())
+            + self.extracted_urls.iter().map(|u| u.len()).sum::<usize>()
             + self.sender_display_name.len()
             + 128
     }
@@ -149,29 +229,10 @@ impl SearchIndex {
             self.remove_message(cid, mid);
             return;
         }
-        let Ok(sid) = Uuid::parse_str(&dto.sender_id) else {
-            return;
-        };
-        let text_raw = dto.text.as_deref().unwrap_or("");
-        let file_raw = dto.attachment.as_ref().map(|a| a.file_name.as_str());
-        if text_raw.is_empty() && file_raw.is_none() {
-            return;
+        if let Some(entry) = Self::indexed_message_from_dto(dto) {
+            let mut guard = self.inner.lock().expect("search index mutex");
+            guard.insert_entry(entry);
         }
-
-        let entry = IndexedMessage {
-            message_id: mid,
-            conversation_id: cid,
-            sender_id: sid,
-            sender_display_name: dto.sender_display_name.clone(),
-            created_at: dto.created_at,
-            text: Zeroizing::new(text_raw.to_string()),
-            text_lower: Zeroizing::new(text_raw.to_lowercase()),
-            file_name: file_raw.map(|f| Zeroizing::new(f.to_string())),
-            file_name_lower: file_raw.map(|f| Zeroizing::new(f.to_lowercase())),
-        };
-
-        let mut guard = self.inner.lock().expect("search index mutex");
-        guard.insert_entry(entry);
     }
 
     pub fn upsert_dtos(&self, dtos: &[MessageDto]) {
@@ -187,25 +248,114 @@ impl SearchIndex {
                 guard.remove_entry(cid, mid);
                 continue;
             }
-            let Ok(sid) = Uuid::parse_str(&dto.sender_id) else {
-                continue;
-            };
-            let text_raw = dto.text.as_deref().unwrap_or("");
-            let file_raw = dto.attachment.as_ref().map(|a| a.file_name.as_str());
-            if text_raw.is_empty() && file_raw.is_none() {
-                continue;
+            if let Some(entry) = Self::indexed_message_from_dto(dto) {
+                guard.insert_entry(entry);
             }
-            guard.insert_entry(IndexedMessage {
-                message_id: mid,
-                conversation_id: cid,
-                sender_id: sid,
-                sender_display_name: dto.sender_display_name.clone(),
-                created_at: dto.created_at,
-                text: Zeroizing::new(text_raw.to_string()),
-                text_lower: Zeroizing::new(text_raw.to_lowercase()),
-                file_name: file_raw.map(|f| Zeroizing::new(f.to_string())),
-                file_name_lower: file_raw.map(|f| Zeroizing::new(f.to_lowercase())),
-            });
+        }
+    }
+
+    fn indexed_message_from_dto(dto: &MessageDto) -> Option<IndexedMessage> {
+        let cid = Uuid::parse_str(&dto.conversation_id).ok()?;
+        let mid = Uuid::parse_str(&dto.id).ok()?;
+        let sid = Uuid::parse_str(&dto.sender_id).ok()?;
+        let poll_raw = dto.poll.as_ref().map(|p| p.question.as_str());
+        let text_raw = dto.text.as_deref().or(poll_raw).unwrap_or("");
+        let file_raw = dto.attachment.as_ref().map(|a| a.file_name.as_str());
+        if text_raw.is_empty() && file_raw.is_none() {
+            return None;
+        }
+        Some(IndexedMessage {
+            message_id: mid,
+            conversation_id: cid,
+            sender_id: sid,
+            sender_display_name: dto.sender_display_name.clone(),
+            created_at: dto.created_at,
+            text: Zeroizing::new(text_raw.to_string()),
+            text_lower: Zeroizing::new(text_raw.to_lowercase()),
+            file_name: file_raw.map(|f| Zeroizing::new(f.to_string())),
+            file_name_lower: file_raw.map(|f| Zeroizing::new(f.to_lowercase())),
+            attachment_kind: dto.attachment.as_ref().map(|a| a.kind),
+            attachment_mime_type: dto.attachment.as_ref().map(|a| a.mime_type.clone()),
+            attachment_size_bytes: dto.attachment.as_ref().map(|a| a.size_bytes),
+            attachment_is_executable: dto.attachment.as_ref().is_some_and(|a| a.is_executable),
+            extracted_urls: extract_http_urls(text_raw),
+        })
+    }
+
+    pub fn list_shared_items(&self, conversation_id: Uuid) -> ConversationSharedItemsDto {
+        let guard = self.inner.lock().expect("search index mutex");
+        let mut entries: Vec<&IndexedMessage> = Vec::new();
+        if let Some(mids) = guard.by_conv.get(&conversation_id) {
+            for mid in mids {
+                if let Some(msg) = guard.entries.peek(&(conversation_id, *mid)) {
+                    entries.push(msg);
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.message_id.cmp(&a.message_id))
+        });
+
+        let mut media = Vec::new();
+        let mut files = Vec::new();
+        let mut links = Vec::new();
+
+        for msg in entries {
+            if let (Some(kind), Some(file_name), Some(mime_type), Some(size_bytes)) = (
+                msg.attachment_kind,
+                msg.file_name.as_ref(),
+                msg.attachment_mime_type.as_ref(),
+                msg.attachment_size_bytes,
+            ) {
+                match kind {
+                    AttachmentKind::Image | AttachmentKind::Video => {
+                        media.push(SharedMediaItemDto {
+                            message_id: msg.message_id.to_string(),
+                            sender_id: msg.sender_id.to_string(),
+                            sender_display_name: msg.sender_display_name.clone(),
+                            created_at: msg.created_at,
+                            file_name: file_name.to_string(),
+                            mime_type: mime_type.clone(),
+                            size_bytes,
+                            kind,
+                            media_url: media_protocol_url(&format!(
+                                "/{}/{}",
+                                msg.conversation_id, msg.message_id
+                            )),
+                        });
+                    }
+                    AttachmentKind::File => {
+                        files.push(SharedFileItemDto {
+                            message_id: msg.message_id.to_string(),
+                            sender_id: msg.sender_id.to_string(),
+                            sender_display_name: msg.sender_display_name.clone(),
+                            created_at: msg.created_at,
+                            file_name: file_name.to_string(),
+                            mime_type: mime_type.clone(),
+                            size_bytes,
+                            is_executable: msg.attachment_is_executable,
+                        });
+                    }
+                }
+            }
+            for url in &msg.extracted_urls {
+                links.push(SharedLinkItemDto {
+                    message_id: msg.message_id.to_string(),
+                    sender_id: msg.sender_id.to_string(),
+                    sender_display_name: msg.sender_display_name.clone(),
+                    created_at: msg.created_at,
+                    url: url.to_string(),
+                });
+            }
+        }
+
+        ConversationSharedItemsDto {
+            conversation_id: conversation_id.to_string(),
+            media,
+            files,
+            links,
         }
     }
 
