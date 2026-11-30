@@ -16,6 +16,7 @@ import type {
   ReactionSummaryDto,
   SeenReceiptDto,
   SessionRestoreDto,
+  StagedAttachmentPreviewDto,
   TypingUserDto,
   UpdateStatusDto,
   UserProfileDto,
@@ -280,6 +281,11 @@ export const tauriClient = {
       messageId,
     }),
 
+  messagePreviewAttachmentFile: (filePath: string) =>
+    invoke<StagedAttachmentPreviewDto>("message_preview_attachment_file", {
+      filePath,
+    }),
+
   // Outbox
   outboxList: (conversationId?: string) =>
     invoke<import("./types").OutboxItemDto[]>("outbox_list", {
@@ -440,9 +446,9 @@ export const tauriClient = {
     ),
 
   // Native file dialogs & drag-drop
-  pickAttachmentFile: async (): Promise<string | null> => {
+  pickAttachmentFiles: async (): Promise<string[]> => {
     const selected = await open({
-      multiple: false,
+      multiple: true,
       directory: false,
       filters: [
         {
@@ -459,7 +465,10 @@ export const tauriClient = {
         },
       ],
     });
-    return typeof selected === "string" ? selected : null;
+    if (Array.isArray(selected)) {
+      return selected.filter((p): p is string => typeof p === "string");
+    }
+    return typeof selected === "string" ? [selected] : [];
   },
 
   pickAvatarFile: async (): Promise<string | null> => {

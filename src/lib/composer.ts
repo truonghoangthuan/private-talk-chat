@@ -1,6 +1,25 @@
 import type { ComposerSendShortcut } from "./preferences";
+import type { PastedAttachmentInput } from "./types";
 
 export const COMPOSER_SOFT_CHAR_LIMIT = 4000;
+export const MAX_STAGED_ATTACHMENTS = 10;
+
+export interface StagedAttachmentItem {
+  id: string;
+  source: "file" | "pasted";
+  filePath?: string;
+  normalizedPathKey?: string;
+  pastedAttachment?: PastedAttachmentInput;
+  fileName: string;
+  sizeBytes: number;
+  previewKind: AttachmentPreviewKind;
+  previewUrl: string | null;
+}
+
+export interface BatchSendProgress {
+  current: number;
+  total: number;
+}
 
 export interface ComposerCharacterState {
   show: boolean;
@@ -170,7 +189,7 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcutEntry[] = [
   {
     keys: "Escape",
     description:
-      "Cancel an active reply or clear a staged attachment, cancel an in-progress message edit, or dismiss a pending remove confirmation",
+      "Cancel an active reply or clear all staged attachments, cancel an in-progress message edit, or dismiss a pending remove confirmation",
   },
   { keys: "Enter / Shift + Enter", description: "Jump to the next / previous search match" },
   { keys: "↓ / ↑", description: "Jump to the next / previous search match" },
@@ -253,6 +272,126 @@ export function resolveMessageBubbleEscapeAction(
   if (isEditing) return "cancel_edit";
   if (isConfirmingRemove) return "cancel_remove_confirm";
   return "none";
+}
+
+export function normalizeLocalPathKey(filePath: string): string {
+  return filePath.trim().replace(/\\/g, "/").toLowerCase();
+}
+
+export function disambiguatePastedFileName(
+  desiredName: string,
+  existingNames: Iterable<string>
+): string {
+  const used = new Set<string>();
+  for (const name of existingNames) {
+    used.add(name.toLowerCase());
+  }
+  if (!used.has(desiredName.toLowerCase())) {
+    return desiredName;
+  }
+  const dotIdx = desiredName.lastIndexOf(".");
+  const base = dotIdx > 0 ? desiredName.slice(0, dotIdx) : desiredName;
+  const ext = dotIdx > 0 ? desiredName.slice(dotIdx) : "";
+  let index = 2;
+  while (used.has(`${base}-${index}${ext}`.toLowerCase())) {
+    index += 1;
+  }
+  return `${base}-${index}${ext}`;
+}
+
+export interface LocalAttachmentBatchPlan {
+  candidatePaths: string[];
+  remainingSlots: number;
+  duplicateCount: number;
+  skippedForCap: number;
+}
+
+export function planLocalAttachmentBatch(
+  existingItems: readonly Pick<StagedAttachmentItem, "normalizedPathKey">[],
+  incomingPaths: readonly string[],
+  maxItems: number = MAX_STAGED_ATTACHMENTS
+): LocalAttachmentBatchPlan {
+  const seenKeys = new Set<string>();
+  for (const item of existingItems) {
+    if (item.normalizedPathKey) {
+      seenKeys.add(item.normalizedPathKey);
+    }
+  }
+
+  const uniquePaths: string[] = [];
+  let duplicateCount = 0;
+  for (const raw of incomingPaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = normalizeLocalPathKey(trimmed);
+    if (seenKeys.has(key)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seenKeys.add(key);
+    uniquePaths.push(trimmed);
+  }
+
+  const remainingSlots = Math.max(0, maxItems - existingItems.length);
+  if (remainingSlots === 0) {
+    return {
+      candidatePaths: [],
+      remainingSlots: 0,
+      duplicateCount,
+      skippedForCap: uniquePaths.length,
+    };
+  }
+
+  return {
+    candidatePaths: uniquePaths,
+    remainingSlots,
+    duplicateCount,
+    skippedForCap: 0,
+  };
+}
+
+export function removeStagedAttachment(
+  items: readonly StagedAttachmentItem[],
+  id: string
+): StagedAttachmentItem[] {
+  return items.filter((item) => item.id !== id);
+}
+
+export interface BatchSendCallbacks {
+  sendItem: (
+    text: string | undefined,
+    filePath: string | undefined,
+    pastedAttachment: PastedAttachmentInput | undefined
+  ) => Promise<void>;
+  onItemCommitted: (item: StagedAttachmentItem, index: number) => void;
+  onProgress?: (progress: BatchSendProgress) => void;
+  isMounted?: () => boolean;
+}
+
+export async function executeAttachmentBatchSend(
+  items: readonly StagedAttachmentItem[],
+  trimmedText: string,
+  callbacks: BatchSendCallbacks
+): Promise<{ ok: true } | { ok: false; failedItem: StagedAttachmentItem; error: unknown }> {
+  const total = items.length;
+  for (let i = 0; i < total; i++) {
+    if (callbacks.isMounted && !callbacks.isMounted()) {
+      return { ok: true };
+    }
+    const item = items[i];
+    callbacks.onProgress?.({ current: i + 1, total });
+    try {
+      await callbacks.sendItem(
+        i === 0 ? trimmedText || undefined : undefined,
+        item.filePath,
+        item.pastedAttachment
+      );
+      callbacks.onItemCommitted(item, i);
+    } catch (error) {
+      return { ok: false, failedItem: item, error };
+    }
+  }
+  return { ok: true };
 }
 
 export function extractFileName(filePath: string): string {
@@ -422,9 +561,10 @@ export function applyMentionSelection(
 
 export function shouldTriggerEditLastMessage(
   text: string,
-  hasMentionDropdownOpen: boolean
+  hasMentionDropdownOpen: boolean,
+  hasStagedAttachments: boolean = false
 ): boolean {
-  if (hasMentionDropdownOpen) return false;
+  if (hasMentionDropdownOpen || hasStagedAttachments) return false;
   return text.length === 0;
 }
 

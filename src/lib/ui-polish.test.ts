@@ -15,6 +15,7 @@ import {
   computeComposerCharacterState,
   computeDocumentTitle,
   computeScrollFollowState,
+  executeAttachmentBatchSend,
   filterContacts,
   filterConversations,
   filterPinnedMessages,
@@ -46,9 +47,15 @@ import {
   reconcileMutedConversationIds,
   loadThemePreference,
   loadClockFormatPreference,
+  MAX_STAGED_ATTACHMENTS,
+  normalizeLocalPathKey,
+  planLocalAttachmentBatch,
   QUICK_EMOJIS,
   recordRecentEmoji,
+  removeStagedAttachment,
+  disambiguatePastedFileName,
   resolveComposerEscapeAction,
+  type StagedAttachmentItem,
   resolveMessageBubbleEscapeAction,
   saveManuallyUnreadConversationIds,
   saveComposerSendShortcutPreference,
@@ -3402,5 +3409,173 @@ describe("per-user conversation alert mode persistence", () => {
     });
     expect(recFromRust.alertModes).toEqual({ c1: "mentions_only", c2: "muted" });
     expect(recFromRust.needsRustSync).toBe(false);
+  });
+});
+
+describe("multi-file attachment queue helpers", () => {
+  it("normalizes local file path keys case-insensitively with forward slashes", () => {
+    expect(normalizeLocalPathKey(" C:\\Users\\Alice\\Pic.PNG ")).toBe(
+      "c:/users/alice/pic.png"
+    );
+    expect(normalizeLocalPathKey("c:/users/alice/pic.png")).toBe(
+      "c:/users/alice/pic.png"
+    );
+  });
+
+  it("disambiguates repeated pasted filenames without colliding case-insensitively", () => {
+    expect(disambiguatePastedFileName("pasted-image.png", [])).toBe("pasted-image.png");
+    expect(
+      disambiguatePastedFileName("pasted-image.png", ["pasted-image.png"])
+    ).toBe("pasted-image-2.png");
+    expect(
+      disambiguatePastedFileName("pasted-image.png", [
+        "PASTED-IMAGE.PNG",
+        "pasted-image-2.png",
+      ])
+    ).toBe("pasted-image-3.png");
+  });
+
+  it("preserves order, deduplicates case-insensitively, and enforces 10-item cap", () => {
+    const existing = [
+      { normalizedPathKey: normalizeLocalPathKey("C:\\a\\one.png") },
+      { normalizedPathKey: normalizeLocalPathKey("C:\\a\\two.png") },
+    ];
+    const plan = planLocalAttachmentBatch(existing, [
+      "c:/a/ONE.png",
+      "C:\\a\\three.png",
+      "c:/a/THREE.png",
+      "C:\\a\\four.png",
+    ]);
+    expect(plan.candidatePaths).toEqual(["C:\\a\\three.png", "C:\\a\\four.png"]);
+    expect(plan.duplicateCount).toBe(2);
+    expect(plan.remainingSlots).toBe(MAX_STAGED_ATTACHMENTS - 2);
+    expect(plan.skippedForCap).toBe(0);
+
+    const fullQueue = Array.from({ length: MAX_STAGED_ATTACHMENTS }, (_, i) => ({
+      normalizedPathKey: `c:/a/${i}.png`,
+    }));
+    const fullPlan = planLocalAttachmentBatch(fullQueue, [
+      "C:\\a\\extra1.png",
+      "C:\\a\\extra2.png",
+    ]);
+    expect(fullPlan.candidatePaths).toEqual([]);
+    expect(fullPlan.remainingSlots).toBe(0);
+    expect(fullPlan.skippedForCap).toBe(2);
+  });
+
+  it("removes a single staged item by id without mutating remaining items", () => {
+    const items = [
+      {
+        id: "1",
+        source: "file" as const,
+        filePath: "C:\\a\\1.png",
+        normalizedPathKey: "c:/a/1.png",
+        fileName: "1.png",
+        sizeBytes: 100,
+        previewKind: "image" as const,
+        previewUrl: null,
+      },
+      {
+        id: "2",
+        source: "pasted" as const,
+        fileName: "pasted-image.png",
+        sizeBytes: 200,
+        previewKind: "image" as const,
+        previewUrl: "blob:2",
+      },
+      {
+        id: "3",
+        source: "file" as const,
+        filePath: "C:\\a\\3.pdf",
+        normalizedPathKey: "c:/a/3.pdf",
+        fileName: "3.pdf",
+        sizeBytes: 300,
+        previewKind: "file" as const,
+        previewUrl: null,
+      },
+    ];
+    const next = removeStagedAttachment(items, "2");
+    expect(next.map((i) => i.id)).toEqual(["1", "3"]);
+    expect(items).toHaveLength(3);
+  });
+
+  it("blocks ArrowUp edit-last-message when attachments are staged", () => {
+    expect(shouldTriggerEditLastMessage("", false, false)).toBe(true);
+    expect(shouldTriggerEditLastMessage("", false, true)).toBe(false);
+    expect(shouldTriggerEditLastMessage("draft", false, false)).toBe(false);
+  });
+
+  it("pairs caption only with item 0 and preserves unsent items on mid-batch failure", async () => {
+    let queue: StagedAttachmentItem[] = [
+      {
+        id: "1",
+        source: "file" as const,
+        filePath: "C:\\a\\1.png",
+        normalizedPathKey: "c:/a/1.png",
+        fileName: "1.png",
+        sizeBytes: 100,
+        previewKind: "image" as const,
+        previewUrl: null,
+      },
+      {
+        id: "2",
+        source: "file" as const,
+        filePath: "C:\\a\\2.png",
+        normalizedPathKey: "c:/a/2.png",
+        fileName: "2.png",
+        sizeBytes: 200,
+        previewKind: "image" as const,
+        previewUrl: null,
+      },
+      {
+        id: "3",
+        source: "file" as const,
+        filePath: "C:\\a\\3.png",
+        normalizedPathKey: "c:/a/3.png",
+        fileName: "3.png",
+        sizeBytes: 300,
+        previewKind: "image" as const,
+        previewUrl: null,
+      },
+    ];
+    const calls: Array<{ text: string | undefined; filePath: string | undefined }> = [];
+    let failSecond = true;
+
+    const firstAttempt = await executeAttachmentBatchSend(queue, "Batch caption", {
+      sendItem: async (text, filePath) => {
+        calls.push({ text, filePath });
+        if (failSecond && filePath === "C:\\a\\2.png") {
+          throw new Error("File missing");
+        }
+      },
+      onItemCommitted: (item) => {
+        queue = removeStagedAttachment(queue, item.id);
+      },
+    });
+
+    expect(firstAttempt.ok).toBe(false);
+    expect(calls).toEqual([
+      { text: "Batch caption", filePath: "C:\\a\\1.png" },
+      { text: undefined, filePath: "C:\\a\\2.png" },
+    ]);
+    expect(queue.map((i) => i.id)).toEqual(["2", "3"]);
+
+    // Retry with empty caption: only remaining items 2 and 3 send
+    failSecond = false;
+    calls.length = 0;
+    const retryAttempt = await executeAttachmentBatchSend(queue, "", {
+      sendItem: async (text, filePath) => {
+        calls.push({ text, filePath });
+      },
+      onItemCommitted: (item) => {
+        queue = removeStagedAttachment(queue, item.id);
+      },
+    });
+    expect(retryAttempt.ok).toBe(true);
+    expect(calls).toEqual([
+      { text: undefined, filePath: "C:\\a\\2.png" },
+      { text: undefined, filePath: "C:\\a\\3.png" },
+    ]);
+    expect(queue).toEqual([]);
   });
 });

@@ -1,20 +1,24 @@
 use std::fs;
 use std::path::Path;
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use tauri::{AppHandle, Runtime, State};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::crypto::aead::{
     decrypt_media_attachment, verify_and_decrypt_message,
     AttachmentMetadata,
 };
-use crate::platform::clipboard::{copy_image_bytes, sanitize_download_filename};
+use crate::platform::clipboard::{
+    copy_image_bytes, create_image_thumbnail_png, sanitize_download_filename,
+};
 use crate::state::media_cache::{MediaCacheEntry, MediaDescriptor};
 
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached,
-    AppError, AppState, AttachmentKind, MediaAttachmentDto,
+    AppError, AppState, AttachmentKind, MediaAttachmentDto, StagedAttachmentPreviewDto,
 };
 
 use super::to_fixed_32;
@@ -307,5 +311,122 @@ pub async fn message_copy_image(
     }
 
     copy_image_bytes(&entry.mime_type, &entry.bytes)
+}
+
+const THUMBNAIL_PASSTHROUGH_MAX_BYTES: usize = 256 * 1024;
+const THUMBNAIL_MAX_DIMENSION: u32 = 256;
+
+pub async fn message_preview_attachment_file_core(
+    state: &AppState,
+    file_path: String,
+) -> Result<StagedAttachmentPreviewDto, AppError> {
+    let _sess = state.ensure_active_session().await?;
+
+    tokio::task::spawn_blocking(move || {
+        let trimmed = file_path.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::new(
+                "INVALID_ATTACHMENT",
+                "Attachment path is empty.",
+            ));
+        }
+        let path = Path::new(trimmed);
+        let meta = fs::metadata(path).map_err(|_| {
+            AppError::new("IO_ERROR", "Selected attachment file could not be read.")
+        })?;
+        if !meta.is_file() {
+            return Err(AppError::new(
+                "INVALID_ATTACHMENT",
+                "Selected attachment is not a regular file.",
+            ));
+        }
+        let size_bytes = meta.len();
+        if size_bytes == 0 {
+            return Err(AppError::new(
+                "INVALID_ATTACHMENT",
+                "Selected attachment is empty.",
+            ));
+        }
+        if size_bytes > MAX_CHAT_MEDIA_BYTES as u64 {
+            return Err(AppError::new(
+                "FILE_TOO_LARGE",
+                "Attachment exceeds the 50 MB limit.",
+            ));
+        }
+
+        let raw_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment");
+        let file_name = sanitize_download_filename(raw_name);
+        let ext_mime = detect_attachment_mime(path);
+        let kind = classify_attachment_kind(ext_mime);
+
+        if kind != AttachmentKind::Image {
+            return Ok(StagedAttachmentPreviewDto {
+                file_name,
+                size_bytes,
+                mime_type: ext_mime.to_string(),
+                kind,
+                thumbnail_data_url: None,
+            });
+        }
+
+        let bytes = Zeroizing::new(fs::read(path).map_err(|_| {
+            AppError::new("IO_ERROR", "Selected attachment file could not be read.")
+        })?);
+        if bytes.is_empty() {
+            return Err(AppError::new(
+                "INVALID_ATTACHMENT",
+                "Selected attachment is empty.",
+            ));
+        }
+        if bytes.len() > MAX_CHAT_MEDIA_BYTES {
+            return Err(AppError::new(
+                "FILE_TOO_LARGE",
+                "Attachment exceeds the 50 MB limit.",
+            ));
+        }
+
+        let actual_size = bytes.len() as u64;
+        let (mime_type, thumbnail_data_url) = match detect_pasted_image_mime(&bytes) {
+            None => (ext_mime.to_string(), None),
+            Some(detected_mime) => {
+                if bytes.len() <= THUMBNAIL_PASSTHROUGH_MAX_BYTES {
+                    (
+                        detected_mime.to_string(),
+                        Some(format!("data:{detected_mime};base64,{}", B64.encode(&*bytes))),
+                    )
+                } else if let Some(png_bytes) =
+                    create_image_thumbnail_png(&bytes, THUMBNAIL_MAX_DIMENSION)
+                {
+                    (
+                        detected_mime.to_string(),
+                        Some(format!("data:image/png;base64,{}", B64.encode(&*png_bytes))),
+                    )
+                } else {
+                    (detected_mime.to_string(), None)
+                }
+            }
+        };
+
+        Ok(StagedAttachmentPreviewDto {
+            file_name,
+            size_bytes: actual_size,
+            mime_type,
+            kind,
+            thumbnail_data_url,
+        })
+    })
+    .await
+    .map_err(|_| AppError::new("IO_ERROR", "Attachment preview task failed."))?
+}
+
+#[tauri::command]
+pub async fn message_preview_attachment_file(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<StagedAttachmentPreviewDto, AppError> {
+    message_preview_attachment_file_core(&state, file_path).await
 }
 

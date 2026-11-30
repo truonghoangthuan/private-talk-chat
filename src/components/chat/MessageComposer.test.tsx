@@ -23,8 +23,8 @@ it("explicitly names the attachment picker with the same guidance as its tooltip
       onTypingChange={() => {}}
     />,
   );
-  const button = markup.match(/<button\b[^>]*title="Attach file \(up to 50 MB\)"[^>]*>/)?.[0];
-  expect(button).toContain('aria-label="Attach file (up to 50 MB)"');
+  const button = markup.match(/<button\b[^>]*title="Attach files \(up to 50 MB each\)"[^>]*>/)?.[0];
+  expect(button).toContain('aria-label="Attach files (up to 50 MB each)"');
 });
 
 it("explicitly names the icon-only submit button", () => {
@@ -130,9 +130,9 @@ it("defaults the composer textarea to overflow-y-hidden instead of permanent ove
 });
 
 it("renders the open emoji picker popover with w-max so 8 columns do not collapse", () => {
-  // State order in MessageComposer: text, attachmentPath, pastedAttachment, attachmentName,
-  // attachmentPreviewKind, error, sending, isDragOver, showEmojiPicker
-  for (let i = 0; i < 8; i++) {
+  // State order in MessageComposer: text, stagedAttachments, error, sending,
+  // sendingProgress, isDragOver, showEmojiPicker
+  for (let i = 0; i < 6; i++) {
     initialState.mockImplementationOnce((v) => v);
   }
   initialState.mockReturnValueOnce(true);
@@ -195,4 +195,116 @@ it("extracts valid pasted images without plain text and rejects disallowed or ov
   });
 
   expect(encodeBytesToBase64(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe("iVBORw==");
+});
+
+it("renders multi-file staged attachment tray with thumbnails, extension badges, sizes, and Clear all", () => {
+  const staged = [
+    {
+      id: "img-1",
+      source: "pasted" as const,
+      fileName: "pasted-image.png",
+      sizeBytes: 2048,
+      previewKind: "image" as const,
+      previewUrl: "blob:http://localhost/shot-1",
+    },
+    {
+      id: "vid-2",
+      source: "file" as const,
+      filePath: "C:\\media\\clip.mp4",
+      normalizedPathKey: "c:/media/clip.mp4",
+      fileName: "clip.mp4",
+      sizeBytes: 1572864,
+      previewKind: "video" as const,
+      previewUrl: null,
+    },
+    {
+      id: "doc-3",
+      source: "file" as const,
+      filePath: "C:\\docs\\notes.pdf",
+      normalizedPathKey: "c:/docs/notes.pdf",
+      fileName: "notes.pdf",
+      sizeBytes: 512,
+      previewKind: "file" as const,
+      previewUrl: null,
+    },
+    {
+      id: "img-fallback",
+      source: "file" as const,
+      filePath: "C:\\pics\\corrupt.png",
+      normalizedPathKey: "c:/pics/corrupt.png",
+      fileName: "corrupt.png",
+      sizeBytes: 120,
+      previewKind: "image" as const,
+      previewUrl: null,
+    },
+  ];
+
+  // 0: text, 1: stagedAttachments
+  initialState.mockImplementationOnce((v) => v);
+  initialState.mockReturnValueOnce(staged);
+
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+
+  expect(markup).toContain('role="list"');
+  expect(markup).toContain('aria-label="Staged attachments"');
+  expect(markup).toContain('aria-label="Clear all staged attachments"');
+  expect(markup).toContain('src="blob:http://localhost/shot-1"');
+  expect(markup).toContain("2.0 KB");
+  expect(markup).toContain("1.5 MB");
+  expect(markup).toContain("512 B");
+  expect(markup).toContain("MP4");
+  expect(markup).toContain("PDF");
+  expect(markup).toContain('aria-label="Remove pasted-image.png"');
+  expect(markup).toContain('aria-label="Remove corrupt.png"');
+});
+
+it("renders batch sending progress and multi-file drag-over dropzone prompt", () => {
+  const staged = [
+    {
+      id: "1",
+      source: "file" as const,
+      filePath: "C:\\a\\1.png",
+      normalizedPathKey: "c:/a/1.png",
+      fileName: "1.png",
+      sizeBytes: 100,
+      previewKind: "image" as const,
+      previewUrl: "data:image/png;base64,AA==",
+    },
+    {
+      id: "2",
+      source: "file" as const,
+      filePath: "C:\\a\\2.png",
+      normalizedPathKey: "c:/a/2.png",
+      fileName: "2.png",
+      sizeBytes: 200,
+      previewKind: "image" as const,
+      previewUrl: null,
+    },
+  ];
+  // 0: text, 1: stagedAttachments, 2: error, 3: sending, 4: sendingProgress, 5: isDragOver
+  initialState.mockImplementationOnce((v) => v);
+  initialState.mockReturnValueOnce(staged);
+  initialState.mockImplementationOnce((v) => v);
+  initialState.mockReturnValueOnce(true);
+  initialState.mockReturnValueOnce({ current: 2, total: 2 });
+  initialState.mockReturnValueOnce(true);
+
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+
+  expect(markup).toContain("Sending 2 of 2...");
+  expect(markup).toContain("Drop to attach files (up to 10 files, 50 MB each)");
 });

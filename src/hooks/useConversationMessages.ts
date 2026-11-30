@@ -308,6 +308,7 @@ export function useConversationMessages({
           replyTarget?.id,
           pastedAttachment
         );
+        replyingToRef.current = null;
         setReplyingTo(null);
         setOutboxItems((prev) =>
           prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
@@ -324,6 +325,7 @@ export function useConversationMessages({
           epoch: conv?.current_epoch ?? 1,
           replyingTo: replyTarget,
         });
+        replyingToRef.current = null;
         setReplyingTo(null);
         setMessages((prev) => [...prev, optimistic]);
         try {
@@ -367,6 +369,7 @@ export function useConversationMessages({
           replyTarget?.id,
           pastedAttachment
         );
+        replyingToRef.current = null;
         setReplyingTo(null);
         if (selectedConvRef.current === convId) {
           setMessages((prev) => upsertMessageWithReplySync(prev, sent));
@@ -381,6 +384,7 @@ export function useConversationMessages({
             replyTarget?.id,
             pastedAttachment
           );
+          replyingToRef.current = null;
           setReplyingTo(null);
           setOutboxItems((prev) =>
             prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
