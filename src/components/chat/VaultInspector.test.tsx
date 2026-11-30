@@ -139,4 +139,30 @@ describe("VaultInspector", () => {
     expect(html).toContain("Links (1)");
     expect(html).not.toContain("https://removed.example.com");
   });
+
+  it("renders group avatar and encrypted topic in VaultInspector", () => {
+    const groupConv = {
+      ...baseConv,
+      is_group: true,
+      name: "Core Team",
+      avatar_url: "http://privatetalk-media.localhost/avatar/groups/c1/a.png",
+      topic: "Design review at 4pm",
+    };
+    const html = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={groupConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(html).toContain("http://privatetalk-media.localhost/avatar/groups/c1/a.png");
+    expect(html).toContain("Design review at 4pm");
+  });
 });

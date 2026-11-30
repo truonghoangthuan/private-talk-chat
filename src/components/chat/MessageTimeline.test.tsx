@@ -76,6 +76,115 @@ describe("MessageBubble timeline polish", () => {
       />
     );
     expect(html).toContain(`Seen by Bob • ${expectedTime}`);
+    expect(html).not.toContain(">Sent<");
+  });
+
+  it("renders explicit Sent indicator on own verified persisted messages without seen receipts even when grouped", () => {
+    const html = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ seen_by: [] })}
+        isOwn
+        isGroupedWithNext
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(html).toContain(">Sent<");
+  });
+
+  it("does not render Sent indicator on peer messages or pending messages", () => {
+    const peerHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ sender_id: "u2", seen_by: [] })}
+        isOwn={false}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(peerHtml).not.toContain(">Sent<");
+
+    const pendingHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ pending: true, seen_by: [] })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(pendingHtml).not.toContain(">Sent<");
+    expect(pendingHtml).toContain("Sending...");
+  });
+
+  it("renders standalone 1-3 emoji verified messages at jumbo scale only without attachment or poll", () => {
+    const jumboHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ text: "🔥💯" })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(jumboHtml).toContain("text-[2.25rem]");
+
+    const fourEmojiHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ text: "🔥🔥🔥🔥" })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(fourEmojiHtml).not.toContain("text-[2.25rem]");
+  });
+
+  it("renders text-only link preview card on verified messages with zero img tags and hides on verification_failed", () => {
+    const preview = {
+      url: "https://example.com/post",
+      title: "Example Post",
+      description: "Encrypted summary",
+      site_name: "Example",
+    };
+    const verifiedHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ text: "Read https://example.com/post", link_preview: preview })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(verifiedHtml).toContain("Example Post");
+    expect(verifiedHtml).toContain("Encrypted summary");
+    expect(verifiedHtml).toContain("Example");
+    expect(verifiedHtml).not.toContain("<img");
+
+    const failedHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          status: "verification_failed",
+          text: "Read https://example.com/post",
+          link_preview: preview,
+        })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(failedHtml).not.toContain("Example Post");
+    expect(failedHtml).toContain("Verification failed — content blocked");
   });
 });
 

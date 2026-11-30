@@ -50,6 +50,10 @@ pub struct UserProfileDto {
 pub struct PresenceInfoDto {
     pub availability: AvailabilityStatus,
     pub status_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +65,7 @@ pub struct ContactDto {
     pub is_online: bool,
     pub availability: AvailabilityStatus,
     pub status_note: Option<String>,
+    pub last_active_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +123,7 @@ pub struct ConversationMemberDto {
     pub is_online: bool,
     pub availability: AvailabilityStatus,
     pub status_note: Option<String>,
+    pub last_active_at: Option<DateTime<Utc>>,
     pub is_host: bool,
     pub joined_at: DateTime<Utc>,
 }
@@ -127,6 +133,8 @@ pub struct ConversationDto {
     pub id: String,
     pub is_group: bool,
     pub name: Option<String>,
+    pub avatar_url: Option<String>,
+    pub topic: Option<String>,
     pub host_id: Option<String>,
     pub current_epoch: i32,
     pub needs_rekey: bool,
@@ -215,6 +223,7 @@ pub struct SessionRestoreDto {
     pub conversation_alert_modes: HashMap<String, ConversationAlertMode>,
     pub my_availability: AvailabilityStatus,
     pub my_status_note: Option<String>,
+    pub my_status_expires_at: Option<DateTime<Utc>>,
     pub archived_conversation_ids: Vec<String>,
     pub timed_mutes: HashMap<String, TimedMuteDto>,
     pub bookmarked_message_ids: Vec<String>,
@@ -230,6 +239,8 @@ pub struct DesktopPreferencesDto {
     pub launch_at_startup: bool,
     pub send_read_receipts: bool,
     pub show_typing_indicators: bool,
+    pub generate_link_previews: bool,
+    pub share_last_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +271,14 @@ pub struct PollStateDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkPreviewDto {
+    pub url: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub site_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageDto {
     pub id: String,
     pub conversation_id: String,
@@ -284,6 +303,7 @@ pub struct MessageDto {
     pub seen_by: Vec<SeenReceiptDto>,
     pub reactions: Vec<ReactionSummaryDto>,
     pub poll: Option<PollStateDto>,
+    pub link_preview: Option<LinkPreviewDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,6 +324,8 @@ pub struct OutboxBatchItemInput {
     pub attachment_path: Option<String>,
     pub reply_to_message_id: Option<String>,
     pub pasted_attachment: Option<PastedAttachmentInput>,
+    #[serde(default)]
+    pub link_preview: Option<LinkPreviewDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

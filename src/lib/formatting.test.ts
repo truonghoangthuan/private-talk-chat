@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatLastActiveLabel,
+  isJumboEmojiMessage,
   messageMentionsAll,
   messageMentionsViewer,
   parseMessageBlocks,
 } from "./formatting";
+import {
+  computeStatusExpiryTimestamp,
+  formatStatusExpiryRemaining,
+} from "./conversations";
 import {
   splitMessageTextIntoFormatSegments,
   splitTextForSearchHighlight,
@@ -66,5 +72,49 @@ describe("group @all mention helpers", () => {
     expect(messageMentionsViewer("heads up @all", "bob", false)).toBe(false);
     expect(messageMentionsViewer("heads up @all", "bob", true)).toBe(true);
     expect(messageMentionsViewer("hey @bob", "bob", false)).toBe(true);
+  });
+});
+
+describe("isJumboEmojiMessage", () => {
+  it("matches 1 to 3 standalone emoji graphemes including skin tones, ZWJ, flags, keycaps, and whitespace", () => {
+    expect(isJumboEmojiMessage("👍")).toBe(true);
+    expect(isJumboEmojiMessage(" 👍🏽  👨‍👩‍👧‍👦 🇺🇸 ")).toBe(true);
+    expect(isJumboEmojiMessage("1️⃣🎉")).toBe(true);
+  });
+
+  it("rejects 4+ emojis, mixed text, digits, links, and code blocks", () => {
+    expect(isJumboEmojiMessage("👍👍👍👍")).toBe(false);
+    expect(isJumboEmojiMessage("👍 hello")).toBe(false);
+    expect(isJumboEmojiMessage("123")).toBe(false);
+    expect(isJumboEmojiMessage("https://example.com")).toBe(false);
+    expect(isJumboEmojiMessage("```\n👍\n```")).toBe(false);
+    expect(isJumboEmojiMessage("   ")).toBe(false);
+    expect(isJumboEmojiMessage(null)).toBe(false);
+  });
+});
+
+describe("formatLastActiveLabel & status expiry helpers", () => {
+  it("formats relative last active timestamps and returns null when hidden", () => {
+    const now = new Date("2026-11-30T15:00:00Z");
+    expect(formatLastActiveLabel(null, now)).toBeNull();
+    expect(formatLastActiveLabel("2026-11-30T14:59:30Z", now)).toBe("Active just now");
+    expect(formatLastActiveLabel("2026-11-30T14:45:00Z", now)).toBe("Active 15m ago");
+    expect(formatLastActiveLabel("2026-11-30T12:00:00Z", now)).toBe("Active 3h ago");
+    expect(formatLastActiveLabel("2026-10-05T12:00:00Z", now)).toBe("Active Oct 5");
+    expect(formatLastActiveLabel("2025-10-05T12:00:00Z", now)).toBe("Active Oct 5, 2025");
+  });
+
+  it("computes status expiry presets and remaining labels", () => {
+    const now = new Date("2026-11-30T15:00:00Z");
+    expect(computeStatusExpiryTimestamp("never", now)).toBeNull();
+    const in30 = computeStatusExpiryTimestamp("30m", now);
+    expect(in30).toBe("2026-11-30T15:30:00.000Z");
+    expect(formatStatusExpiryRemaining(in30, now)).toBe("30m");
+    const in4h = computeStatusExpiryTimestamp("4h", now);
+    expect(formatStatusExpiryRemaining(in4h, now)).toBe("4h");
+    const today = computeStatusExpiryTimestamp("today", now);
+    expect(today).toBeTruthy();
+    expect(new Date(today!).getHours()).toBe(23);
+    expect(new Date(today!).getMinutes()).toBe(59);
   });
 });

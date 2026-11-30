@@ -248,6 +248,7 @@ async fn t005_concurrent_lock_and_dpapi_session_preservation() {
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),

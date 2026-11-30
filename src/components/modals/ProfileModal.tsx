@@ -49,6 +49,8 @@ interface ProfileModalProps {
     launchAtStartup?: boolean;
     sendReadReceipts?: boolean;
     showTypingIndicators?: boolean;
+    generateLinkPreviews?: boolean;
+    shareLastActive?: boolean;
   }) => Promise<void>;
   blockedUsers?: BlockedUserDto[];
   onUnblockUser?: (targetUserId: string) => Promise<void>;
@@ -593,6 +595,76 @@ export function ProfileModal({
                 <span
                   className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
                     desktopPreferences.show_typing_indicators ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-1">
+              <div>
+                <p className="text-xs font-medium text-[var(--text-primary)]">
+                  Generate link previews when composing
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Fetch text-only webpage titles on your device before encrypting
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={desktopPreferences.generate_link_previews ?? true}
+                aria-label="Generate link previews when composing"
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    generateLinkPreviews: !(desktopPreferences.generate_link_previews ?? true),
+                  })
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  (desktopPreferences.generate_link_previews ?? true)
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-hover)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    (desktopPreferences.generate_link_previews ?? true)
+                      ? "translate-x-4"
+                      : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-1">
+              <div>
+                <p className="text-xs font-medium text-[var(--text-primary)]">
+                  Share last active time
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Let mutual contacts and group peers see when you were last active
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={desktopPreferences.share_last_active ?? true}
+                aria-label="Share last active time"
+                onClick={() =>
+                  void onUpdateDesktopPreferences({
+                    shareLastActive: !(desktopPreferences.share_last_active ?? true),
+                  })
+                }
+                className={`relative w-9 h-5 rounded-full transition-colors ${
+                  (desktopPreferences.share_last_active ?? true)
+                    ? "bg-[var(--accent-primary)]"
+                    : "bg-[var(--bg-hover)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                    (desktopPreferences.share_last_active ?? true)
+                      ? "translate-x-4"
+                      : "translate-x-0"
                   }`}
                 />
               </button>

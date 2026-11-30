@@ -290,8 +290,18 @@ export function QuickSwitcherModal({
                       : "hover:bg-[var(--bg-hover)]"
                   }`}
                 >
-                  <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0">
-                    {conv.is_group ? <Users className="w-3.5 h-3.5" /> : title.slice(0, 2).toUpperCase()}
+                  <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0 overflow-hidden">
+                    {conv.is_group && conv.avatar_url ? (
+                      <img
+                        src={conv.avatar_url}
+                        alt={title}
+                        className="w-7 h-7 rounded-full object-cover"
+                      />
+                    ) : conv.is_group ? (
+                      <Users className="w-3.5 h-3.5" />
+                    ) : (
+                      title.slice(0, 2).toUpperCase()
+                    )}
                   </span>
                   <span className="flex-1 min-w-0">
                     <span className="block text-sm font-medium truncate">{title}</span>

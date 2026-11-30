@@ -363,6 +363,7 @@ pub async fn poll_create_core(
         reply_to_message_id: None,
         is_forwarded: false,
         poll: Some(poll_def.clone()),
+        link_preview: None,
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -421,6 +422,7 @@ pub async fn poll_create_core(
         seen_by: Vec::new(),
         reactions: Vec::new(),
         poll: Some(build_empty_poll_state(&poll_def)),
+        link_preview: None,
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)

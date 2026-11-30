@@ -484,3 +484,62 @@ export function reconcileLightboxAfterRemoval(
   const clamped = Math.min(Math.max(0, previousIndex), items.length - 1);
   return items[clamped].messageId;
 }
+
+export type MessageDeliveryState = "queued" | "sending" | "failed" | "sent" | "seen";
+
+export function resolveMessageDeliveryState(
+  message: MessageDto,
+  isOwn: boolean
+): MessageDeliveryState | null {
+  if (!isOwn) return null;
+  if (message.outboxStatus === "queued") return "queued";
+  if (message.outboxStatus === "sending") return "sending";
+  if (message.outboxStatus === "failed") return "failed";
+  if (message.pending) return "sending";
+  if (message.status !== "verified" || message.is_removed) return null;
+  if (message.seen_by.length > 0) return "seen";
+  return "sent";
+}
+
+const DOUBLE_CLICK_REPLY_IGNORED_TAGS = new Set([
+  "A",
+  "BUTTON",
+  "INPUT",
+  "TEXTAREA",
+  "SELECT",
+  "CODE",
+  "PRE",
+  "IMG",
+  "VIDEO",
+  "AUDIO",
+  "LABEL",
+  "OPTION",
+]);
+
+export function shouldTriggerDoubleClickReply(params: {
+  message: MessageDto;
+  editing: boolean;
+  selectionMode: boolean;
+  targetTagName?: string | null;
+  hasInteractiveAncestor: boolean;
+  selectedText: string;
+}): boolean {
+  const { message, editing, selectionMode, targetTagName, hasInteractiveAncestor, selectedText } =
+    params;
+  if (
+    message.status !== "verified" ||
+    message.is_removed ||
+    Boolean(message.pending) ||
+    Boolean(message.outboxStatus) ||
+    editing ||
+    selectionMode
+  ) {
+    return false;
+  }
+  if (hasInteractiveAncestor) return false;
+  if (targetTagName && DOUBLE_CLICK_REPLY_IGNORED_TAGS.has(targetTagName.toUpperCase())) {
+    return false;
+  }
+  if (selectedText.trim().length > 0) return false;
+  return true;
+}

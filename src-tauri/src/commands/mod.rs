@@ -335,6 +335,39 @@ pub fn resolve_avatar_url(avatar_path: &Option<String>) -> Option<String> {
     Some(media_protocol_url(&format!("/avatar/{uid}/{filename}")))
 }
 
+pub fn validate_group_avatar_object_path(path: &str) -> Option<(Uuid, &str)> {
+    let mut parts = path.split('/');
+    let prefix = parts.next()?;
+    let conv_part = parts.next()?;
+    let filename = parts.next()?;
+    if prefix != "groups" || parts.next().is_some() {
+        return None;
+    }
+    let cid = Uuid::parse_str(conv_part).ok()?;
+    let valid_chars = !filename.is_empty()
+        && filename.len() <= 128
+        && !filename.contains("..")
+        && filename
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    let lower = filename.to_ascii_lowercase();
+    if !valid_chars
+        || !(lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".webp"))
+    {
+        return None;
+    }
+    Some((cid, filename))
+}
+
+pub fn resolve_group_avatar_url(avatar_path: &Option<String>) -> Option<String> {
+    let path = avatar_path.as_deref()?;
+    let (cid, filename) = validate_group_avatar_object_path(path)?;
+    Some(media_protocol_url(&format!("/avatar/groups/{cid}/{filename}")))
+}
+
 pub fn detect_avatar_mime_bytes(filename: &str, bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Some("image/png");
@@ -365,7 +398,9 @@ pub async fn load_verified_avatar_bytes(
     if let Some(entry) = state.avatar_cache.get(avatar_key) {
         return Ok(entry);
     }
-    let (_, filename) = validate_avatar_object_path(avatar_key)
+    let filename = validate_avatar_object_path(avatar_key)
+        .map(|(_, f)| f)
+        .or_else(|| validate_group_avatar_object_path(avatar_key).map(|(_, f)| f))
         .ok_or_else(|| AppError::new("INVALID_ID", "Invalid avatar path"))?;
     let bytes = state
         .supabase

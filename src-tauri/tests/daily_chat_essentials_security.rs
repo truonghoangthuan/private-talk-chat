@@ -40,6 +40,8 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid) {
                 avatar_path: None,
                 public_enc_key: id_keys.x25519_public.to_vec(),
                 public_sign_key: id_keys.ed25519_public.to_vec(),
+                share_last_active: true,
+                last_active_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -54,6 +56,13 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid) {
                 host_id: None,
                 current_epoch: 1,
                 needs_rekey: false,
+                avatar_path: None,
+                topic_epoch: None,
+                topic_updated_by: None,
+                topic_nonce: None,
+                topic_ciphertext: None,
+                topic_signature: None,
+                topic_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -86,6 +95,7 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid) {
         outbox: Vec::new(),
         my_availability: AvailabilityStatus::Available,
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
@@ -186,6 +196,7 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
             attachment_path: None,
             reply_to_message_id: None,
             pasted_attachment: None,
+            link_preview: None,
         })
         .collect();
     let over_err = outbox_enqueue_batch_core(&state, &cid_str, too_many)
@@ -205,6 +216,7 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
                 mime_type: "application/octet-stream".to_string(),
                 bytes_base64: forty_mb_b64.clone(),
             }),
+            link_preview: None,
         })
         .collect();
     let ram_err = outbox_enqueue_batch_core(&state, &cid_str, over_ram)
@@ -232,6 +244,7 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
             attachment_path: Some(p.to_string_lossy().to_string()),
             reply_to_message_id: None,
             pasted_attachment: None,
+            link_preview: None,
         })
         .collect();
 
@@ -848,6 +861,7 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
             reply_to_message_id: None,
             is_forwarded: false,
             poll: None,
+            link_preview: None,
         },
     )
     .unwrap();
@@ -863,6 +877,8 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
                 avatar_path: None,
                 public_enc_key: peer_keys.x25519_public.to_vec(),
                 public_sign_key: peer_keys.ed25519_public.to_vec(),
+                share_last_active: true,
+                last_active_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -912,6 +928,7 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
             reply_to_message_id: None,
             is_forwarded: false,
             poll: None,
+            link_preview: None,
         },
     )
     .unwrap();
@@ -1014,6 +1031,8 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
                     avatar_path: None,
                     public_enc_key: keys.x25519_public.to_vec(),
                     public_sign_key: keys.ed25519_public.to_vec(),
+                    share_last_active: true,
+                    last_active_at: None,
                     created_at: Utc::now(),
                     updated_at: Utc::now(),
                 },
@@ -1029,6 +1048,13 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
                 direct_pair_key: None,
                 current_epoch: 1,
                 needs_rekey: false,
+                avatar_path: None,
+                topic_epoch: None,
+                topic_updated_by: None,
+                topic_nonce: None,
+                topic_ciphertext: None,
+                topic_signature: None,
+                topic_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -1270,6 +1296,7 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
                 options: vec!["A".into(), "B".into()],
                 allow_multiple: false,
             }),
+            link_preview: None,
         },
     )
     .unwrap();

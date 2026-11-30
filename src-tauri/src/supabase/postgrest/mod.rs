@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    ConversationMemberKeyRow, LocalLoopbackStore, MessageRow, ProfileKeyBackupRow, ProfileRow, SupabaseError,
+    ConversationMemberKeyRow, ConversationRow, LocalLoopbackStore, MessageRow, ProfileKeyBackupRow,
+    ProfileRow, SupabaseError,
 };
 
 pub(crate) fn is_blocked_between(store: &LocalLoopbackStore, a: Uuid, b: Uuid) -> bool {
@@ -44,6 +45,10 @@ pub struct WrappedKeyRpcItem {
     pub signature_b64: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RemoteProfileDto {
     id: Uuid,
@@ -52,6 +57,10 @@ struct RemoteProfileDto {
     avatar_path: Option<String>,
     public_enc_key: String,
     public_sign_key: String,
+    #[serde(default = "default_true")]
+    share_last_active: bool,
+    #[serde(default)]
+    last_active_at: Option<chrono::DateTime<Utc>>,
     created_at: chrono::DateTime<Utc>,
     updated_at: chrono::DateTime<Utc>,
 }
@@ -87,8 +96,63 @@ impl TryFrom<RemoteProfileDto> for ProfileRow {
             avatar_path: value.avatar_path,
             public_enc_key: pg_bytea_to_vec(&value.public_enc_key)?,
             public_sign_key: pg_bytea_to_vec(&value.public_sign_key)?,
+            share_last_active: value.share_last_active,
+            last_active_at: value.last_active_at,
             created_at: value.created_at,
             updated_at: value.updated_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteConversationDto {
+    id: Uuid,
+    is_group: bool,
+    name: Option<String>,
+    direct_pair_key: Option<String>,
+    host_id: Option<Uuid>,
+    current_epoch: i32,
+    #[serde(default)]
+    needs_rekey: bool,
+    #[serde(default)]
+    avatar_path: Option<String>,
+    #[serde(default)]
+    topic_epoch: Option<i32>,
+    #[serde(default)]
+    topic_updated_by: Option<Uuid>,
+    #[serde(default)]
+    topic_nonce: Option<String>,
+    #[serde(default)]
+    topic_ciphertext: Option<String>,
+    #[serde(default)]
+    topic_signature: Option<String>,
+    #[serde(default)]
+    topic_updated_at: Option<chrono::DateTime<Utc>>,
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+}
+
+impl TryFrom<RemoteConversationDto> for ConversationRow {
+    type Error = SupabaseError;
+
+    fn try_from(v: RemoteConversationDto) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: v.id,
+            is_group: v.is_group,
+            name: v.name,
+            direct_pair_key: v.direct_pair_key,
+            host_id: v.host_id,
+            current_epoch: v.current_epoch,
+            needs_rekey: v.needs_rekey,
+            avatar_path: v.avatar_path,
+            topic_epoch: v.topic_epoch,
+            topic_updated_by: v.topic_updated_by,
+            topic_nonce: v.topic_nonce.as_deref().map(pg_bytea_to_vec).transpose()?,
+            topic_ciphertext: v.topic_ciphertext.as_deref().map(pg_bytea_to_vec).transpose()?,
+            topic_signature: v.topic_signature.as_deref().map(pg_bytea_to_vec).transpose()?,
+            topic_updated_at: v.topic_updated_at,
+            created_at: v.created_at,
+            updated_at: v.updated_at,
         })
     }
 }

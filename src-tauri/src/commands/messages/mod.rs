@@ -26,12 +26,13 @@ use crate::supabase::{
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached, get_profiles_cached, refresh_taskbar_badge, resolve_avatar_url,
-    AppError, AppState, InitialConversationLoadDto,
+    AppError, AppState, InitialConversationLoadDto, LinkPreviewDto,
     MessageDto, MessageReplyPreviewDto, PinnedMessageDto,
     SeenReceiptDto,
 };
 
 pub mod bookmarks;
+pub mod link_preview;
 pub mod media;
 pub mod pins;
 pub mod polls;
@@ -39,6 +40,7 @@ pub mod reactions;
 pub mod search;
 
 pub use bookmarks::*;
+pub use link_preview::*;
 pub use media::*;
 pub use pins::*;
 pub use polls::*;
@@ -342,6 +344,7 @@ async fn decrypt_message_row_with_context(
             seen_by,
             reactions: Vec::new(),
             poll: None,
+            link_preview: None,
         });
     }
 
@@ -452,6 +455,7 @@ async fn decrypt_message_row_with_context(
         seen_by,
         reactions: Vec::new(),
         poll: None,
+        link_preview: envelope.link_preview.map(to_link_preview_dto),
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)
@@ -488,6 +492,7 @@ fn failed_message_dto(
         seen_by,
         reactions: Vec::new(),
         poll: None,
+        link_preview: None,
     }
 }
 
@@ -885,6 +890,7 @@ pub(super) async fn hydrate_messages_batched(
                 seen_by,
                 reactions: Vec::new(),
                 poll: None,
+                link_preview: None,
             });
             continue;
         }
@@ -1000,6 +1006,7 @@ pub(super) async fn hydrate_messages_batched(
             seen_by,
             reactions: reactions_map.remove(&row.id).unwrap_or_default(),
             poll: polls_map.remove(&row.id),
+            link_preview: envelope.link_preview.map(to_link_preview_dto),
         });
     }
 
@@ -1234,6 +1241,27 @@ pub async fn message_send_core(
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
+) -> Result<MessageDto, AppError> {
+    message_send_with_preview_core(
+        state,
+        conversation_id,
+        text,
+        attachment_path,
+        reply_to_message_id,
+        pasted_attachment,
+        None,
+    )
+    .await
+}
+
+pub async fn message_send_with_preview_core(
+    state: &AppState,
+    conversation_id: &str,
+    text: Option<String>,
+    attachment_path: Option<String>,
+    reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
 ) -> Result<MessageDto, AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
@@ -1486,12 +1514,17 @@ pub async fn message_send_core(
         media_object_path = Some(obj_path);
     }
 
+    let validated_preview = link_preview
+        .and_then(from_link_preview_dto)
+        .filter(|lp| trimmed_text.as_deref().is_some_and(|t| t.contains(&lp.url)));
+
     let envelope = EncryptedMessageEnvelope {
         text: trimmed_text.clone(),
         attachment: attachment_meta.clone(),
         reply_to_message_id: reply_uuid,
         is_forwarded: false,
         poll: None,
+        link_preview: validated_preview.clone(),
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -1582,6 +1615,7 @@ pub async fn message_send_core(
         seen_by: Vec::new(),
         reactions: Vec::new(),
         poll: None,
+        link_preview: envelope.link_preview.map(to_link_preview_dto),
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)
@@ -1653,12 +1687,37 @@ pub async fn message_edit_core(
         return Err(AppError::new("INVALID_STATE", "Polls cannot be edited."));
     }
 
+    let next_link_preview = match extract_first_http_url(&trimmed) {
+        None => None,
+        Some(first_url) => {
+            if existing_envelope
+                .link_preview
+                .as_ref()
+                .is_some_and(|lp| lp.url == first_url)
+            {
+                existing_envelope.link_preview
+            } else {
+                let enabled = state
+                    .preferences
+                    .lock()
+                    .expect("preferences mutex")
+                    .generate_link_previews;
+                if enabled {
+                    fetch_link_preview_safe(&first_url).await
+                } else {
+                    None
+                }
+            }
+        }
+    };
+
     let updated_envelope = EncryptedMessageEnvelope {
         text: Some(trimmed),
         attachment: existing_envelope.attachment,
         reply_to_message_id: existing_envelope.reply_to_message_id,
         is_forwarded: existing_envelope.is_forwarded,
         poll: None,
+        link_preview: next_link_preview,
     };
     let enc = encrypt_and_sign_message(
         existing.conversation_id,
@@ -1764,6 +1823,7 @@ pub async fn message_remove_core(
         seen_by: Vec::new(),
         reactions: Vec::new(),
         poll: None,
+        link_preview: None,
     })
 }
 
@@ -2147,6 +2207,7 @@ pub async fn message_forward_core(
             reply_to_message_id: None,
             is_forwarded: true,
             poll: None,
+            link_preview: None,
         };
         let enc_msg = encrypt_and_sign_message(
             target_cid,
@@ -2222,6 +2283,7 @@ pub async fn message_forward_core(
             seen_by: Vec::new(),
             reactions: Vec::new(),
             poll: None,
+            link_preview: None,
         };
         state.search_index.upsert_dto(&dto);
         out_dtos.push(dto);
@@ -2255,14 +2317,16 @@ pub async fn message_send<R: Runtime>(
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
 ) -> Result<MessageDto, AppError> {
-    let dto = message_send_core(
+    let dto = message_send_with_preview_core(
         &state,
         &conversation_id,
         text,
         attachment_path,
         reply_to_message_id,
         pasted_attachment,
+        link_preview,
     )
     .await?;
     let _ = app.emit("realtime:message_upsert", &dto);

@@ -6,7 +6,10 @@ use chrono::Utc;
 use tauri::{AppHandle, Emitter, Runtime, State};
 use uuid::Uuid;
 
-use crate::crypto::aead::{verify_and_decrypt_message, DecryptionStatus};
+use crate::crypto::aead::{
+    encrypt_and_sign_group_topic, validate_group_topic, verify_and_decrypt_group_topic,
+    verify_and_decrypt_message, DecryptionStatus,
+};
 use crate::crypto::keys::{
     compute_channel_fingerprint, generate_epoch_key, unwrap_epoch_key_for_recipient,
     wrap_epoch_key_for_recipient, WrappedEpochKeyBundle,
@@ -18,8 +21,9 @@ use crate::supabase::{
 };
 
 use super::{
-    get_profile_cached, get_profiles_cached, resolve_avatar_url, validate_group_name,
-    AppError, AppState, ConversationDto, ConversationMemberDto,
+    detect_avatar_mime_bytes, get_profile_cached, get_profiles_cached, resolve_avatar_url,
+    resolve_group_avatar_url, validate_group_name, AppError, AppState, ConversationDto,
+    ConversationMemberDto,
 };
 
 const MAX_GROUP_MEMBERS: usize = 100;
@@ -177,14 +181,21 @@ async fn build_conversation_dto_with_unread(
         };
         let avatar_url = resolve_avatar_url(&profile.avatar_path);
         let presence = state.realtime.get_user_presence(mr.user_id);
+        let is_online = presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline;
+        let last_active_at = if is_online {
+            None
+        } else {
+            state.realtime.resolve_peer_last_active(mr.user_id, Some(&profile))
+        };
         members.push(ConversationMemberDto {
             user_id: mr.user_id.to_string(),
             username: profile.username,
             display_name: profile.display_name,
             avatar_url,
-            is_online: presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline,
+            is_online,
             availability: presence.availability,
             status_note: presence.status_note,
+            last_active_at,
             is_host: conv.host_id == Some(mr.user_id),
             joined_at: mr.joined_at,
         });
@@ -250,10 +261,55 @@ async fn build_conversation_dto_with_unread(
             .map(|ep_key| compute_channel_fingerprint(conv.id, conv.current_epoch, &ep_key))
     };
 
+    let avatar_url = if conv.is_group {
+        resolve_group_avatar_url(&conv.avatar_path)
+    } else {
+        None
+    };
+
+    let mut topic: Option<String> = None;
+    if conv.is_group {
+        if let (
+            Some(t_epoch),
+            Some(t_by),
+            Some(t_nonce),
+            Some(t_ct),
+            Some(t_sig),
+        ) = (
+            conv.topic_epoch,
+            conv.topic_updated_by,
+            conv.topic_nonce.as_deref(),
+            conv.topic_ciphertext.as_deref(),
+            conv.topic_signature.as_deref(),
+        ) {
+            if let (Ok(t_ep_key), Ok(updater_prof)) = (
+                ensure_epoch_key(state, conv.id, t_epoch).await,
+                get_profile_cached(state, &sess.supabase_access_token, t_by).await,
+            ) {
+                if let Ok(updater_sign) = to_fixed_32(&updater_prof.public_sign_key) {
+                    if let Ok(env) = verify_and_decrypt_group_topic(
+                        conv.id,
+                        t_by,
+                        t_epoch,
+                        &t_ep_key,
+                        &updater_sign,
+                        t_nonce,
+                        t_ct,
+                        t_sig,
+                    ) {
+                        topic = Some(env.topic);
+                    }
+                }
+            }
+        }
+    }
+
     Ok(ConversationDto {
         id: conv.id.to_string(),
         is_group: conv.is_group,
         name: conv.name,
+        avatar_url,
+        topic,
         host_id: conv.host_id.map(|id| id.to_string()),
         current_epoch: conv.current_epoch,
         needs_rekey: conv.needs_rekey,
@@ -438,14 +494,21 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
             };
             let avatar_url = resolve_avatar_url(&profile.avatar_path);
             let presence = state.realtime.get_user_presence(mr.user_id);
+            let is_online = presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline;
+            let last_active_at = if is_online {
+                None
+            } else {
+                state.realtime.resolve_peer_last_active(mr.user_id, Some(&profile))
+            };
             members.push(ConversationMemberDto {
                 user_id: mr.user_id.to_string(),
                 username: profile.username,
                 display_name: profile.display_name,
                 avatar_url,
-                is_online: presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline,
+                is_online,
                 availability: presence.availability,
                 status_note: presence.status_note,
+                last_active_at,
                 is_host: conv.host_id == Some(mr.user_id),
                 joined_at: mr.joined_at,
             });
@@ -510,10 +573,62 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                 .map(|ep_key| compute_channel_fingerprint(conv.id, conv.current_epoch, ep_key))
         };
 
+        let avatar_url = if conv.is_group {
+            resolve_group_avatar_url(&conv.avatar_path)
+        } else {
+            None
+        };
+
+        let mut topic: Option<String> = None;
+        if conv.is_group {
+            if let (
+                Some(t_epoch),
+                Some(t_by),
+                Some(t_nonce),
+                Some(t_ct),
+                Some(t_sig),
+            ) = (
+                conv.topic_epoch,
+                conv.topic_updated_by,
+                conv.topic_nonce.as_deref(),
+                conv.topic_ciphertext.as_deref(),
+                conv.topic_signature.as_deref(),
+            ) {
+                let t_ep_opt = if let Some(k) = epoch_keys.get(&(conv.id, t_epoch)) {
+                    Some(*k)
+                } else {
+                    ensure_epoch_key(state, conv.id, t_epoch).await.ok()
+                };
+                let updater_opt = if let Some(p) = profiles_map.get(&t_by) {
+                    Some(p.clone())
+                } else {
+                    get_profile_cached(state, token, t_by).await.ok()
+                };
+                if let (Some(t_ep_key), Some(updater_prof)) = (t_ep_opt, updater_opt) {
+                    if let Ok(updater_sign) = to_fixed_32(&updater_prof.public_sign_key) {
+                        if let Ok(env) = verify_and_decrypt_group_topic(
+                            conv.id,
+                            t_by,
+                            t_epoch,
+                            &t_ep_key,
+                            &updater_sign,
+                            t_nonce,
+                            t_ct,
+                            t_sig,
+                        ) {
+                            topic = Some(env.topic);
+                        }
+                    }
+                }
+            }
+        }
+
         out.push(ConversationDto {
             id: conv.id.to_string(),
             is_group: conv.is_group,
             name: conv.name,
+            avatar_url,
+            topic,
             host_id: conv.host_id.map(|id| id.to_string()),
             current_epoch: conv.current_epoch,
             needs_rekey: conv.needs_rekey,
@@ -569,6 +684,13 @@ pub async fn conversation_start_direct_core(
         host_id: None,
         current_epoch: 1,
         needs_rekey: false,
+        avatar_path: None,
+        topic_epoch: None,
+        topic_updated_by: None,
+        topic_nonce: None,
+        topic_ciphertext: None,
+        topic_signature: None,
+        topic_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -641,13 +763,75 @@ pub async fn conversation_start_direct_core(
     build_conversation_dto(state, saved).await
 }
 
+fn sanitize_and_validate_group_topic_input(
+    raw: Option<String>,
+) -> Result<Option<String>, AppError> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !validate_group_topic(&trimmed) {
+        return Err(AppError::new(
+            "INVALID_GROUP_TOPIC",
+            "Group topic must be 160 characters or fewer.",
+        ));
+    }
+    Ok(Some(trimmed))
+}
+
+fn read_and_validate_group_avatar_file(
+    file_path: &str,
+) -> Result<(&'static str, &'static str, Vec<u8>), AppError> {
+    let bytes = std::fs::read(file_path)
+        .map_err(|_| AppError::new("IO_ERROR", "Unable to read group avatar file."))?;
+    if bytes.is_empty() || bytes.len() > 5 * 1024 * 1024 {
+        return Err(AppError::new(
+            "FILE_TOO_LARGE",
+            "Group avatar must be between 1 byte and 5 MB.",
+        ));
+    }
+    let mime = detect_avatar_mime_bytes("", &bytes).ok_or_else(|| {
+        AppError::new(
+            "UNSUPPORTED_MEDIA",
+            "Group avatar must be a PNG, JPG, or WEBP image.",
+        )
+    })?;
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => return Err(AppError::new("UNSUPPORTED_MEDIA", "Unsupported avatar format.")),
+    };
+    Ok((ext, mime, bytes))
+}
+
 pub async fn conversation_create_group_core(
     state: &AppState,
     name: &str,
     member_user_ids: Vec<String>,
 ) -> Result<ConversationDto, AppError> {
+    conversation_create_group_with_identity_core(state, name, member_user_ids, None, None).await
+}
+
+pub async fn conversation_create_group_with_identity_core(
+    state: &AppState,
+    name: &str,
+    member_user_ids: Vec<String>,
+    avatar_file_path: Option<String>,
+    topic: Option<String>,
+) -> Result<ConversationDto, AppError> {
     let sess = state.ensure_active_session().await?;
     let group_name = validate_group_name(name)?;
+    let validated_topic = sanitize_and_validate_group_topic_input(topic)?;
+    let prepared_avatar = match avatar_file_path.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        Some(path) => Some(read_and_validate_group_avatar_file(path)?),
+        None => None,
+    };
 
     let contacts = state
         .supabase
@@ -686,6 +870,13 @@ pub async fn conversation_create_group_core(
         host_id: Some(sess.user_id),
         current_epoch: 1,
         needs_rekey: false,
+        avatar_path: None,
+        topic_epoch: None,
+        topic_updated_by: None,
+        topic_nonce: None,
+        topic_ciphertext: None,
+        topic_signature: None,
+        topic_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -734,7 +925,7 @@ pub async fn conversation_create_group_core(
         });
     }
 
-    let saved = state
+    let mut saved = state
         .supabase
         .create_conversation(&sess.supabase_access_token, &conv, &members, &wrapped_rows)
         .await?;
@@ -749,9 +940,188 @@ pub async fn conversation_create_group_core(
                     .insert(epoch_cache_key(saved_id, 1), ep_key_val);
             })
             .await?;
+
+        if let Some((ext, mime, bytes)) = prepared_avatar {
+            let obj_path = format!("groups/{saved_id}/{}.{ext}", Uuid::new_v4());
+            state
+                .supabase
+                .upload_storage_object(
+                    &sess.supabase_access_token,
+                    "avatars",
+                    &obj_path,
+                    mime,
+                    bytes.clone(),
+                )
+                .await?;
+            saved = state
+                .supabase
+                .rpc_update_group_avatar(
+                    &sess.supabase_access_token,
+                    sess.user_id,
+                    saved_id,
+                    Some(&obj_path),
+                )
+                .await?;
+            state.avatar_cache.insert(obj_path, mime.to_string(), bytes);
+        }
+
+        if let Some(topic_text) = validated_topic {
+            let enc_topic = encrypt_and_sign_group_topic(
+                saved_id,
+                sess.user_id,
+                1,
+                &epoch_key,
+                &sess.ed25519_private_key,
+                &topic_text,
+            )
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Group topic encryption failed"))?;
+            saved = state
+                .supabase
+                .rpc_update_group_topic(
+                    &sess.supabase_access_token,
+                    sess.user_id,
+                    saved_id,
+                    Some(1),
+                    Some(&enc_topic.nonce),
+                    Some(&enc_topic.ciphertext),
+                    Some(&enc_topic.signature),
+                )
+                .await?;
+        }
     }
 
     build_conversation_dto(state, saved).await
+}
+
+pub async fn conversation_update_group_avatar_core(
+    state: &AppState,
+    conversation_id: &str,
+    avatar_file_path: Option<String>,
+) -> Result<ConversationDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let conv = state
+        .supabase
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await?;
+    if !conv.is_group {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "Only group conversations support custom avatars.",
+        ));
+    }
+    let old_path = conv.avatar_path.clone();
+
+    let updated = match avatar_file_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(path) => {
+            let (ext, mime, bytes) = read_and_validate_group_avatar_file(path)?;
+            let new_path = format!("groups/{cid}/{}.{ext}", Uuid::new_v4());
+            state
+                .supabase
+                .upload_storage_object(
+                    &sess.supabase_access_token,
+                    "avatars",
+                    &new_path,
+                    mime,
+                    bytes.clone(),
+                )
+                .await?;
+            let row = state
+                .supabase
+                .rpc_update_group_avatar(
+                    &sess.supabase_access_token,
+                    sess.user_id,
+                    cid,
+                    Some(&new_path),
+                )
+                .await?;
+            state.avatar_cache.insert(new_path, mime.to_string(), bytes);
+            row
+        }
+        None => {
+            state
+                .supabase
+                .rpc_update_group_avatar(&sess.supabase_access_token, sess.user_id, cid, None)
+                .await?
+        }
+    };
+
+    if let Some(prev) = old_path {
+        state.avatar_cache.invalidate(&prev);
+        let _ = state
+            .supabase
+            .delete_storage_object(&sess.supabase_access_token, "avatars", &prev)
+            .await;
+    }
+
+    build_conversation_dto(state, updated).await
+}
+
+pub async fn conversation_update_group_topic_core(
+    state: &AppState,
+    conversation_id: &str,
+    topic: Option<String>,
+) -> Result<ConversationDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let validated_topic = sanitize_and_validate_group_topic_input(topic)?;
+    let conv = state
+        .supabase
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await?;
+    if !conv.is_group {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "Only group conversations support group topics.",
+        ));
+    }
+
+    let updated = match validated_topic {
+        None => {
+            state
+                .supabase
+                .rpc_update_group_topic(
+                    &sess.supabase_access_token,
+                    sess.user_id,
+                    cid,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await?
+        }
+        Some(topic_text) => {
+            let (active_epoch, epoch_key) =
+                crate::commands::messages::ensure_group_rekeyed_for_send(state, &sess, &conv)
+                    .await?;
+            let enc = encrypt_and_sign_group_topic(
+                cid,
+                sess.user_id,
+                active_epoch,
+                &epoch_key,
+                &sess.ed25519_private_key,
+                &topic_text,
+            )
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Group topic encryption failed"))?;
+            state
+                .supabase
+                .rpc_update_group_topic(
+                    &sess.supabase_access_token,
+                    sess.user_id,
+                    cid,
+                    Some(active_epoch),
+                    Some(&enc.nonce),
+                    Some(&enc.ciphertext),
+                    Some(&enc.signature),
+                )
+                .await?
+        }
+    };
+
+    build_conversation_dto(state, updated).await
 }
 
 pub async fn conversation_rename_group_core(
@@ -1060,8 +1430,42 @@ pub async fn conversation_create_group<R: Runtime>(
     state: State<'_, AppState>,
     name: String,
     member_user_ids: Vec<String>,
+    avatar_file_path: Option<String>,
+    topic: Option<String>,
 ) -> Result<ConversationDto, AppError> {
-    let dto = conversation_create_group_core(&state, &name, member_user_ids).await?;
+    let dto = conversation_create_group_with_identity_core(
+        &state,
+        &name,
+        member_user_ids,
+        avatar_file_path,
+        topic,
+    )
+    .await?;
+    let _ = app.emit("realtime:conversation_updated", &dto);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn conversation_update_group_avatar<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    avatar_file_path: Option<String>,
+) -> Result<ConversationDto, AppError> {
+    let dto =
+        conversation_update_group_avatar_core(&state, &conversation_id, avatar_file_path).await?;
+    let _ = app.emit("realtime:conversation_updated", &dto);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn conversation_update_group_topic<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    topic: Option<String>,
+) -> Result<ConversationDto, AppError> {
+    let dto = conversation_update_group_topic_core(&state, &conversation_id, topic).await?;
     let _ = app.emit("realtime:conversation_updated", &dto);
     Ok(dto)
 }

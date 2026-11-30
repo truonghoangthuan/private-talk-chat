@@ -622,3 +622,96 @@ export function stageAttachmentBatch(
 
   return { items: next, errors };
 }
+
+export type ComposerFormatStyle =
+  | "bold"
+  | "italic"
+  | "strikethrough"
+  | "inline_code"
+  | "code_block"
+  | "quote";
+
+export function applyComposerFormatting(
+  text: string,
+  selectionStart: number,
+  selectionEnd: number,
+  style: ComposerFormatStyle
+): FormatToggleResult {
+  if (style === "bold") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "**");
+  if (style === "italic") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "*");
+  if (style === "strikethrough") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "~~");
+  if (style === "inline_code") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "`");
+
+  const length = text.length;
+  const start = Math.max(0, Math.min(length, selectionStart, selectionEnd));
+  const end = Math.max(0, Math.min(length, Math.max(selectionStart, selectionEnd)));
+
+  if (style === "code_block") {
+    if (end > start) {
+      const openFence = "```\n";
+      const closeFence = "\n```";
+      const alreadyWrapped =
+        start >= openFence.length &&
+        text.slice(start - openFence.length, start) === openFence &&
+        text.slice(end, end + closeFence.length) === closeFence;
+      if (alreadyWrapped) {
+        const nextText =
+          text.slice(0, start - openFence.length) +
+          text.slice(start, end) +
+          text.slice(end + closeFence.length);
+        return {
+          text: nextText,
+          selectionStart: start - openFence.length,
+          selectionEnd: end - openFence.length,
+        };
+      }
+      const nextText = text.slice(0, start) + openFence + text.slice(start, end) + closeFence + text.slice(end);
+      return {
+        text: nextText,
+        selectionStart: start + openFence.length,
+        selectionEnd: end + openFence.length,
+      };
+    }
+    const snippet = "```\n\n```";
+    const nextText = text.slice(0, start) + snippet + text.slice(end);
+    return {
+      text: nextText,
+      selectionStart: start + 4,
+      selectionEnd: start + 4,
+    };
+  }
+
+  // quote
+  const lineStart = text.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+  const nextNewline = text.indexOf("\n", end);
+  const lineEnd = nextNewline === -1 ? length : nextNewline;
+  const block = text.slice(lineStart, lineEnd);
+  const lines = block.split("\n");
+  const allQuoted = lines.every((l) => /^>\s?/.test(l));
+  const nextBlock = allQuoted
+    ? lines.map((l) => l.replace(/^>\s?/, "")).join("\n")
+    : lines.map((l) => `> ${l}`).join("\n");
+  const nextText = text.slice(0, lineStart) + nextBlock + text.slice(lineEnd);
+  if (start === end && lines.length === 1 && lines[0] === "") {
+    const cursor = allQuoted ? lineStart : lineStart + 2;
+    return { text: nextText, selectionStart: cursor, selectionEnd: cursor };
+  }
+  return {
+    text: nextText,
+    selectionStart: lineStart,
+    selectionEnd: lineStart + nextBlock.length,
+  };
+}
+
+export function extractFirstHttpUrl(text: string): string | null {
+  for (const token of text.split(/\s+/)) {
+    const lower = token.toLowerCase();
+    if (lower.startsWith("http://") || lower.startsWith("https://")) {
+      const cleaned = token.replace(/[.,;:!?)\]}]+$/, "");
+      if (cleaned.length > 8 && cleaned.length <= 2048) {
+        return cleaned;
+      }
+    }
+  }
+  return null;
+}

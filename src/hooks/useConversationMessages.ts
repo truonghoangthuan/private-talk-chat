@@ -295,7 +295,8 @@ export function useConversationMessages({
       text?: string,
       attachmentPath?: string,
       pastedAttachment?: PastedAttachmentInput,
-      attachments?: import("../lib/composer").StagedAttachmentItem[]
+      attachments?: import("../lib/composer").StagedAttachmentItem[],
+      linkPreview?: import("../lib/types").LinkPreviewDto | null
     ) => {
       if (!user || !selectedConversationId) return;
       const convId = selectedConversationId;
@@ -308,6 +309,7 @@ export function useConversationMessages({
             attachment_path: item.source === "path" ? item.filePath : undefined,
             reply_to_message_id: index === 0 ? replyTarget?.id : undefined,
             pasted_attachment: item.source === "pasted" ? item.pasted : undefined,
+            link_preview: index === 0 ? linkPreview ?? null : null,
           })
         );
         const queued = await tauriClient.outboxEnqueueBatch(convId, batchItems);
@@ -330,7 +332,8 @@ export function useConversationMessages({
           text,
           attachmentPath,
           replyTarget?.id,
-          pastedAttachment
+          pastedAttachment,
+          linkPreview
         );
         setReplyingTo(null);
         setOutboxItems((prev) =>
@@ -351,7 +354,14 @@ export function useConversationMessages({
         setReplyingTo(null);
         setMessages((prev) => [...prev, optimistic]);
         try {
-          const sent = await tauriClient.messageSend(convId, text, undefined, replyTarget?.id);
+          const sent = await tauriClient.messageSend(
+            convId,
+            text,
+            undefined,
+            replyTarget?.id,
+            undefined,
+            linkPreview
+          );
           if (selectedConvRef.current === convId) {
             setMessages((prev) => reconcileOptimisticMessage(prev, optimistic.id, sent));
           }
@@ -365,7 +375,9 @@ export function useConversationMessages({
               convId,
               text,
               undefined,
-              replyTarget?.id
+              replyTarget?.id,
+              undefined,
+              linkPreview
             );
             setOutboxItems((prev) =>
               prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
@@ -389,7 +401,8 @@ export function useConversationMessages({
           text,
           attachmentPath,
           replyTarget?.id,
-          pastedAttachment
+          pastedAttachment,
+          linkPreview
         );
         setReplyingTo(null);
         if (selectedConvRef.current === convId) {
@@ -403,7 +416,8 @@ export function useConversationMessages({
             text,
             attachmentPath,
             replyTarget?.id,
-            pastedAttachment
+            pastedAttachment,
+            linkPreview
           );
           setReplyingTo(null);
           setOutboxItems((prev) =>

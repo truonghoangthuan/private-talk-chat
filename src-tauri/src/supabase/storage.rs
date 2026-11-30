@@ -3,6 +3,34 @@ use super::{SupabaseClient, SupabaseError};
 
 const UPLOAD_CHUNK_SIZE: usize = 64 * 1024;
 
+fn check_local_group_avatar_access(
+    store: &super::LocalLoopbackStore,
+    access_token: &str,
+    object_path: &str,
+) -> Result<(), SupabaseError> {
+    let mut parts = object_path.split('/');
+    if parts.next() != Some("groups") {
+        return Ok(());
+    }
+    let Some(conv_id) = parts.next().and_then(|s| uuid::Uuid::parse_str(s).ok()) else {
+        return Err(SupabaseError::Forbidden("invalid group avatar path"));
+    };
+    let Some(uid) = access_token
+        .strip_prefix("local-access-")
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+    else {
+        return Err(SupabaseError::Forbidden("not authenticated"));
+    };
+    let is_member = store
+        .members
+        .iter()
+        .any(|m| m.conversation_id == conv_id && m.user_id == uid);
+    if !is_member {
+        return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+    }
+    Ok(())
+}
+
 impl SupabaseClient {
     pub async fn upload_storage_object(
         &self,
@@ -93,6 +121,7 @@ impl SupabaseClient {
         let mut store = self.local_store.lock().expect("local store lock");
         match bucket {
             "avatars" => {
+                check_local_group_avatar_access(&store, access_token, object_path)?;
                 store.avatars.insert(object_path.to_string(), bytes);
             }
             "chat-media" => {
@@ -176,11 +205,14 @@ impl SupabaseClient {
 
         let store = self.local_store.lock().expect("local store lock");
         match bucket {
-            "avatars" => store
-                .avatars
-                .get(object_path)
-                .cloned()
-                .ok_or(SupabaseError::NotFound("avatar")),
+            "avatars" => {
+                check_local_group_avatar_access(&store, access_token, object_path)?;
+                store
+                    .avatars
+                    .get(object_path)
+                    .cloned()
+                    .ok_or(SupabaseError::NotFound("avatar"))
+            }
             "chat-media" => store
                 .chat_media
                 .get(object_path)
@@ -215,6 +247,7 @@ impl SupabaseClient {
         let mut store = self.local_store.lock().expect("local store lock");
         match bucket {
             "avatars" => {
+                check_local_group_avatar_access(&store, access_token, object_path)?;
                 store.avatars.remove(object_path);
             }
             "chat-media" => {

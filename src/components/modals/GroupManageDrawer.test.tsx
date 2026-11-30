@@ -89,4 +89,23 @@ describe("GroupManageDrawer", () => {
     await Promise.all([run(), run()]);
     expect(op).toHaveBeenCalledTimes(1);
   });
+
+  it("renders group avatar and topic controls in create and manage modes", () => {
+    const createHtml = renderToStaticMarkup(
+      <GroupManageDrawer
+        mode="create"
+        currentUserId="u1"
+        contacts={[]}
+        conversation={null}
+        onClose={() => {}}
+        onCreateGroup={async () => {}}
+        onRenameGroup={async () => {}}
+        onAddMember={async () => {}}
+        onRemoveMember={async () => {}}
+        onLeaveGroup={async () => {}}
+      />
+    );
+    expect(createHtml).toContain("Set Avatar");
+    expect(createHtml).toContain("Encrypted Topic");
+  });
 });

@@ -196,6 +196,7 @@ async fn avatar_protocol_fails_closed_when_signed_out_or_malformed() {
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
@@ -242,6 +243,8 @@ fn profile_cache_evicts_oldest_beyond_512_and_expires_after_300s_ttl() {
         avatar_path: None,
         public_enc_key: vec![1u8; 32],
         public_sign_key: vec![2u8; 32],
+        share_last_active: true,
+        last_active_at: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };

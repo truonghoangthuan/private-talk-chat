@@ -27,7 +27,22 @@ it("explicitly names the attachment picker with the same guidance as its tooltip
   expect(button).toContain('aria-label="Attach file (up to 50 MB)"');
 });
 
-it("explicitly names the icon-only submit button", () => {
+it("explicitly names the icon-only submit button when draft text is present", () => {
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+      initialText="Hello"
+    />,
+  );
+  const button = markup.match(/<button\b[^>]*type="submit"[^>]*>/)?.[0];
+  expect(button).toContain('aria-label="Send encrypted message"');
+  expect(button).toContain('title="Send encrypted message"');
+});
+
+it("renders quick 👍 send button when composer is empty", () => {
   const markup = renderToStaticMarkup(
     <MessageComposer
       replyingTo={null}
@@ -36,9 +51,10 @@ it("explicitly names the icon-only submit button", () => {
       onTypingChange={() => {}}
     />,
   );
-  const button = markup.match(/<button\b[^>]*type="submit"[^>]*>/)?.[0];
-  expect(button).toContain('aria-label="Send encrypted message"');
-  expect(button).toContain('title="Send encrypted message"');
+  const button = markup.match(/<button\b[^>]*aria-label="Send quick 👍 reaction"[^>]*>/)?.[0];
+  expect(button).toBeTruthy();
+  expect(button).toContain('type="button"');
+  expect(markup).not.toContain('aria-label="Send encrypted message"');
 });
 
 it("explicitly names the cancel reply button in the reply preview", () => {
@@ -268,4 +284,58 @@ it("includes @all mention candidate only when includeAll is enabled", async () =
     user_id: "__all__",
     username: "all",
   });
+});
+
+it("applies and toggles all 6 composer formatting styles", async () => {
+  const { applyComposerFormatting } = await import("../../lib/composer");
+
+  expect(applyComposerFormatting("hello world", 0, 5, "bold")).toEqual({
+    text: "**hello** world",
+    selectionStart: 2,
+    selectionEnd: 7,
+  });
+  expect(applyComposerFormatting("**hello** world", 2, 7, "bold")).toEqual({
+    text: "hello world",
+    selectionStart: 0,
+    selectionEnd: 5,
+  });
+  expect(applyComposerFormatting("hi", 0, 2, "italic").text).toBe("*hi*");
+  expect(applyComposerFormatting("hi", 0, 2, "strikethrough").text).toBe("~~hi~~");
+  expect(applyComposerFormatting("hi", 0, 2, "inline_code").text).toBe("`hi`");
+  expect(applyComposerFormatting("let x = 1;", 0, 10, "code_block")).toEqual({
+    text: "```\nlet x = 1;\n```",
+    selectionStart: 4,
+    selectionEnd: 14,
+  });
+  expect(applyComposerFormatting("", 0, 0, "code_block")).toEqual({
+    text: "```\n\n```",
+    selectionStart: 4,
+    selectionEnd: 4,
+  });
+  expect(applyComposerFormatting("line 1\nline 2", 0, 13, "quote").text).toBe("> line 1\n> line 2");
+  expect(applyComposerFormatting("> line 1\n> line 2", 0, 17, "quote").text).toBe("line 1\nline 2");
+});
+
+it("renders visible formatting toolbar with all 6 actions and toggle button", () => {
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+  expect(markup).toContain('aria-label="Toggle formatting toolbar"');
+  for (const label of ["Bold", "Italic", "Strikethrough", "Inline Code", "Code Block", "Quote"]) {
+    expect(markup).toContain(`aria-label="${label}"`);
+  }
+});
+
+it("extracts first http(s) URL cleanly for link previews", async () => {
+  const { extractFirstHttpUrl } = await import("../../lib/composer");
+  expect(extractFirstHttpUrl("Check https://example.com/docs, thanks!")).toBe(
+    "https://example.com/docs"
+  );
+  expect(extractFirstHttpUrl("No links here")).toBeNull();
+  expect(extractFirstHttpUrl("ftp://example.com/file")).toBeNull();
 });
