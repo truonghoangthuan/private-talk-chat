@@ -326,6 +326,7 @@ pub fn run() {
             commands::messages::message_mark_seen,
             commands::messages::message_save_attachment,
             commands::messages::message_copy_image,
+            commands::messages::message_preview_attachment_file,
             commands::messages::typing_set_status,
             commands::messages::realtime_set_active_conversation,
             commands::outbox::outbox_list,

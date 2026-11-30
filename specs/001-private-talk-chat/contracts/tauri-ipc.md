@@ -141,3 +141,8 @@
 - **Outbox Backoff & Metadata**: `OutboxItemDto` adds `attachment_mime_type` and `attachment_kind`; `outbox_flush` schedules deduplicated exponential backoff retries (`2s`, `4s`, `8s`, up to 3 attempts) on transient `NETWORK_ERROR` and safely no-ops when locked/signed out.
 - **Bounded Search & Fast Deletion**: `SearchIndex` caps RAM at 10,000 entries / 32 MiB (`lru::LruCache`, oldest-first zeroizing eviction); global search hydrates up to 200 recent messages/conversation; `message_remove` returns wiped `DecryptionStatus::Removed` DTO directly.
 - **Updater v2**: Release manifest signatures upgrade to `privatetalk-update-v2` covering `version`, `installer_sha256`, `installer_size_bytes`, `installer_file_name`, `installer_url`, and `SHA-256(notes.trim())`, with `Url::parse` origin pinning to `https://github.com/truonghoangthuan/private-talk-chat/releases/download/`.
+
+## Multi-File Attachment Queue & Inline Previews (`013-multi-file-attachment-queue`)
+
+- **`message_preview_attachment_file({ filePath })`**: Session-gated (`ensure_active_session`) command returning `StagedAttachmentPreviewDto` (`file_name`, `size_bytes`, `mime_type`, `kind`, `thumbnail_data_url`). Enforces `meta.is_file()` and `1 <= size_bytes <= 52_428_800` (`INVALID_ATTACHMENT` / `FILE_TOO_LARGE`). Reads bytes into `Zeroizing<Vec<u8>>` only for `image` files (`<= 256 KiB` passthrough `data:` URI or Windows WIC in-memory `<= 256×256` PNG downscale; `None` fallback on decode failure). Writes zero temp files and logs zero paths/contents.
+- **`tauriClient.pickAttachmentFiles()`**: Replaces single-select `pickAttachmentFile()` with multi-select native file dialog (`multiple: true`, returning `Promise<string[]>`).

@@ -16,21 +16,31 @@ import type {
   PastedAttachmentInput,
 } from "../../lib/types";
 import {
-  type AttachmentPreviewKind,
+  type BatchSendProgress,
+  type StagedAttachmentItem,
   applyMentionSelection,
   buildEmojiPickerOrder,
   computeComposerCharacterState,
   detectMentionQuery,
+  disambiguatePastedFileName,
   encodeBytesToBase64,
+  executeAttachmentBatchSend,
+  extractFileName,
   extractPastedImageFile,
   filterMentionCandidates,
+  formatAttachmentSize,
+  getAttachmentExtensionBadge,
   INLINE_FORMAT_MARKERS,
   insertTextAtCursor,
   loadComposerSendShortcutPreference,
   loadRecentEmojis,
   MAX_ATTACHMENT_BYTES,
+  MAX_STAGED_ATTACHMENTS,
+  normalizeLocalPathKey,
+  planLocalAttachmentBatch,
   QUICK_EMOJIS,
   recordRecentEmoji,
+  removeStagedAttachment,
   resolveComposerEscapeAction,
   resolveComposerFormatShortcut,
   saveComposerSendShortcutPreference,
@@ -38,7 +48,6 @@ import {
   shouldSubmitComposerOnEnterKeyPress,
   shouldTriggerEditLastMessage,
   toggleInlineFormatMarker,
-  validateAttachmentPath,
 } from "../../lib/ui-polish";
 
 interface MessageComposerProps {
@@ -74,15 +83,11 @@ export function MessageComposer({
   isGroup = false,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
-  const [attachmentPath, setAttachmentPath] = useState<string | null>(null);
-  const [pastedAttachment, setPastedAttachment] =
-    useState<PastedAttachmentInput | null>(null);
-  const [attachmentName, setAttachmentName] = useState<string | null>(null);
-  const [attachmentPreviewKind, setAttachmentPreviewKind] =
-    useState<AttachmentPreviewKind>("file");
-  const hasAttachment = Boolean(attachmentPath || pastedAttachment);
+  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
+  const hasAttachment = stagedAttachments.length > 0;
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [sendingProgress, setSendingProgress] = useState<BatchSendProgress | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
@@ -102,6 +107,15 @@ export function MessageComposer({
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
   const mountedRef = useRef(true);
+  const stagedAttachmentsRef = useRef<StagedAttachmentItem[]>(stagedAttachments);
+  stagedAttachmentsRef.current = stagedAttachments;
+  const sendingRef = useRef(false);
+
+  const revokePreviewUrl = useCallback((url: string | null | undefined) => {
+    if (url && url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, []);
 
   const flushDraftNow = useCallback((val: string) => {
     if (draftTimerRef.current !== null) {
@@ -130,9 +144,12 @@ export function MessageComposer({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      for (const item of stagedAttachmentsRef.current) {
+        revokePreviewUrl(item.previewUrl);
+      }
       flushDraftNow(latestTextRef.current);
     };
-  }, [flushDraftNow]);
+  }, [flushDraftNow, revokePreviewUrl]);
 
   // Close the emoji picker on an outside click, matching other popovers in
   // the app (e.g. the attachment/reply affordances dismiss without needing
@@ -169,24 +186,108 @@ export function MessageComposer({
     [isGroup, mentionState, members]
   );
 
-  const clearAttachment = () => {
-    setAttachmentPath(null);
-    setPastedAttachment(null);
-    setAttachmentName(null);
-    setAttachmentPreviewKind("file");
-  };
+  const clearAttachments = useCallback(() => {
+    if (sendingRef.current) return;
+    for (const item of stagedAttachmentsRef.current) {
+      revokePreviewUrl(item.previewUrl);
+    }
+    stagedAttachmentsRef.current = [];
+    setStagedAttachments([]);
+  }, [revokePreviewUrl]);
 
-  const stageFilePath = useCallback((nativePath: string) => {
+  const removeAttachment = useCallback(
+    (id: string) => {
+      if (sendingRef.current) return;
+      const target = stagedAttachmentsRef.current.find((item) => item.id === id);
+      revokePreviewUrl(target?.previewUrl);
+      const next = removeStagedAttachment(stagedAttachmentsRef.current, id);
+      stagedAttachmentsRef.current = next;
+      setStagedAttachments(next);
+    },
+    [revokePreviewUrl]
+  );
+
+  const handleThumbnailError = useCallback(
+    (id: string) => {
+      const target = stagedAttachmentsRef.current.find((item) => item.id === id);
+      revokePreviewUrl(target?.previewUrl);
+      setStagedAttachments((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, previewUrl: null } : item))
+      );
+    },
+    [revokePreviewUrl]
+  );
+
+  const stageFilePaths = useCallback(async (incomingPaths: string[]) => {
+    if (sendingRef.current || incomingPaths.length === 0) return;
     setError(null);
-    const validation = validateAttachmentPath(nativePath);
-    if (!validation.ok) {
-      setError(validation.error);
+    const plan = planLocalAttachmentBatch(
+      stagedAttachmentsRef.current,
+      incomingPaths,
+      MAX_STAGED_ATTACHMENTS
+    );
+    if (plan.candidatePaths.length === 0) {
+      if (plan.skippedForCap > 0) {
+        setError(
+          `You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message. ${plan.skippedForCap} extra file(s) skipped.`
+        );
+      }
       return;
     }
-    setPastedAttachment(null);
-    setAttachmentPath(nativePath);
-    setAttachmentName(validation.fileName);
-    setAttachmentPreviewKind(validation.previewKind);
+
+    const added: StagedAttachmentItem[] = [];
+    const errors: string[] = [];
+    let inspected = 0;
+
+    for (const filePath of plan.candidatePaths) {
+      if (added.length >= plan.remainingSlots) break;
+      inspected += 1;
+      try {
+        const preview = await tauriClient.messagePreviewAttachmentFile(filePath);
+        if (!mountedRef.current) return;
+        const id =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `file-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        added.push({
+          id,
+          source: "file",
+          filePath,
+          normalizedPathKey: normalizeLocalPathKey(filePath),
+          fileName: preview.file_name,
+          sizeBytes: preview.size_bytes,
+          previewKind: preview.kind,
+          previewUrl: preview.thumbnail_data_url,
+        });
+      } catch (err) {
+        if (!mountedRef.current) return;
+        errors.push(`${extractFileName(filePath)}: ${extractErrorMessage(err)}`);
+      }
+    }
+
+    const excessCount = plan.candidatePaths.length - inspected;
+    if (added.length > 0) {
+      setStagedAttachments((prev) => {
+        const seen = new Set(prev.map((i) => i.normalizedPathKey).filter(Boolean));
+        const uniqueAdded = added.filter((item) => {
+          if (!item.normalizedPathKey || seen.has(item.normalizedPathKey)) return false;
+          seen.add(item.normalizedPathKey);
+          return true;
+        });
+        const next = [...prev, ...uniqueAdded].slice(0, MAX_STAGED_ATTACHMENTS);
+        stagedAttachmentsRef.current = next;
+        return next;
+      });
+    }
+
+    if (excessCount > 0) {
+      errors.push(
+        `You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message. ${excessCount} extra file(s) skipped.`
+      );
+    }
+    if (errors.length > 0) {
+      setError(errors.join(" "));
+    }
   }, []);
 
   useEffect(() => {
@@ -199,15 +300,16 @@ export function MessageComposer({
         setIsDragOver(false);
       } else if (event.type === "drop") {
         setIsDragOver(false);
-        const firstPath = event.paths[0];
-        if (firstPath) stageFilePath(firstPath);
+        if (event.paths.length > 0) {
+          void stageFilePaths(event.paths);
+        }
       }
     });
     return () => {
       cancelled = true;
       unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [stageFilePath]);
+  }, [stageFilePaths]);
 
   const resizeTextarea = useCallback(() => {
     const el = textareaRef.current;
@@ -228,9 +330,14 @@ export function MessageComposer({
     const result = extractPastedImageFile(e.clipboardData);
     if (!result) return;
     e.preventDefault();
+    if (sendingRef.current) return;
     setError(null);
     if (!result.ok) {
       setError(result.error);
+      return;
+    }
+    if (stagedAttachmentsRef.current.length >= MAX_STAGED_ATTACHMENTS) {
+      setError(`You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message.`);
       return;
     }
     try {
@@ -241,14 +348,44 @@ export function MessageComposer({
       }
       const bytes_base64 = encodeBytesToBase64(new Uint8Array(buffer));
       if (!mountedRef.current) return;
-      setAttachmentPath(null);
-      setPastedAttachment({
-        file_name: result.fileName,
-        mime_type: result.mimeType,
-        bytes_base64,
+      if (stagedAttachmentsRef.current.length >= MAX_STAGED_ATTACHMENTS) {
+        setError(`You can attach up to ${MAX_STAGED_ATTACHMENTS} files per message.`);
+        return;
+      }
+      const fileName = disambiguatePastedFileName(
+        result.fileName,
+        stagedAttachmentsRef.current.map((item) => item.fileName)
+      );
+      const previewUrl =
+        typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(result.file)
+          : null;
+      const id =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `paste-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const newItem: StagedAttachmentItem = {
+        id,
+        source: "pasted",
+        pastedAttachment: {
+          file_name: fileName,
+          mime_type: result.mimeType,
+          bytes_base64,
+        },
+        fileName,
+        sizeBytes: buffer.byteLength,
+        previewKind: "image",
+        previewUrl,
+      };
+      setStagedAttachments((prev) => {
+        if (prev.length >= MAX_STAGED_ATTACHMENTS) {
+          revokePreviewUrl(previewUrl);
+          return prev;
+        }
+        const next = [...prev, newItem];
+        stagedAttachmentsRef.current = next;
+        return next;
       });
-      setAttachmentName(result.fileName);
-      setAttachmentPreviewKind("image");
     } catch {
       if (mountedRef.current) {
         setError("Unable to read pasted image.");
@@ -274,10 +411,13 @@ export function MessageComposer({
   };
 
   const handlePickAttachment = async () => {
+    if (sendingRef.current) return;
     setError(null);
     try {
-      const selectedPath = await tauriClient.pickAttachmentFile();
-      if (selectedPath) stageFilePath(selectedPath);
+      const selectedPaths = await tauriClient.pickAttachmentFiles();
+      if (selectedPaths.length > 0) {
+        await stageFilePaths(selectedPaths);
+      }
     } catch (err) {
       setError(extractErrorMessage(err));
     }
@@ -296,11 +436,13 @@ export function MessageComposer({
   };
 
   const submitMessage = async () => {
+    if (sendingRef.current) return;
     setError(null);
     const trimmed = text.trim();
-    if (!trimmed && !hasAttachment) return;
+    const queueSnapshot = [...stagedAttachmentsRef.current];
+    if (!trimmed && queueSnapshot.length === 0) return;
 
-    if (!hasAttachment) {
+    if (queueSnapshot.length === 0) {
       // Optimistic text-only send: clear and unlock composer immediately.
       latestTextRef.current = "";
       setText("");
@@ -325,27 +467,47 @@ export function MessageComposer({
       return;
     }
 
+    sendingRef.current = true;
     setSending(true);
+    setSendingProgress({ current: 1, total: queueSnapshot.length });
     try {
-      await onSend(
-        trimmed || undefined,
-        attachmentPath ?? undefined,
-        pastedAttachment ?? undefined
-      );
-      latestTextRef.current = "";
-      setText("");
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-        textareaRef.current.style.overflowY = "hidden";
+      const result = await executeAttachmentBatchSend(queueSnapshot, trimmed, {
+        sendItem: onSend,
+        onProgress: (progress) => {
+          if (mountedRef.current) setSendingProgress(progress);
+        },
+        isMounted: () => mountedRef.current,
+        onItemCommitted: (item, i) => {
+          revokePreviewUrl(item.previewUrl);
+          const next = removeStagedAttachment(stagedAttachmentsRef.current, item.id);
+          stagedAttachmentsRef.current = next;
+          if (mountedRef.current) {
+            setStagedAttachments(next);
+          }
+          if (i === 0) {
+            latestTextRef.current = "";
+            if (mountedRef.current) {
+              setText("");
+              if (textareaRef.current) {
+                textareaRef.current.style.height = "auto";
+                textareaRef.current.style.overflowY = "hidden";
+              }
+              setMentionState(null);
+            }
+            onTypingChange(false);
+            flushDraftNow("");
+          }
+        },
+      });
+      if (!result.ok && mountedRef.current) {
+        setError(`Failed to send "${result.failedItem.fileName}": ${extractErrorMessage(result.error)}`);
       }
-      clearAttachment();
-      onTypingChange(false);
-      flushDraftNow("");
-      setMentionState(null);
-    } catch (err) {
-      setError(extractErrorMessage(err));
     } finally {
-      setSending(false);
+      sendingRef.current = false;
+      if (mountedRef.current) {
+        setSending(false);
+        setSendingProgress(null);
+      }
     }
   };
 
@@ -416,7 +578,11 @@ export function MessageComposer({
     if (
       e.key === "ArrowUp" &&
       onEditLastMessage &&
-      shouldTriggerEditLastMessage(text, Boolean(mentionState && mentionCandidates.length > 0))
+      shouldTriggerEditLastMessage(
+        text,
+        Boolean(mentionState && mentionCandidates.length > 0),
+        hasAttachment
+      )
     ) {
       e.preventDefault();
       onEditLastMessage();
@@ -439,7 +605,7 @@ export function MessageComposer({
       } else if (action === "clear_attachment") {
         e.preventDefault();
         e.stopPropagation();
-        clearAttachment();
+        clearAttachments();
       }
       // action === "none": let Escape propagate (e.g. to close an unrelated modal).
     }
@@ -491,7 +657,7 @@ export function MessageComposer({
       {isDragOver && (
         <div className="animate-fade-in absolute inset-1 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-surface)]/95 text-xs font-medium text-[var(--accent-text)] pointer-events-none">
           <Paperclip className="w-3.5 h-3.5" />
-          Drop to attach a file (up to 50 MB)
+          Drop to attach files (up to 10 files, 50 MB each)
         </div>
       )}
       {replyingTo && (
@@ -528,26 +694,85 @@ export function MessageComposer({
         </div>
       )}
 
-      {attachmentName && (
-        <div className="animate-slide-up-fade mb-2 inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)]/15 text-xs text-[var(--accent-text)]">
-          <span className="w-8 h-8 rounded-md bg-[var(--accent-primary)]/20 flex items-center justify-center shrink-0">
-            {attachmentPreviewKind === "video" ? (
-              <Film className="w-4 h-4" />
-            ) : attachmentPreviewKind === "image" ? (
-              <ImageIcon className="w-4 h-4" />
-            ) : (
-              <Paperclip className="w-4 h-4" />
-            )}
-          </span>
-          <span className="truncate max-w-xs">{attachmentName}</span>
-          <button
-            type="button"
-            onClick={clearAttachment}
-            className="hover:text-[var(--text-primary)] transition-colors"
-            title="Remove attachment"
+      {stagedAttachments.length > 0 && (
+        <div className="animate-slide-up-fade mb-2 space-y-1.5">
+          {(stagedAttachments.length >= 2 || sendingProgress) && (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span>
+                {sendingProgress ? (
+                  <span role="status" className="font-medium text-[var(--accent-text)]">
+                    Sending {sendingProgress.current} of {sendingProgress.total}...
+                  </span>
+                ) : (
+                  `${stagedAttachments.length} of ${MAX_STAGED_ATTACHMENTS} files staged`
+                )}
+              </span>
+              {stagedAttachments.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={clearAttachments}
+                  disabled={sending}
+                  aria-label="Clear all staged attachments"
+                  className="text-[11px] font-medium text-[var(--accent-text)] hover:underline disabled:opacity-40"
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+          )}
+          <div
+            role="list"
+            aria-label="Staged attachments"
+            className="flex items-center gap-2 overflow-x-auto pb-1"
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
+            {stagedAttachments.map((item) => (
+              <div
+                key={item.id}
+                role="listitem"
+                className="flex items-center gap-2 pl-1.5 pr-2 py-1.5 rounded-lg bg-[var(--accent-primary)]/15 text-xs text-[var(--accent-text)] shrink-0 max-w-[230px]"
+              >
+                {item.previewUrl ? (
+                  <img
+                    src={item.previewUrl}
+                    alt={item.fileName}
+                    onError={() => handleThumbnailError(item.id)}
+                    className="w-10 h-10 rounded-md object-cover bg-[var(--bg-canvas)] shrink-0"
+                  />
+                ) : (
+                  <span className="w-10 h-10 rounded-md bg-[var(--accent-primary)]/20 flex flex-col items-center justify-center shrink-0 px-1">
+                    {item.previewKind === "video" ? (
+                      <Film className="w-4 h-4" />
+                    ) : item.previewKind === "image" ? (
+                      <ImageIcon className="w-4 h-4" />
+                    ) : (
+                      <Paperclip className="w-4 h-4" />
+                    )}
+                    {item.previewKind !== "image" && (
+                      <span className="text-[9px] font-semibold uppercase leading-none mt-0.5 truncate max-w-full">
+                        {getAttachmentExtensionBadge(item.fileName)}
+                      </span>
+                    )}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">{item.fileName}</p>
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    {formatAttachmentSize(item.sizeBytes)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeAttachment(item.id)}
+                  disabled={sending}
+                  aria-label={`Remove ${item.fileName}`}
+                  title={`Remove ${item.fileName}`}
+                  className="p-0.5 rounded hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -622,9 +847,10 @@ export function MessageComposer({
         <button
           type="button"
           onClick={() => void handlePickAttachment()}
-          className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)] active:scale-95 transition-all duration-150"
-          aria-label="Attach file (up to 50 MB)"
-          title="Attach file (up to 50 MB)"
+          disabled={sending}
+          className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)] active:scale-95 disabled:opacity-40 transition-all duration-150"
+          aria-label="Attach files (up to 50 MB each)"
+          title="Attach files (up to 50 MB each)"
         >
           <Paperclip className="w-4 h-4" />
         </button>

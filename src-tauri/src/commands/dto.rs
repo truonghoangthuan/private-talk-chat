@@ -146,6 +146,15 @@ pub struct MediaAttachmentDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagedAttachmentPreviewDto {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub mime_type: String,
+    pub kind: AttachmentKind,
+    pub thumbnail_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeenReceiptDto {
     pub user_id: String,
     pub username: String,

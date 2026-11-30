@@ -89,6 +89,14 @@ export interface PastedAttachmentInput {
   bytes_base64: string;
 }
 
+export interface StagedAttachmentPreviewDto {
+  file_name: string;
+  size_bytes: number;
+  mime_type: string;
+  kind: AttachmentKind;
+  thumbnail_data_url: string | null;
+}
+
 export interface SeenReceiptDto {
   user_id: string;
   username: string;
