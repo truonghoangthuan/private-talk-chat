@@ -23,22 +23,28 @@ pub async fn contact_add_by_username_core(
 
     let presence = state.realtime.get_user_presence(target.id);
     let is_online = presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline;
-    Ok(ContactRequestResultDto {
-        status: if accepted {
-            ContactRequestStatus::Accepted
+        let last_active_at = if is_online {
+            None
         } else {
-            ContactRequestStatus::Pending
-        },
-        contact: ContactDto {
-            id: target.id.to_string(),
-            username: target.username,
-            display_name: target.display_name,
-            avatar_url,
-            is_online,
-            availability: presence.availability,
-            status_note: presence.status_note,
-        },
-    })
+            state.realtime.resolve_peer_last_active(target.id, Some(&target))
+        };
+        Ok(ContactRequestResultDto {
+            status: if accepted {
+                ContactRequestStatus::Accepted
+            } else {
+                ContactRequestStatus::Pending
+            },
+            contact: ContactDto {
+                id: target.id.to_string(),
+                username: target.username,
+                display_name: target.display_name,
+                avatar_url,
+                is_online,
+                availability: presence.availability,
+                status_note: presence.status_note,
+                last_active_at,
+            },
+        })
 }
 
 pub async fn contact_list_core(state: &AppState) -> Result<Vec<ContactDto>, AppError> {
@@ -54,6 +60,11 @@ pub async fn contact_list_core(state: &AppState) -> Result<Vec<ContactDto>, AppE
         let avatar_url = resolve_avatar_url(&row.avatar_path);
         let presence = state.realtime.get_user_presence(row.id);
         let is_online = presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline;
+        let last_active_at = if is_online {
+            None
+        } else {
+            state.realtime.resolve_peer_last_active(row.id, Some(&row))
+        };
         contacts.push(ContactDto {
             id: row.id.to_string(),
             username: row.username,
@@ -62,6 +73,7 @@ pub async fn contact_list_core(state: &AppState) -> Result<Vec<ContactDto>, AppE
             is_online,
             availability: presence.availability,
             status_note: presence.status_note,
+            last_active_at,
         });
     }
     contacts.sort_by(|a, b| a.display_name.cmp(&b.display_name));

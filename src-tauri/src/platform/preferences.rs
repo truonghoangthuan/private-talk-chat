@@ -31,6 +31,10 @@ pub struct DesktopPreferences {
     pub send_read_receipts: bool,
     #[serde(default = "default_true")]
     pub show_typing_indicators: bool,
+    #[serde(default = "default_true")]
+    pub generate_link_previews: bool,
+    #[serde(default = "default_true")]
+    pub share_last_active: bool,
     #[serde(default)]
     pub conversation_alert_modes_by_user: HashMap<Uuid, HashMap<Uuid, ConversationAlertMode>>,
     #[serde(default)]
@@ -54,6 +58,8 @@ impl Default for DesktopPreferences {
             launch_at_startup: false,
             send_read_receipts: true,
             show_typing_indicators: true,
+            generate_link_previews: true,
+            share_last_active: true,
             conversation_alert_modes_by_user: HashMap::new(),
             archived_conversations_by_user: HashMap::new(),
             timed_mutes_by_user: HashMap::new(),

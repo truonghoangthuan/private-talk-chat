@@ -173,6 +173,8 @@ pub async fn auth_register_core(
         avatar_path: None,
         public_enc_key: keys.x25519_public.to_vec(),
         public_sign_key: keys.ed25519_public.to_vec(),
+        share_last_active: true,
+        last_active_at: Some(now),
         created_at: now,
         updated_at: now,
     };
@@ -222,6 +224,7 @@ pub async fn auth_register_core(
         outbox: Vec::new(),
         my_availability: crate::platform::dpapi::AvailabilityStatus::Available,
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids,
         timed_mutes,
@@ -241,6 +244,19 @@ pub async fn auth_register_core(
     .await
     .map_err(|_| AppError::new("DPAPI_ERROR", "DPAPI save task failed"))??;
     tracing::info!(user_id = %profile.id, "Registered new account and sealed DPAPI session");
+
+    let share_last = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .share_last_active;
+    let _ = state
+        .supabase
+        .rpc_set_last_active_sharing(&tokens.access_token, profile.id, share_last)
+        .await;
+    state
+        .realtime
+        .set_share_last_active(profile.id, share_last);
 
     Ok(profile_to_dto(&profile))
 }
@@ -310,6 +326,7 @@ pub async fn auth_login_core(
         outbox: Vec::new(),
         my_availability: crate::platform::dpapi::AvailabilityStatus::Available,
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids,
         timed_mutes,
@@ -329,6 +346,19 @@ pub async fn auth_login_core(
     .await
     .map_err(|_| AppError::new("DPAPI_ERROR", "DPAPI save task failed"))??;
     tracing::info!(user_id = %profile.id, "Authenticated and sealed DPAPI session");
+
+    let share_last = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .share_last_active;
+    let _ = state
+        .supabase
+        .rpc_set_last_active_sharing(&tokens.access_token, profile.id, share_last)
+        .await;
+    state
+        .realtime
+        .set_share_last_active(profile.id, share_last);
 
     Ok(profile_to_dto(&profile))
 }
@@ -373,6 +403,7 @@ fn unauthenticated_restore_dto() -> SessionRestoreDto {
         conversation_alert_modes: HashMap::new(),
         my_availability: crate::platform::dpapi::AvailabilityStatus::Offline,
         my_status_note: None,
+        my_status_expires_at: None,
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         bookmarked_message_ids: Vec::new(),
@@ -389,6 +420,7 @@ fn locked_restore_dto(username: String, display_name: String) -> SessionRestoreD
         conversation_alert_modes: HashMap::new(),
         my_availability: crate::platform::dpapi::AvailabilityStatus::Away,
         my_status_note: None,
+        my_status_expires_at: None,
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         bookmarked_message_ids: Vec::new(),
@@ -412,6 +444,7 @@ fn unlocked_restore_dto(
         conversation_alert_modes: alert_modes_dto(restored),
         my_availability: restored.my_availability,
         my_status_note: restored.my_status_note.clone(),
+        my_status_expires_at: restored.my_status_expires_at,
         archived_conversation_ids: restored
             .archived_conversation_ids
             .iter()
@@ -573,11 +606,37 @@ pub async fn auth_restore_session_state_core(
     let uid = restored.user_id;
     *state.session.lock().expect("session mutex") = Some(restored);
     let _ = super::reconcile_expired_timed_mutes(state, uid, chrono::Utc::now()).await;
+    let _ = super::realtime::reconcile_expired_status(state, uid, chrono::Utc::now()).await;
+    let share_last = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .share_last_active;
+    state.realtime.set_share_last_active(uid, share_last);
+    if let Ok(sess_now) = state.active_session() {
+        let _ = state
+            .supabase
+            .rpc_set_last_active_sharing(&sess_now.supabase_access_token, uid, share_last)
+            .await;
+    }
     let final_sess = state.active_session().unwrap_or_else(|_| unreachable!());
     Ok(unlocked_restore_dto(&final_sess, res.profile.unwrap()))
 }
 
 pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
+    if let Ok(sess) = state.active_session() {
+        let share_last = state
+            .preferences
+            .lock()
+            .expect("preferences mutex")
+            .share_last_active;
+        if share_last {
+            let _ = state
+                .supabase
+                .rpc_touch_last_active(&sess.supabase_access_token, sess.user_id)
+                .await;
+        }
+    }
     state.realtime.disconnect();
     state.clear_ephemeral_caches();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
@@ -1008,7 +1067,24 @@ pub async fn auth_unlock_session_core(
 
     let updated_session = state.active_session().unwrap_or(current);
     let _ = super::reconcile_expired_timed_mutes(state, updated_session.user_id, chrono::Utc::now()).await;
+    let _ = super::realtime::reconcile_expired_status(state, updated_session.user_id, chrono::Utc::now()).await;
     let updated_session = state.active_session().unwrap_or(updated_session);
+    let share_last = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .share_last_active;
+    state
+        .realtime
+        .set_share_last_active(updated_session.user_id, share_last);
+    let _ = state
+        .supabase
+        .rpc_set_last_active_sharing(
+            &updated_session.supabase_access_token,
+            updated_session.user_id,
+            share_last,
+        )
+        .await;
     state.realtime.set_local_presence(
         updated_session.user_id,
         updated_session.my_availability,

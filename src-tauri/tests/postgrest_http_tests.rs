@@ -236,6 +236,7 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         reply_to_message_id: None,
         is_forwarded: false,
         poll: None,
+        link_preview: None,
     };
     let parent_enc = encrypt_and_sign_message(
         cid,
@@ -351,6 +352,7 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: Default::default(),
@@ -363,6 +365,8 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         avatar_path: None,
         public_enc_key: id_keys.x25519_public.to_vec(),
         public_sign_key: id_keys.ed25519_public.to_vec(),
+        share_last_active: true,
+        last_active_at: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     });
@@ -526,6 +530,7 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: Default::default(),
@@ -720,6 +725,7 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: Default::default(),

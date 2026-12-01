@@ -75,6 +75,10 @@ impl SupabaseConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileRow {
     pub id: Uuid,
@@ -83,6 +87,10 @@ pub struct ProfileRow {
     pub avatar_path: Option<String>,
     pub public_enc_key: Vec<u8>,
     pub public_sign_key: Vec<u8>,
+    #[serde(default = "default_true")]
+    pub share_last_active: bool,
+    #[serde(default)]
+    pub last_active_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -117,6 +125,20 @@ pub struct ConversationRow {
     pub current_epoch: i32,
     #[serde(default)]
     pub needs_rekey: bool,
+    #[serde(default)]
+    pub avatar_path: Option<String>,
+    #[serde(default)]
+    pub topic_epoch: Option<i32>,
+    #[serde(default)]
+    pub topic_updated_by: Option<Uuid>,
+    #[serde(default)]
+    pub topic_nonce: Option<Vec<u8>>,
+    #[serde(default)]
+    pub topic_ciphertext: Option<Vec<u8>>,
+    #[serde(default)]
+    pub topic_signature: Option<Vec<u8>>,
+    #[serde(default)]
+    pub topic_updated_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

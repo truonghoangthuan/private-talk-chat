@@ -8,6 +8,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::PlatformError;
+use crate::crypto::aead::LinkPreviewMetadata;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -75,6 +76,8 @@ pub struct OutboxEntry {
     #[serde(default)]
     pub has_pasted_attachment: bool,
     pub reply_to_message_id: Option<Uuid>,
+    #[serde(default)]
+    pub link_preview: Option<LinkPreviewMetadata>,
     pub status: OutboxStatus,
     pub error_message: Option<String>,
     #[serde(default)]
@@ -111,6 +114,8 @@ pub struct DpapiProtectedSession {
     pub my_availability: AvailabilityStatus,
     #[serde(default)]
     pub my_status_note: Option<String>,
+    #[serde(default)]
+    pub my_status_expires_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub saved_bookmarks: Vec<SavedBookmarkEntry>,
     #[serde(default)]
@@ -151,12 +156,23 @@ impl Drop for DpapiProtectedSession {
             if let Some(ref mut err) = entry.error_message {
                 err.zeroize();
             }
+            if let Some(ref mut lp) = entry.link_preview {
+                lp.url.zeroize();
+                lp.title.zeroize();
+                if let Some(ref mut desc) = lp.description {
+                    desc.zeroize();
+                }
+                if let Some(ref mut site) = lp.site_name {
+                    site.zeroize();
+                }
+            }
         }
         self.outbox.clear();
         self.my_availability = AvailabilityStatus::Available;
         if let Some(ref mut note) = self.my_status_note {
             note.zeroize();
         }
+        self.my_status_expires_at = None;
         for bookmark in &mut self.saved_bookmarks {
             bookmark.sender_display_name.zeroize();
             if let Some(ref mut preview) = bookmark.text_preview {

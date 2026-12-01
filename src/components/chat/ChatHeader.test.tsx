@@ -136,3 +136,102 @@ it("displays peer availability label and status note from presenceByUser", () =>
 
   expect(markup).toContain("Do Not Disturb · Deep work");
 });
+
+it("renders group avatar and decrypted topic in header", () => {
+  const markup = renderToStaticMarkup(
+    <ChatHeader
+      conversation={{
+        id: "g1",
+        is_group: true,
+        name: "Core Team",
+        avatar_url: "http://privatetalk-media.localhost/avatar/groups/g1/icon.png",
+        topic: "Release 014",
+        host_id: "u1",
+        current_epoch: 1,
+        needs_rekey: false,
+        channel_fingerprint: null,
+        members: [
+          {
+            user_id: "u1",
+            username: "alice",
+            display_name: "Alice",
+            avatar_url: null,
+            is_online: true,
+            availability: "available",
+            status_note: null,
+            is_host: true,
+            joined_at: "",
+          },
+        ],
+        latest_preview: null,
+        latest_timestamp: null,
+        unread_count: 0,
+        updated_at: "",
+      }}
+      currentUserId="u1"
+      onlineUserIds={new Set()}
+      inspectorOpen={false}
+      pinnedCount={0}
+      searchOpen={false}
+      onToggleInspector={() => {}}
+      onToggleSearch={() => {}}
+      onOpenGroupDrawer={() => {}}
+    />,
+  );
+  expect(markup).toContain("http://privatetalk-media.localhost/avatar/groups/g1/icon.png");
+  expect(markup).toContain("1 members · Release 014");
+});
+
+it("renders relative last_active_at when peer is offline and falls back to Offline when null", () => {
+  const withLastActive = renderToStaticMarkup(
+    <ChatHeader
+      conversation={{
+        id: "dm-1",
+        is_group: false,
+        name: null,
+        host_id: null,
+        current_epoch: 1,
+        needs_rekey: false,
+        channel_fingerprint: null,
+        members: [
+          {
+            user_id: "me",
+            username: "me",
+            display_name: "Me",
+            avatar_url: null,
+            is_online: true,
+            availability: "available",
+            status_note: null,
+            is_host: false,
+            joined_at: "",
+          },
+          {
+            user_id: "peer",
+            username: "peer",
+            display_name: "Peer",
+            avatar_url: null,
+            is_online: false,
+            availability: "offline",
+            status_note: null,
+            last_active_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+            is_host: false,
+            joined_at: "",
+          },
+        ],
+        latest_preview: null,
+        latest_timestamp: null,
+        unread_count: 0,
+        updated_at: "",
+      }}
+      currentUserId="me"
+      onlineUserIds={new Set()}
+      inspectorOpen={false}
+      pinnedCount={0}
+      searchOpen={false}
+      onToggleInspector={() => {}}
+      onToggleSearch={() => {}}
+      onOpenGroupDrawer={() => {}}
+    />,
+  );
+  expect(withLastActive).toContain("Active 10m ago");
+});

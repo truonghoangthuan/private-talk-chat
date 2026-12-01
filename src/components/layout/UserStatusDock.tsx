@@ -1,16 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Keyboard, Lock, Moon, Settings, Sun } from "lucide-react";
-import { getPresenceMeta } from "../../lib/conversations";
+import {
+  computeStatusExpiryTimestamp,
+  formatStatusExpiryRemaining,
+  getPresenceMeta,
+  type StatusExpiryPreset,
+} from "../../lib/conversations";
 import type { AvailabilityStatus, UserProfileDto } from "../../lib/types";
 
 const SELECTABLE_STATUSES: AvailabilityStatus[] = ["available", "busy", "dnd", "away"];
+
+const EXPIRY_PRESETS: Array<{ value: StatusExpiryPreset; label: string }> = [
+  { value: "30m", label: "30 minutes" },
+  { value: "1h", label: "1 hour" },
+  { value: "4h", label: "4 hours" },
+  { value: "today", label: "Today" },
+  { value: "never", label: "Don't clear" },
+];
 
 interface UserStatusDockProps {
   user: UserProfileDto;
   darkMode: boolean;
   myAvailability?: AvailabilityStatus;
   myStatusNote?: string | null;
-  onChangePresence?: (availability: AvailabilityStatus, statusNote: string | null) => Promise<void>;
+  myStatusExpiresAt?: string | null;
+  onChangePresence?: (
+    availability: AvailabilityStatus,
+    statusNote: string | null,
+    expiresAt?: string | null
+  ) => Promise<void>;
   onToggleDarkMode: () => void;
   onLockSession: () => void;
   onOpenShortcuts: () => void;
@@ -22,6 +40,7 @@ export function UserStatusDock({
   darkMode,
   myAvailability = "available",
   myStatusNote = null,
+  myStatusExpiresAt = null,
   onChangePresence,
   onToggleDarkMode,
   onLockSession,
@@ -31,6 +50,7 @@ export function UserStatusDock({
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const [draftNote, setDraftNote] = useState(myStatusNote ?? "");
+  const [expiryPreset, setExpiryPreset] = useState<StatusExpiryPreset>("never");
   const [savingStatus, setSavingStatus] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -55,13 +75,22 @@ export function UserStatusDock({
   }, [statusOpen]);
 
   const presenceMeta = getPresenceMeta(myAvailability);
+  const remainingExpiry = formatStatusExpiryRemaining(myStatusExpiresAt);
 
-  const applyPresence = async (nextAvailability: AvailabilityStatus, nextNote: string | null) => {
+  const applyPresence = async (
+    nextAvailability: AvailabilityStatus,
+    nextNote: string | null,
+    nextPreset: StatusExpiryPreset = expiryPreset
+  ) => {
     if (!onChangePresence) return;
     setStatusError(null);
     setSavingStatus(true);
     try {
-      await onChangePresence(nextAvailability, nextNote);
+      const expiresAt =
+        nextAvailability === "available" && !nextNote
+          ? null
+          : computeStatusExpiryTimestamp(nextPreset);
+      await onChangePresence(nextAvailability, nextNote, expiresAt);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : "Failed to update status");
     } finally {
@@ -142,6 +171,39 @@ export function UserStatusDock({
                 </button>
               )}
             </div>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <label
+                htmlFor="status-expiry-select"
+                className="text-[10px] text-[var(--text-muted)]"
+              >
+                Clear after
+              </label>
+              <select
+                id="status-expiry-select"
+                aria-label="Clear status after"
+                value={expiryPreset}
+                disabled={savingStatus}
+                onChange={(e) => {
+                  const preset = e.target.value as StatusExpiryPreset;
+                  setExpiryPreset(preset);
+                  if (myAvailability !== "available" || myStatusNote) {
+                    void applyPresence(myAvailability, draftNote.trim() || null, preset);
+                  }
+                }}
+                className="px-1.5 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              >
+                {EXPIRY_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {remainingExpiry && (
+              <p className="text-[10px] text-[var(--accent-text)] font-medium">
+                Clears in {remainingExpiry}
+              </p>
+            )}
             <p className="text-[10px] text-[var(--text-muted)]">
               Visible to contacts &amp; group members
             </p>

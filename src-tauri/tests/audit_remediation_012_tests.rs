@@ -444,6 +444,8 @@ async fn us2_login_clears_caches_recovery_preserves_outbox_and_mentions_only_per
         avatar_path: None,
         public_enc_key: vec![0u8; 32],
         public_sign_key: vec![0u8; 32],
+        share_last_active: true,
+        last_active_at: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     });
@@ -736,6 +738,7 @@ async fn us4_global_search_caps_at_200_and_message_remove_returns_wiped_dto() {
                 reply_to_message_id: None,
                 is_forwarded: false,
                 poll: None,
+                link_preview: None,
             };
             let enc = encrypt_and_sign_message(
                 cid,

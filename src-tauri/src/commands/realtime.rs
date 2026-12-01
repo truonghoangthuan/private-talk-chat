@@ -18,11 +18,13 @@ use super::{
 pub fn emit_presence_changed<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
     let ids = state.realtime.online_user_ids();
     let presence_by_user = state.realtime.presence_map();
+    let last_active_by_user = state.realtime.last_active_map();
     let _ = app.emit(
         "realtime:presence_changed",
         serde_json::json!({
             "online_user_ids": ids,
             "presence_by_user": presence_by_user,
+            "last_active_by_user": last_active_by_user,
         }),
     );
 }
@@ -31,6 +33,15 @@ pub async fn presence_set_status_core(
     state: &AppState,
     availability: AvailabilityStatus,
     status_note: Option<String>,
+) -> Result<PresenceInfoDto, AppError> {
+    presence_set_status_with_expiry_core(state, availability, status_note, None).await
+}
+
+pub async fn presence_set_status_with_expiry_core(
+    state: &AppState,
+    availability: AvailabilityStatus,
+    status_note: Option<String>,
+    expires_at: Option<String>,
 ) -> Result<PresenceInfoDto, AppError> {
     let sess = state.ensure_active_session().await?;
     if availability == AvailabilityStatus::Offline {
@@ -62,11 +73,34 @@ pub async fn presence_set_status_core(
         None => None,
     };
 
+    let mut parsed_expiry = match expires_at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let dt = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| {
+                    AppError::new("INVALID_STATUS_EXPIRY", "Invalid status expiration timestamp.")
+                })?
+                .with_timezone(&chrono::Utc);
+            if dt <= chrono::Utc::now() {
+                return Err(AppError::new(
+                    "INVALID_STATUS_EXPIRY",
+                    "Status expiration must be in the future.",
+                ));
+            }
+            Some(dt)
+        }
+        None => None,
+    };
+
+    if availability == AvailabilityStatus::Available && sanitized_note.is_none() {
+        parsed_expiry = None;
+    }
+
     let note_for_session = sanitized_note.clone();
     state
         .mutate_session_for_user(sess.user_id, move |cur| {
             cur.my_availability = availability;
             cur.my_status_note = note_for_session;
+            cur.my_status_expires_at = parsed_expiry;
         })
         .await?;
 
@@ -77,7 +111,36 @@ pub async fn presence_set_status_core(
     Ok(PresenceInfoDto {
         availability,
         status_note: sanitized_note,
+        status_expires_at: parsed_expiry,
+        last_active_at: None,
     })
+}
+
+pub async fn reconcile_expired_status(
+    state: &AppState,
+    user_id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<bool, AppError> {
+    let expired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let expired_ref = std::sync::Arc::clone(&expired);
+    state
+        .mutate_session_for_user(user_id, move |cur| {
+            if cur.my_status_expires_at.is_some_and(|exp| now >= exp) {
+                cur.my_availability = AvailabilityStatus::Available;
+                cur.my_status_note = None;
+                cur.my_status_expires_at = None;
+                expired_ref.store(true, Ordering::SeqCst);
+            }
+        })
+        .await?;
+
+    if expired.load(Ordering::SeqCst) {
+        state
+            .realtime
+            .set_local_presence(user_id, AvailabilityStatus::Available, None);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[tauri::command]
@@ -86,8 +149,11 @@ pub async fn presence_set_status<R: Runtime>(
     state: tauri::State<'_, AppState>,
     availability: AvailabilityStatus,
     status_note: Option<String>,
+    expires_at: Option<String>,
 ) -> Result<PresenceInfoDto, AppError> {
-    let res = presence_set_status_core(&state, availability, status_note).await?;
+    let res =
+        presence_set_status_with_expiry_core(&state, availability, status_note, expires_at)
+            .await?;
     emit_presence_changed(&app, &state);
     Ok(res)
 }
@@ -97,6 +163,14 @@ pub fn connect_realtime_for_session<R: Runtime>(
     state: &AppState,
     sess: &DpapiProtectedSession,
 ) {
+    let share_last = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .share_last_active;
+    state
+        .realtime
+        .set_share_last_active(sess.user_id, share_last);
     state.realtime.set_local_presence(
         sess.user_id,
         sess.my_availability,

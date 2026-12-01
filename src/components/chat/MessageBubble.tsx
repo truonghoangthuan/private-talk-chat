@@ -14,7 +14,9 @@ import {
   getMessageCopyText,
   messageMentionsUser,
   resolveMessageBubbleEscapeAction,
+  resolveMessageDeliveryState,
   shouldSubmitMessageEditOnKeyDown,
+  shouldTriggerDoubleClickReply,
 } from "../../lib/ui-polish";
 import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 import { FormattedMessageText } from "./FormattedMessageText";
@@ -373,6 +375,30 @@ export const MessageBubble = memo(function MessageBubble({
   ];
 
   const isOutbox = Boolean(message.outboxStatus);
+  const deliveryState = resolveMessageDeliveryState(message, isOwn);
+
+  const handleBubbleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    const hasInteractiveAncestor = Boolean(
+      target?.closest(
+        "[data-no-dblclick-reply], a, button, input, textarea, select, code, pre, img, video, audio"
+      )
+    );
+    const selectedText =
+      typeof window !== "undefined" ? window.getSelection()?.toString() ?? "" : "";
+    if (
+      shouldTriggerDoubleClickReply({
+        message,
+        editing,
+        selectionMode,
+        targetTagName: target?.tagName ?? null,
+        hasInteractiveAncestor,
+        selectedText,
+      })
+    ) {
+      onReply(message);
+    }
+  };
 
   return (
     <div
@@ -552,6 +578,7 @@ export const MessageBubble = memo(function MessageBubble({
         )}
 
         <div
+          onDoubleClick={handleBubbleDoubleClick}
           className={`rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] border transition-shadow ${
             isOwn
               ? "bg-[var(--bg-bubble)] text-white border-[var(--border-hairline)]"
@@ -642,8 +669,52 @@ export const MessageBubble = memo(function MessageBubble({
                   text={message.text}
                   searchQuery={searchQuery}
                   isOwn={isOwn}
+                  jumbo={
+                    message.status === "verified" &&
+                    !message.is_removed &&
+                    !message.attachment &&
+                    !message.poll
+                  }
                 />
               )}
+              {message.status === "verified" &&
+                !message.is_removed &&
+                message.link_preview && (
+                  <a
+                    href={message.link_preview.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-no-dblclick-reply="true"
+                    onClick={(e) => e.stopPropagation()}
+                    className={`mt-2 block rounded-xl border px-3 py-2 text-left transition-colors ${
+                      isOwn
+                        ? "bg-black/20 border-white/20 hover:bg-black/30 text-white"
+                        : "bg-[var(--bg-canvas)]/70 border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {message.link_preview.site_name && (
+                      <div
+                        className={`text-[10px] font-semibold uppercase tracking-wider truncate ${
+                          isOwn ? "text-white/75" : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {message.link_preview.site_name}
+                      </div>
+                    )}
+                    <div className="text-xs font-semibold line-clamp-2">
+                      {message.link_preview.title}
+                    </div>
+                    {message.link_preview.description && (
+                      <div
+                        className={`mt-0.5 text-[11px] line-clamp-2 ${
+                          isOwn ? "text-white/80" : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {message.link_preview.description}
+                      </div>
+                    )}
+                  </a>
+                )}
               {message.poll && (() => {
                 const poll = message.poll;
                 const canClose =
@@ -994,7 +1065,10 @@ export const MessageBubble = memo(function MessageBubble({
       )}
 
       {message.reactions.length > 0 && (
-        <div className={`mt-1.5 flex flex-wrap items-center gap-1 ${!isOwn ? "ml-9" : ""}`}>
+        <div
+          data-no-dblclick-reply="true"
+          className={`mt-1.5 flex flex-wrap items-center gap-1 ${!isOwn ? "ml-9" : ""}`}
+        >
           {message.reactions.map((r) => {
             const reactorText = formatReactionTooltip(r.reactors ?? [], currentUserId);
             return (
@@ -1028,9 +1102,25 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
       )}
 
-      {(!isGroupedWithNext || message.is_edited || message.is_pinned || mentionsMe || message.seen_by.length > 0 || message.pending || message.outboxStatus) && (
+      {(!isGroupedWithNext ||
+        message.is_edited ||
+        message.is_pinned ||
+        mentionsMe ||
+        deliveryState !== null ||
+        message.seen_by.length > 0 ||
+        message.pending ||
+        message.outboxStatus) && (
         <div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
           {!isGroupedWithNext && <span title={fullTimestamp}>{timestampDisplay}</span>}
+          {deliveryState === "sent" && (
+            <span
+              className="inline-flex items-center gap-0.5 text-[var(--text-muted)] opacity-85"
+              title="Sent"
+            >
+              <Check className="w-3 h-3" />
+              <span>Sent</span>
+            </span>
+          )}
           {message.outboxStatus === "queued" && <span className="italic opacity-80">Queued (offline)</span>}
           {message.outboxStatus === "sending" && <span className="italic opacity-80">Sending...</span>}
           {message.outboxStatus === "failed" && (

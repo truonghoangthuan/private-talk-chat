@@ -48,6 +48,8 @@ import {
   loadClockFormatPreference,
   QUICK_EMOJIS,
   recordRecentEmoji,
+  resolveMessageDeliveryState,
+  shouldTriggerDoubleClickReply,
   resolveComposerEscapeAction,
   resolveMessageBubbleEscapeAction,
   saveManuallyUnreadConversationIds,
@@ -3486,5 +3488,106 @@ describe("per-user conversation alert mode persistence", () => {
     expect(prefs.launch_at_startup).toBe(false);
     expect(prefs.send_read_receipts).toBe(true);
     expect(prefs.show_typing_indicators).toBe(true);
+  });
+
+  it("resolves message delivery states (queued | sending | failed | sent | seen | null)", () => {
+    expect(resolveMessageDeliveryState(makeMsg({ outboxStatus: "queued" }), true)).toBe("queued");
+    expect(resolveMessageDeliveryState(makeMsg({ outboxStatus: "sending" }), true)).toBe("sending");
+    expect(resolveMessageDeliveryState(makeMsg({ outboxStatus: "failed" }), true)).toBe("failed");
+    expect(resolveMessageDeliveryState(makeMsg({ pending: true }), true)).toBe("sending");
+    expect(resolveMessageDeliveryState(makeMsg({ seen_by: [] }), true)).toBe("sent");
+    expect(
+      resolveMessageDeliveryState(
+        makeMsg({
+          seen_by: [
+            {
+              user_id: "u2",
+              username: "bob",
+              display_name: "Bob",
+              avatar_url: null,
+              seen_at: "2026-11-30T12:01:00Z",
+            },
+          ],
+        }),
+        true
+      )
+    ).toBe("seen");
+    expect(resolveMessageDeliveryState(makeMsg({ status: "verification_failed" }), true)).toBeNull();
+    expect(resolveMessageDeliveryState(makeMsg({ is_removed: true }), true)).toBeNull();
+    expect(resolveMessageDeliveryState(makeMsg({ seen_by: [] }), false)).toBeNull();
+  });
+
+  it("guards double-click reply against interactive targets, code blocks, selection, and non-verified states", () => {
+    const verified = makeMsg();
+    expect(
+      shouldTriggerDoubleClickReply({
+        message: verified,
+        editing: false,
+        selectionMode: false,
+        targetTagName: "P",
+        hasInteractiveAncestor: false,
+        selectedText: "",
+      })
+    ).toBe(true);
+    expect(
+      shouldTriggerDoubleClickReply({
+        message: verified,
+        editing: false,
+        selectionMode: false,
+        targetTagName: "A",
+        hasInteractiveAncestor: false,
+        selectedText: "",
+      })
+    ).toBe(false);
+    expect(
+      shouldTriggerDoubleClickReply({
+        message: verified,
+        editing: false,
+        selectionMode: false,
+        targetTagName: "CODE",
+        hasInteractiveAncestor: true,
+        selectedText: "",
+      })
+    ).toBe(false);
+    expect(
+      shouldTriggerDoubleClickReply({
+        message: verified,
+        editing: false,
+        selectionMode: false,
+        targetTagName: "DIV",
+        hasInteractiveAncestor: false,
+        selectedText: "selected text",
+      })
+    ).toBe(false);
+    expect(
+      shouldTriggerDoubleClickReply({
+        message: makeMsg({ status: "verification_failed" }),
+        editing: false,
+        selectionMode: false,
+        targetTagName: "DIV",
+        hasInteractiveAncestor: false,
+        selectedText: "",
+      })
+    ).toBe(false);
+    expect(
+      shouldTriggerDoubleClickReply({
+        message: makeMsg({ is_removed: true }),
+        editing: false,
+        selectionMode: false,
+        targetTagName: "DIV",
+        hasInteractiveAncestor: false,
+        selectedText: "",
+      })
+    ).toBe(false);
+    expect(
+      shouldTriggerDoubleClickReply({
+        message: makeMsg({ pending: true }),
+        editing: false,
+        selectionMode: false,
+        targetTagName: "DIV",
+        hasInteractiveAncestor: false,
+        selectedText: "",
+      })
+    ).toBe(false);
   });
 });

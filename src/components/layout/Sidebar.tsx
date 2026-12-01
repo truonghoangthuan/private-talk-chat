@@ -32,7 +32,7 @@ import type {
   TypingUserDto,
 } from "../../lib/types";
 import { extractErrorMessage } from "../../lib/tauri-client";
-import { formatSidebarTimestamp } from "../../lib/formatting";
+import { formatLastActiveLabel, formatSidebarTimestamp } from "../../lib/formatting";
 import {
   filterConversationsByTab,
   getPresenceMeta,
@@ -605,7 +605,10 @@ export const Sidebar = memo(function Sidebar({
                         <div className="flex-1 min-w-0">
                           <div className="text-xs font-semibold truncate">{c.display_name}</div>
                           <div className="text-xs text-[var(--text-muted)] truncate">
-                            @{c.username}
+                            {(() => {
+                              const lastActive = !online ? formatLastActiveLabel(c.last_active_at) : null;
+                              return lastActive ? `@${c.username} · ${lastActive}` : `@${c.username}`;
+                            })()}
                           </div>
                         </div>
                       </button>
@@ -885,7 +888,14 @@ export const Sidebar = memo(function Sidebar({
                   className="flex-1 flex items-center gap-3 min-w-0 px-2 py-2 text-left"
                 >
                 <div className="relative shrink-0">
-                  {showPeerAvatar && peerAvatarUrl ? (
+                  {conv.is_group && conv.avatar_url && !failedAvatars.has(conv.avatar_url) ? (
+                    <img
+                      src={conv.avatar_url}
+                      alt={title}
+                      onError={() => markAvatarFailed(conv.avatar_url!)}
+                      className="w-9 h-9 rounded-full object-cover"
+                    />
+                  ) : showPeerAvatar && peerAvatarUrl ? (
                     <img
                       src={peerAvatarUrl}
                       alt={title}

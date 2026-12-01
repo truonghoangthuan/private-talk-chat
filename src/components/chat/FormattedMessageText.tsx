@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { parseMessageBlocks } from "../../lib/formatting";
+import { isJumboEmojiMessage, parseMessageBlocks } from "../../lib/formatting";
 import {
   splitMessageTextIntoFormatSegments,
   splitMessageTextIntoLinkSegments,
@@ -20,6 +20,7 @@ function CodeBlock({
 
   return (
     <div
+      data-no-dblclick-reply="true"
       className={`my-1.5 rounded-xl overflow-hidden border text-xs ${
         isOwn
           ? "border-white/20 bg-black/30"
@@ -103,6 +104,7 @@ function InlineFormattedLine({
             href={segment.text}
             target="_blank"
             rel="noopener noreferrer"
+            data-no-dblclick-reply="true"
             onClick={(e) => e.stopPropagation()}
             className={`underline underline-offset-2 [overflow-wrap:break-word] ${
               isOwn ? "text-white hover:text-white/80" : "text-[var(--accent-text)] hover:opacity-80"
@@ -150,12 +152,23 @@ export function FormattedMessageText({
   text,
   searchQuery = "",
   isOwn = false,
+  jumbo = false,
 }: {
   text: string;
   searchQuery?: string;
   isOwn?: boolean;
+  jumbo?: boolean;
 }) {
-  const blocks = useMemo(() => parseMessageBlocks(text), [text]);
+  const isJumbo = useMemo(() => jumbo && isJumboEmojiMessage(text), [jumbo, text]);
+  const blocks = useMemo(() => (isJumbo ? [] : parseMessageBlocks(text)), [isJumbo, text]);
+
+  if (isJumbo) {
+    return (
+      <div className="text-[2.25rem] leading-[1.2] tracking-wide select-text py-0.5">
+        {text.trim()}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-1.5">

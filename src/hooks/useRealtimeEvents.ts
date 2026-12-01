@@ -35,6 +35,8 @@ interface UseRealtimeEventsOptions {
   isWindowFocusedRef?: React.MutableRefObject<boolean>;
   setOnlineUserIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setPresenceByUser?: React.Dispatch<React.SetStateAction<Record<string, PresenceInfoDto>>>;
+  onLastActiveMap?: (lastActiveByUser: Record<string, string | null>) => void;
+  onLocalPresenceSync?: (local: PresenceInfoDto) => void;
   setTypingByConv: React.Dispatch<React.SetStateAction<Record<string, TypingUserDto[]>>>;
   setMessages: React.Dispatch<React.SetStateAction<MessageDto[]>>;
   setPinnedMessages: React.Dispatch<React.SetStateAction<PinnedMessageDto[]>>;
@@ -66,6 +68,8 @@ export function useRealtimeEvents({
   isWindowFocusedRef,
   setOnlineUserIds,
   setPresenceByUser,
+  onLastActiveMap,
+  onLocalPresenceSync,
   setTypingByConv,
   setMessages,
   setPinnedMessages,
@@ -85,10 +89,16 @@ export function useRealtimeEvents({
     let cancelled = false;
 
     const unlisteners = Promise.all([
-      tauriClient.onPresenceChanged(({ online_user_ids, presence_by_user }) => {
+      tauriClient.onPresenceChanged(({ online_user_ids, presence_by_user, last_active_by_user }) => {
         setOnlineUserIds(new Set(online_user_ids));
         if (presence_by_user && setPresenceByUser) {
           setPresenceByUser(presence_by_user);
+        }
+        if (presence_by_user && onLocalPresenceSync && presence_by_user[userId]) {
+          onLocalPresenceSync(presence_by_user[userId]);
+        }
+        if (last_active_by_user && onLastActiveMap) {
+          onLastActiveMap(last_active_by_user);
         }
       }),
       tauriClient.onTypingChanged(({ conversation_id, typing_users }) => {

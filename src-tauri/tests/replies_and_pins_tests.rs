@@ -144,6 +144,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         reply_to_message_id: Some(foreign_uuid),
         is_forwarded: false,
         poll: None,
+        link_preview: None,
     };
     let enc_forged = encrypt_and_sign_message(
         cid,
@@ -184,6 +185,7 @@ async fn replies_roundtrip_edit_removal_and_fail_closed_tampering() {
         reply_to_message_id: Some(self_id),
         is_forwarded: false,
         poll: None,
+        link_preview: None,
     };
     let enc_self = encrypt_and_sign_message(
         cid,
@@ -467,6 +469,7 @@ async fn edit_tampered_message_and_missing_media_path_fail_closed() {
         reply_to_message_id: None,
         is_forwarded: false,
         poll: None,
+        link_preview: None,
     };
     let enc = encrypt_and_sign_message(
         cid,
@@ -544,6 +547,7 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
             reply_to_message_id: reply_to,
             is_forwarded: false,
             poll: None,
+            link_preview: None,
         };
         let enc = encrypt_and_sign_message(
             conv_id,
@@ -693,6 +697,7 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
@@ -705,6 +710,8 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
         avatar_path: None,
         public_enc_key: id_keys.x25519_public.to_vec(),
         public_sign_key: id_keys.ed25519_public.to_vec(),
+        share_last_active: true,
+        last_active_at: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     });

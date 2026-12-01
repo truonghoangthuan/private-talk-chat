@@ -403,3 +403,35 @@ export function applyMessageUpsertToConversations(
   next.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   return { next, found: true, incrementedUnread: shouldIncrementUnread };
 }
+
+export type StatusExpiryPreset = "30m" | "1h" | "4h" | "today" | "never";
+
+export function computeStatusExpiryTimestamp(
+  preset: StatusExpiryPreset,
+  now: Date = new Date()
+): string | null {
+  if (preset === "never") return null;
+  if (preset === "30m") return new Date(now.getTime() + 30 * 60_000).toISOString();
+  if (preset === "1h") return new Date(now.getTime() + 60 * 60_000).toISOString();
+  if (preset === "4h") return new Date(now.getTime() + 4 * 60 * 60_000).toISOString();
+  const endOfDay = new Date(now.getTime());
+  endOfDay.setHours(23, 59, 59, 0);
+  if (endOfDay.getTime() <= now.getTime()) {
+    endOfDay.setDate(endOfDay.getDate() + 1);
+  }
+  return endOfDay.toISOString();
+}
+
+export function formatStatusExpiryRemaining(
+  expiresAt: string | null | undefined,
+  now: Date = new Date()
+): string | null {
+  if (!expiresAt) return null;
+  const ms = Date.parse(expiresAt);
+  if (Number.isNaN(ms) || ms <= now.getTime()) return null;
+  const totalMin = Math.max(1, Math.ceil((ms - now.getTime()) / 60_000));
+  if (totalMin < 60) return `${totalMin}m`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}

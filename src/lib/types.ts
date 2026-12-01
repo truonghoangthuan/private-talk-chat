@@ -13,6 +13,8 @@ export type AvailabilityStatus = "available" | "busy" | "dnd" | "away" | "offlin
 export interface PresenceInfoDto {
   availability: AvailabilityStatus;
   status_note: string | null;
+  status_expires_at?: string | null;
+  last_active_at?: string | null;
 }
 
 export interface ContactDto {
@@ -23,6 +25,7 @@ export interface ContactDto {
   is_online: boolean;
   availability: AvailabilityStatus;
   status_note: string | null;
+  last_active_at?: string | null;
 }
 
 export type ContactRequestStatus = "pending" | "accepted";
@@ -63,6 +66,7 @@ export interface ConversationMemberDto {
   is_online: boolean;
   availability: AvailabilityStatus;
   status_note: string | null;
+  last_active_at?: string | null;
   is_host: boolean;
   joined_at: string;
 }
@@ -71,6 +75,8 @@ export interface ConversationDto {
   id: string;
   is_group: boolean;
   name: string | null;
+  avatar_url?: string | null;
+  topic?: string | null;
   host_id: string | null;
   current_epoch: number;
   needs_rekey: boolean;
@@ -149,6 +155,7 @@ export interface SessionRestoreDto {
   conversation_alert_modes: Record<string, ConversationAlertMode>;
   my_availability: AvailabilityStatus;
   my_status_note: string | null;
+  my_status_expires_at?: string | null;
   archived_conversation_ids: string[];
   timed_mutes: Record<string, TimedMuteDto>;
   bookmarked_message_ids: string[];
@@ -167,6 +174,8 @@ export interface DesktopPreferencesDto {
   launch_at_startup: boolean;
   send_read_receipts: boolean;
   show_typing_indicators: boolean;
+  generate_link_previews?: boolean;
+  share_last_active?: boolean;
 }
 
 export interface PollVoterDto {
@@ -193,6 +202,13 @@ export interface PollStateDto {
   closed_at: string | null;
 }
 
+export interface LinkPreviewDto {
+  url: string;
+  title: string;
+  description: string | null;
+  site_name: string | null;
+}
+
 export interface MessageDto {
   id: string;
   conversation_id: string;
@@ -217,6 +233,7 @@ export interface MessageDto {
   seen_by: SeenReceiptDto[];
   reactions: ReactionSummaryDto[];
   poll: PollStateDto | null;
+  link_preview?: LinkPreviewDto | null;
   /** Client-only optimistic placeholder flag; never serialized over IPC. */
   pending?: boolean;
   /** Client-only offline outbox status; never serialized over IPC. */
@@ -241,6 +258,7 @@ export interface OutboxBatchItemInput {
   attachment_path?: string;
   reply_to_message_id?: string;
   pasted_attachment?: PastedAttachmentInput;
+  link_preview?: LinkPreviewDto | null;
 }
 
 export interface SharedMediaItemDto {

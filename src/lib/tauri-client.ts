@@ -9,6 +9,7 @@ import type {
   ConversationDto,
   DesktopPreferencesDto,
   InitialConversationLoadDto,
+  LinkPreviewDto,
   MessageDto,
   NotificationPrivacyMode,
   PastedAttachmentInput,
@@ -81,6 +82,8 @@ export const tauriClient = {
     launchAtStartup?: boolean;
     sendReadReceipts?: boolean;
     showTypingIndicators?: boolean;
+    generateLinkPreviews?: boolean;
+    shareLastActive?: boolean;
     mutedConversationIds?: string[];
     conversationAlertModes?: Record<string, import("./types").ConversationAlertMode>;
     archivedConversationIds?: string[];
@@ -95,6 +98,8 @@ export const tauriClient = {
       launchAtStartup: opts.launchAtStartup,
       sendReadReceipts: opts.sendReadReceipts,
       showTypingIndicators: opts.showTypingIndicators,
+      generateLinkPreviews: opts.generateLinkPreviews,
+      shareLastActive: opts.shareLastActive,
       mutedConversationIds: opts.mutedConversationIds,
       conversationAlertModes: opts.conversationAlertModes,
       archivedConversationIds: opts.archivedConversationIds,
@@ -140,10 +145,35 @@ export const tauriClient = {
   conversationStartDirect: (contactUserId: string) =>
     invoke<ConversationDto>("conversation_start_direct", { contactUserId }),
 
-  conversationCreateGroup: (name: string, memberUserIds: string[]) =>
+  conversationCreateGroup: (
+    name: string,
+    memberUserIds: string[],
+    avatarFilePath?: string | null,
+    topic?: string | null
+  ) =>
     invoke<ConversationDto>("conversation_create_group", {
       name,
       memberUserIds,
+      avatarFilePath: avatarFilePath ?? null,
+      topic: topic ?? null,
+    }),
+
+  conversationUpdateGroupAvatar: (
+    conversationId: string,
+    avatarFilePath: string | null
+  ) =>
+    invoke<ConversationDto>("conversation_update_group_avatar", {
+      conversationId,
+      avatarFilePath,
+    }),
+
+  conversationUpdateGroupTopic: (
+    conversationId: string,
+    topic: string | null
+  ) =>
+    invoke<ConversationDto>("conversation_update_group_topic", {
+      conversationId,
+      topic,
     }),
 
   conversationRenameGroup: (conversationId: string, name: string) =>
@@ -228,12 +258,16 @@ export const tauriClient = {
 
   bookmarkList: () => invoke<import("./types").SavedBookmarkDto[]>("bookmark_list"),
 
+  linkPreviewFetch: (url: string) =>
+    invoke<LinkPreviewDto | null>("link_preview_fetch", { url }),
+
   messageSend: (
     conversationId: string,
     text?: string,
     attachmentPath?: string,
     replyToMessageId?: string,
-    pastedAttachment?: PastedAttachmentInput
+    pastedAttachment?: PastedAttachmentInput,
+    linkPreview?: LinkPreviewDto | null
   ) =>
     invoke<MessageDto>("message_send", {
       conversationId,
@@ -241,6 +275,7 @@ export const tauriClient = {
       attachmentPath,
       replyToMessageId,
       pastedAttachment,
+      linkPreview: linkPreview ?? null,
     }),
 
   messageEdit: (messageId: string, newText: string) =>
@@ -294,11 +329,13 @@ export const tauriClient = {
 
   presenceSetStatus: (
     availability: import("./types").AvailabilityStatus,
-    statusNote?: string | null
+    statusNote?: string | null,
+    expiresAt?: string | null
   ) =>
     invoke<import("./types").PresenceInfoDto>("presence_set_status", {
       availability,
       statusNote: statusNote ?? null,
+      expiresAt: expiresAt ?? null,
     }),
 
   messageSaveAttachment: (conversationId: string, messageId: string) =>
@@ -350,7 +387,8 @@ export const tauriClient = {
     text?: string,
     attachmentPath?: string,
     replyToMessageId?: string,
-    pastedAttachment?: PastedAttachmentInput
+    pastedAttachment?: PastedAttachmentInput,
+    linkPreview?: LinkPreviewDto | null
   ) =>
     invoke<import("./types").OutboxItemDto>("outbox_enqueue", {
       conversationId,
@@ -358,6 +396,7 @@ export const tauriClient = {
       attachmentPath,
       replyToMessageId,
       pastedAttachment,
+      linkPreview: linkPreview ?? null,
     }),
 
   outboxEnqueueBatch: (
@@ -390,6 +429,7 @@ export const tauriClient = {
     cb: (payload: {
       online_user_ids: string[];
       presence_by_user?: Record<string, import("./types").PresenceInfoDto>;
+      last_active_by_user?: Record<string, string | null>;
     }) => void
   ): Promise<UnlistenFn> =>
     listen("realtime:presence_changed", (e) =>
@@ -397,6 +437,7 @@ export const tauriClient = {
         e.payload as {
           online_user_ids: string[];
           presence_by_user?: Record<string, import("./types").PresenceInfoDto>;
+          last_active_by_user?: Record<string, string | null>;
         }
       )
     ),

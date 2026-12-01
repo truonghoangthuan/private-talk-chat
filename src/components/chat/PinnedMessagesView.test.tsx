@@ -1,7 +1,49 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { PinnedMessageBanner } from "./PinnedMessageBanner";
 import { PinnedMessagesView } from "./PinnedMessagesView";
 import { formatPinnedTimestamp } from "../../lib/formatting";
+import type { PinnedMessageDto } from "../../lib/types";
+
+function makePin(
+  id: string,
+  pinnedAt: string,
+  overrides: Partial<PinnedMessageDto["message"]> = {}
+): PinnedMessageDto {
+  return {
+    conversation_id: "c1",
+    message_id: id,
+    pinned_by_id: "u1",
+    pinned_by_display_name: "Alice",
+    pinned_at: pinnedAt,
+    message: {
+      id,
+      conversation_id: "c1",
+      sender_id: "u1",
+      sender_username: "alice",
+      sender_display_name: "Alice",
+      sender_avatar_url: null,
+      epoch: 1,
+      status: "verified",
+      text: `Pin ${id}`,
+      attachment: null,
+      reply_to: null,
+      is_forwarded: false,
+      is_pinned: true,
+      pinned_at: pinnedAt,
+      pinned_by_display_name: "Alice",
+      is_edited: false,
+      edited_at: null,
+      is_removed: false,
+      removed_at: null,
+      created_at: pinnedAt,
+      seen_by: [],
+      reactions: [],
+      poll: null,
+      ...overrides,
+    },
+  };
+}
 
 describe("PinnedMessagesView", () => {
   it("formats pinned message timestamp using use24Hour", () => {
@@ -50,5 +92,55 @@ describe("PinnedMessagesView", () => {
       />
     );
     expect(html).toContain(expected24);
+  });
+});
+
+describe("PinnedMessageBanner", () => {
+  it("renders newest verified pin first with N of M badge and view-all button", () => {
+    const html = renderToStaticMarkup(
+      <PinnedMessageBanner
+        conversationId="c1"
+        pinnedMessages={[
+          makePin("m1", "2026-11-30T10:00:00Z", { text: "Older pin", sender_display_name: "Bob" }),
+          makePin("m2", "2026-11-30T11:00:00Z", { text: "Newest pin", sender_display_name: "Alice" }),
+        ]}
+        onJumpToMessage={() => {}}
+        onOpenAllPins={() => {}}
+      />
+    );
+    expect(html).toContain("Alice:");
+    expect(html).toContain("Newest pin");
+    expect(html).toContain("1 of 2");
+    expect(html).toContain('aria-label="View all pinned messages"');
+  });
+
+  it("excludes removed and unverified pins and hides when zero valid pins remain", () => {
+    const filteredHtml = renderToStaticMarkup(
+      <PinnedMessageBanner
+        conversationId="c1"
+        pinnedMessages={[
+          makePin("m1", "2026-11-30T11:00:00Z", { is_removed: true, text: "Removed" }),
+          makePin("m2", "2026-11-30T12:00:00Z", { status: "verification_failed", text: "Bad" }),
+          makePin("m3", "2026-11-30T10:00:00Z", { text: "Only valid" }),
+        ]}
+        onJumpToMessage={() => {}}
+        onOpenAllPins={() => {}}
+      />
+    );
+    expect(filteredHtml).toContain("Only valid");
+    expect(filteredHtml).not.toContain("1 of ");
+
+    const emptyHtml = renderToStaticMarkup(
+      <PinnedMessageBanner
+        conversationId="c1"
+        pinnedMessages={[
+          makePin("m1", "2026-11-30T11:00:00Z", { is_removed: true }),
+          makePin("m2", "2026-11-30T12:00:00Z", { status: "verification_failed" }),
+        ]}
+        onJumpToMessage={() => {}}
+        onOpenAllPins={() => {}}
+      />
+    );
+    expect(emptyHtml).toBe("");
   });
 });

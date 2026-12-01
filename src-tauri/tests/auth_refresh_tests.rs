@@ -88,6 +88,7 @@ fn sample_session(user_id: Uuid, access_token: String, refresh_token: String) ->
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),

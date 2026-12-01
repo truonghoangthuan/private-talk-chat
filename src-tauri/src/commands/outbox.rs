@@ -14,9 +14,10 @@ use crate::platform::clipboard::sanitize_download_filename;
 use crate::platform::dpapi::{OutboxEntry, OutboxStatus};
 
 use super::messages::{
-    classify_attachment_kind, detect_attachment_mime, message_send_core, PastedAttachmentInput,
+    classify_attachment_kind, detect_attachment_mime, from_link_preview_dto,
+    message_send_with_preview_core, to_link_preview_dto, PastedAttachmentInput,
 };
-use super::{AppError, AppState, AttachmentKind, OutboxBatchItemInput, OutboxItemDto};
+use super::{AppError, AppState, AttachmentKind, LinkPreviewDto, OutboxBatchItemInput, OutboxItemDto};
 
 const MAX_OUTBOX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 const MAX_OUTBOX_PASTED_AGGREGATE_BYTES: usize = 150 * 1024 * 1024;
@@ -134,6 +135,7 @@ fn prepare_outbox_item(
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
 ) -> Result<PreparedOutboxItem, AppError> {
     let reply_uuid = match reply_to_message_id.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(
@@ -221,6 +223,10 @@ fn prepare_outbox_item(
         has_pasted_attachment = true;
     }
 
+    let validated_preview = link_preview
+        .and_then(from_link_preview_dto)
+        .filter(|lp| trimmed_text.as_deref().is_some_and(|t| t.contains(&lp.url)));
+
     let entry = OutboxEntry {
         client_id,
         conversation_id: cid,
@@ -231,6 +237,7 @@ fn prepare_outbox_item(
         attachment_kind,
         has_pasted_attachment,
         reply_to_message_id: reply_uuid,
+        link_preview: validated_preview,
         status: OutboxStatus::Queued,
         error_message: None,
         retry_count: 0,
@@ -249,6 +256,27 @@ pub async fn outbox_enqueue_core(
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
 ) -> Result<OutboxItemDto, AppError> {
+    outbox_enqueue_with_preview_core(
+        state,
+        conversation_id,
+        text,
+        attachment_path,
+        reply_to_message_id,
+        pasted_attachment,
+        None,
+    )
+    .await
+}
+
+pub async fn outbox_enqueue_with_preview_core(
+    state: &AppState,
+    conversation_id: &str,
+    text: Option<String>,
+    attachment_path: Option<String>,
+    reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
+) -> Result<OutboxItemDto, AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
@@ -259,6 +287,7 @@ pub async fn outbox_enqueue_core(
         attachment_path,
         reply_to_message_id,
         pasted_attachment,
+        link_preview,
     )?;
 
     if let Some((blob_cid, fname, mime, raw_bytes)) = prepared.pasted_blob {
@@ -308,6 +337,7 @@ pub async fn outbox_enqueue_batch_core(
             item.attachment_path,
             item.reply_to_message_id,
             item.pasted_attachment,
+            item.link_preview,
         )?;
         if let Some((_, _, _, ref bytes)) = prepared.pasted_blob {
             new_pasted_bytes += bytes.len();
@@ -466,13 +496,14 @@ async fn outbox_flush_inner(
         let send_res = if let Some(msg) = permanent_err {
             Err(AppError::new("IO_ERROR", msg))
         } else {
-            message_send_core(
+            message_send_with_preview_core(
                 state,
                 &next.conversation_id.to_string(),
                 next.text.clone(),
                 next.attachment_path.clone(),
                 next.reply_to_message_id.map(|id| id.to_string()),
                 pasted_input,
+                next.link_preview.clone().map(to_link_preview_dto),
             )
             .await
         };
@@ -589,14 +620,16 @@ pub async fn outbox_enqueue<R: Runtime>(
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
 ) -> Result<OutboxItemDto, AppError> {
-    let dto = outbox_enqueue_core(
+    let dto = outbox_enqueue_with_preview_core(
         &state,
         &conversation_id,
         text,
         attachment_path,
         reply_to_message_id,
         pasted_attachment,
+        link_preview,
     )
     .await?;
     if let Ok(sess) = state.active_session() {

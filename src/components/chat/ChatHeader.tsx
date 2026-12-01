@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Lock, PanelRight, Search, Settings2, Users } from "lucide-react";
 import { getPresenceMeta } from "../../lib/conversations";
+import { formatLastActiveLabel } from "../../lib/formatting";
 import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
 
 interface ChatHeaderProps {
@@ -61,15 +62,22 @@ export function ChatHeader({
 
   const peerMeta = peerPresence ? getPresenceMeta(peerPresence.availability) : null;
 
+  const peerLastActive =
+    !conversation.is_group && !isOnline
+      ? formatLastActiveLabel(peerPresence?.last_active_at ?? peer?.last_active_at)
+      : null;
+
   const subtitle = conversation.is_group
-    ? `${conversation.members.length} members`
-    : peerMeta
+    ? conversation.topic
+      ? `${conversation.members.length} members · ${conversation.topic}`
+      : `${conversation.members.length} members`
+    : isOnline && peerMeta
     ? peerPresence?.status_note
       ? `${peerMeta.label} · ${peerPresence.status_note}`
       : peerPresence?.availability === "available"
       ? "Online"
       : peerMeta.label
-    : "Offline";
+    : peerLastActive ?? "Offline";
 
   const dotClass = conversation.is_group
     ? isOnline
@@ -81,7 +89,14 @@ export function ChatHeader({
     <header className="h-14 shrink-0 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
       <div className="flex items-center gap-3 min-w-0">
         <div className="relative">
-          {!conversation.is_group && peer?.avatar_url && !avatarFailed ? (
+          {conversation.is_group && conversation.avatar_url && !avatarFailed ? (
+            <img
+              src={conversation.avatar_url}
+              alt=""
+              onError={() => setAvatarFailed(true)}
+              className="w-9 h-9 rounded-full object-cover"
+            />
+          ) : !conversation.is_group && peer?.avatar_url && !avatarFailed ? (
             <img
               src={peer.avatar_url}
               alt=""

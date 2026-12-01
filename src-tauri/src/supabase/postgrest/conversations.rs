@@ -59,10 +59,11 @@ impl SupabaseClient {
                 }
                 return Err(SupabaseError::Conflict("conversation creation failed"));
             }
-            return rpc_resp
-                .json::<ConversationRow>()
+            let dto = rpc_resp
+                .json::<RemoteConversationDto>()
                 .await
-                .map_err(|_| SupabaseError::InvalidResponse);
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return dto.try_into();
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
@@ -123,11 +124,11 @@ impl SupabaseClient {
             if !resp.status().is_success() {
                 return Err(SupabaseError::InvalidResponse);
             }
-            let mut rows: Vec<ConversationRow> = resp
+            let rows: Vec<RemoteConversationDto> = resp
                 .json()
                 .await
                 .map_err(|_| SupabaseError::InvalidResponse)?;
-            return Ok(rows.pop());
+            return rows.into_iter().next().map(TryInto::try_into).transpose();
         }
 
         let store = self.local_store.lock().expect("local store lock");
@@ -155,10 +156,11 @@ impl SupabaseClient {
             if !resp.status().is_success() {
                 return Err(SupabaseError::InvalidResponse);
             }
-            return resp
+            let rows: Vec<RemoteConversationDto> = resp
                 .json()
                 .await
-                .map_err(|_| SupabaseError::InvalidResponse);
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return rows.into_iter().map(TryInto::try_into).collect();
         }
 
         let store = self.local_store.lock().expect("local store lock");
@@ -199,7 +201,7 @@ impl SupabaseClient {
                 return Err(SupabaseError::InvalidResponse);
             }
             return resp
-                .json()
+                .json::<Vec<ConversationMemberRow>>()
                 .await
                 .map_err(|_| SupabaseError::InvalidResponse);
         }
@@ -283,10 +285,11 @@ impl SupabaseClient {
                 }
                 return Err(SupabaseError::Forbidden("cannot rename group"));
             }
-            return resp
-                .json::<ConversationRow>()
+            let dto = resp
+                .json::<RemoteConversationDto>()
                 .await
-                .map_err(|_| SupabaseError::InvalidResponse);
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return dto.try_into();
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
@@ -582,10 +585,11 @@ impl SupabaseClient {
                 }
                 return Err(SupabaseError::Forbidden("cannot rotate group epoch key"));
             }
-            return resp
-                .json::<ConversationRow>()
+            let dto = resp
+                .json::<RemoteConversationDto>()
                 .await
-                .map_err(|_| SupabaseError::InvalidResponse);
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return dto.try_into();
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
@@ -658,6 +662,170 @@ impl SupabaseClient {
             });
         }
         Ok(updated)
+    }
+
+    pub async fn rpc_update_group_avatar(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        avatar_path: Option<&str>,
+    ) -> Result<ConversationRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/update_group_avatar", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_conv_id": conversation_id,
+                    "p_avatar_path": avatar_path,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                    return Err(SupabaseError::Forbidden("cannot update group avatar"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let dto = resp
+                .json::<RemoteConversationDto>()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return dto.try_into();
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+        }
+        if let Some(p) = avatar_path {
+            if crate::commands::validate_group_avatar_object_path(p)
+                .is_none_or(|(cid, _)| cid != conversation_id)
+            {
+                return Err(SupabaseError::InvalidResponse);
+            }
+        }
+        let conv = store
+            .conversations
+            .get_mut(&conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?;
+        if !conv.is_group {
+            return Err(SupabaseError::Forbidden("not a group conversation"));
+        }
+        conv.avatar_path = avatar_path.map(str::to_string);
+        conv.updated_at = Utc::now();
+        Ok(conv.clone())
+    }
+
+    pub async fn rpc_update_group_topic(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        topic_epoch: Option<i32>,
+        topic_nonce: Option<&[u8]>,
+        topic_ciphertext: Option<&[u8]>,
+        topic_signature: Option<&[u8]>,
+    ) -> Result<ConversationRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/update_group_topic", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_conv_id": conversation_id,
+                    "p_topic_epoch": topic_epoch,
+                    "p_topic_nonce": topic_nonce.map(vec_to_pg_bytea),
+                    "p_topic_ciphertext": topic_ciphertext.map(vec_to_pg_bytea),
+                    "p_topic_signature": topic_signature.map(vec_to_pg_bytea),
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if text.contains("REKEY_REQUIRED") {
+                    return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+                }
+                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                    return Err(SupabaseError::Forbidden("cannot update group topic"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let dto = resp
+                .json::<RemoteConversationDto>()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return dto.try_into();
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+        }
+        let conv = store
+            .conversations
+            .get_mut(&conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?;
+        if !conv.is_group {
+            return Err(SupabaseError::Forbidden("not a group conversation"));
+        }
+        let now = Utc::now();
+        let Some(ct) = topic_ciphertext else {
+            conv.topic_epoch = None;
+            conv.topic_updated_by = None;
+            conv.topic_nonce = None;
+            conv.topic_ciphertext = None;
+            conv.topic_signature = None;
+            conv.topic_updated_at = None;
+            conv.updated_at = now;
+            return Ok(conv.clone());
+        };
+        if conv.needs_rekey {
+            return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+        }
+        if topic_epoch != Some(conv.current_epoch) {
+            return Err(SupabaseError::Conflict("INVALID_EPOCH"));
+        }
+        let (Some(nonce), Some(sig)) = (topic_nonce, topic_signature) else {
+            return Err(SupabaseError::InvalidResponse);
+        };
+        if nonce.len() != 12 || ct.is_empty() || ct.len() > 2048 || sig.len() != 64 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        conv.topic_epoch = topic_epoch;
+        conv.topic_updated_by = Some(caller_id);
+        conv.topic_nonce = Some(nonce.to_vec());
+        conv.topic_ciphertext = Some(ct.to_vec());
+        conv.topic_signature = Some(sig.to_vec());
+        conv.topic_updated_at = Some(now);
+        conv.updated_at = now;
+        Ok(conv.clone())
     }
 
 }

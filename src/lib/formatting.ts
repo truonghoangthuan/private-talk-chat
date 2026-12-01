@@ -392,3 +392,49 @@ export function parseMessageBlocks(text: string): MessageBlock[] {
   flushPara();
   return blocks;
 }
+
+const GRAPHEME_SEGMENTER =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+const EMOJI_GRAPHEME_RE =
+  /^(?:\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\p{Emoji_Modifier})?)*|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)$/u;
+
+export function isJumboEmojiMessage(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+
+  const segments = GRAPHEME_SEGMENTER
+    ? Array.from(GRAPHEME_SEGMENTER.segment(trimmed), (s) => s.segment)
+    : Array.from(trimmed);
+
+  const nonWhitespace = segments.filter((seg) => seg.trim().length > 0);
+  if (nonWhitespace.length < 1 || nonWhitespace.length > 3) {
+    return false;
+  }
+  return nonWhitespace.every((seg) => EMOJI_GRAPHEME_RE.test(seg));
+}
+
+export function formatLastActiveLabel(
+  isoTimestamp: string | null | undefined,
+  now: Date = new Date()
+): string | null {
+  if (!isoTimestamp) return null;
+  const ms = Date.parse(isoTimestamp);
+  if (Number.isNaN(ms)) return null;
+  const diffSec = Math.max(0, Math.floor((now.getTime() - ms) / 1000));
+  if (diffSec < 60) return "Active just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Active ${diffMin}m ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `Active ${diffHours}h ago`;
+  const d = new Date(ms);
+  const month = d.toLocaleString("en-US", { month: "short" });
+  const day = d.getDate();
+  if (d.getFullYear() === now.getFullYear()) {
+    return `Active ${month} ${day}`;
+  }
+  return `Active ${month} ${day}, ${d.getFullYear()}`;
+}

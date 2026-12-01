@@ -1130,4 +1130,78 @@ impl SupabaseClient {
             .collect())
     }
 
+    pub async fn rpc_set_last_active_sharing(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        enabled: bool,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/set_last_active_sharing", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({ "p_enabled": enabled }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected("session expired"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let prof = store
+            .profiles
+            .get_mut(&caller_id)
+            .ok_or(SupabaseError::NotFound("profile"))?;
+        let now = Utc::now();
+        prof.share_last_active = enabled;
+        prof.last_active_at = if enabled { Some(now) } else { None };
+        prof.updated_at = now;
+        Ok(())
+    }
+
+    pub async fn rpc_touch_last_active(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+    ) -> Result<(), SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/touch_last_active", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected("session expired"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            return Ok(());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if let Some(prof) = store.profiles.get_mut(&caller_id) {
+            if prof.share_last_active {
+                prof.last_active_at = Some(Utc::now());
+            }
+        }
+        Ok(())
+    }
+
 }

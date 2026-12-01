@@ -24,6 +24,8 @@ pub fn preferences_get_core(state: &AppState) -> DesktopPreferencesDto {
         launch_at_startup: prefs.launch_at_startup,
         send_read_receipts: prefs.send_read_receipts,
         show_typing_indicators: prefs.show_typing_indicators,
+        generate_link_previews: prefs.generate_link_previews,
+        share_last_active: prefs.share_last_active,
     }
 }
 
@@ -42,6 +44,8 @@ pub struct PreferencesUpdatePatch {
     pub launch_at_startup: Option<bool>,
     pub send_read_receipts: Option<bool>,
     pub show_typing_indicators: Option<bool>,
+    pub generate_link_previews: Option<bool>,
+    pub share_last_active: Option<bool>,
     pub muted_conversation_ids: Option<Vec<String>>,
     pub conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
     pub archived_conversation_ids: Option<Vec<String>>,
@@ -263,10 +267,28 @@ pub async fn preferences_update_extended_core(
         if let Some(sti) = patch.show_typing_indicators {
             prefs.show_typing_indicators = sti;
         }
+        if let Some(glp) = patch.generate_link_previews {
+            prefs.generate_link_previews = glp;
+        }
+        if let Some(sla) = patch.share_last_active {
+            prefs.share_last_active = sla;
+        }
         save_preferences_to_path(&state.preferences_path, &prefs)
             .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
         prefs.clone()
     };
+
+    if let Some(share_last) = patch.share_last_active {
+        if let Ok(sess) = state.active_session() {
+            let _ = state
+                .supabase
+                .rpc_set_last_active_sharing(&sess.supabase_access_token, sess.user_id, share_last)
+                .await;
+            state
+                .realtime
+                .set_share_last_active(sess.user_id, share_last);
+        }
+    }
 
     if let Some(modes_raw) = patch.conversation_alert_modes {
         let mut parsed_modes = HashMap::with_capacity(modes_raw.len());
@@ -379,6 +401,8 @@ pub async fn preferences_update_extended_core(
         launch_at_startup: updated_prefs.launch_at_startup,
         send_read_receipts: updated_prefs.send_read_receipts,
         show_typing_indicators: updated_prefs.show_typing_indicators,
+        generate_link_previews: updated_prefs.generate_link_previews,
+        share_last_active: updated_prefs.share_last_active,
     })
 }
 
@@ -420,6 +444,8 @@ pub async fn preferences_update<R: Runtime>(
     launch_at_startup: Option<bool>,
     send_read_receipts: Option<bool>,
     show_typing_indicators: Option<bool>,
+    generate_link_previews: Option<bool>,
+    share_last_active: Option<bool>,
     muted_conversation_ids: Option<Vec<String>>,
     conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
     archived_conversation_ids: Option<Vec<String>>,
@@ -436,6 +462,8 @@ pub async fn preferences_update<R: Runtime>(
             launch_at_startup,
             send_read_receipts,
             show_typing_indicators,
+            generate_link_previews,
+            share_last_active,
             muted_conversation_ids,
             conversation_alert_modes,
             archived_conversation_ids,

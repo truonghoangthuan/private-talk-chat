@@ -7,6 +7,7 @@ import { Titlebar } from "./components/layout/Titlebar";
 import { UserStatusDock } from "./components/layout/UserStatusDock";
 import { playNotificationChime } from "./lib/sound";
 import { ChatHeader } from "./components/chat/ChatHeader";
+import { PinnedMessageBanner } from "./components/chat/PinnedMessageBanner";
 import { MessageTimeline } from "./components/chat/MessageTimeline";
 import { MediaLightbox } from "./components/chat/MediaViewer";
 import { VaultInspector } from "./components/chat/VaultInspector";
@@ -187,6 +188,8 @@ export function App() {
   const [presenceByUser, setPresenceByUser] = useState<Record<string, PresenceInfoDto>>({});
   const [myAvailability, setMyAvailability] = useState<AvailabilityStatus>("available");
   const [myStatusNote, setMyStatusNote] = useState<string | null>(null);
+  const [myStatusExpiresAt, setMyStatusExpiresAt] = useState<string | null>(null);
+  const [, setLastActiveTick] = useState(0);
   const [savedBookmarks, setSavedBookmarks] = useState<SavedBookmarkDto[]>([]);
   const [bookmarkedMessageIds, setBookmarkedMessageIds] = useState<Set<string>>(() => new Set());
   const [archivedConversationIds, setArchivedConversationIds] = useState<string[]>([]);
@@ -343,6 +346,7 @@ export function App() {
     setPresenceByUser({});
     setMyAvailability("available");
     setMyStatusNote(null);
+    setMyStatusExpiresAt(null);
     setSavedBookmarks([]);
     setBookmarkedMessageIds(new Set());
     setArchivedConversationIds([]);
@@ -403,6 +407,7 @@ export function App() {
       if (dto.status === "unlocked" && dto.profile) {
         setMyAvailability(dto.my_availability ?? "available");
         setMyStatusNote(dto.my_status_note ?? null);
+        setMyStatusExpiresAt(dto.my_status_expires_at ?? null);
         setBookmarkedMessageIds(new Set(dto.bookmarked_message_ids ?? []));
         setArchivedConversationIds(dto.archived_conversation_ids ?? []);
         setTimedMutes(dto.timed_mutes ?? {});
@@ -729,6 +734,7 @@ export function App() {
           setUser(restored.profile);
           setMyAvailability(restored.my_availability ?? "available");
           setMyStatusNote(restored.my_status_note ?? null);
+          setMyStatusExpiresAt(restored.my_status_expires_at ?? null);
           setBookmarkedMessageIds(new Set(restored.bookmarked_message_ids ?? []));
           setArchivedConversationIds(restored.archived_conversation_ids ?? []);
           setTimedMutes(restored.timed_mutes ?? {});
@@ -1007,6 +1013,14 @@ export function App() {
     setHistoricalNewCount((c) => c + 1);
   }, [setHistoricalNewCount]);
 
+  useEffect(() => {
+    if (!user?.id) return;
+    const id = window.setInterval(() => {
+      setLastActiveTick((t) => (t + 1) % 1_000_000);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [user?.id]);
+
   useRealtimeEvents({
     userId: user?.id ?? null,
     userRef,
@@ -1019,6 +1033,32 @@ export function App() {
     isWindowFocusedRef,
     setOnlineUserIds,
     setPresenceByUser,
+    onLastActiveMap: (lastActiveByUser) => {
+      setContacts((prev) =>
+        prev.map((c) =>
+          Object.prototype.hasOwnProperty.call(lastActiveByUser, c.id)
+            ? { ...c, last_active_at: lastActiveByUser[c.id] }
+            : c
+        )
+      );
+      setConversations((prev) =>
+        prev.map((conv) => ({
+          ...conv,
+          members: conv.members.map((m) =>
+            Object.prototype.hasOwnProperty.call(lastActiveByUser, m.user_id)
+              ? { ...m, last_active_at: lastActiveByUser[m.user_id] }
+              : m
+          ),
+        }))
+      );
+    },
+    onLocalPresenceSync: (local) => {
+      setMyAvailability(local.availability);
+      setMyStatusNote(local.status_note);
+      if (local.availability === "available" && !local.status_note) {
+        setMyStatusExpiresAt(null);
+      }
+    },
     setTypingByConv,
     setMessages,
     setPinnedMessages,
@@ -1240,10 +1280,16 @@ export function App() {
                 darkMode={darkMode}
                 myAvailability={myAvailability}
                 myStatusNote={myStatusNote}
-                onChangePresence={async (availability, statusNote) => {
-                  const res = await tauriClient.presenceSetStatus(availability, statusNote);
+                myStatusExpiresAt={myStatusExpiresAt}
+                onChangePresence={async (availability, statusNote, expiresAt) => {
+                  const res = await tauriClient.presenceSetStatus(
+                    availability,
+                    statusNote,
+                    expiresAt
+                  );
                   setMyAvailability(res.availability);
                   setMyStatusNote(res.status_note);
+                  setMyStatusExpiresAt(res.status_expires_at ?? null);
                 }}
                 onToggleDarkMode={() => setDarkMode((d) => !d)}
                 onLockSession={() => {
@@ -1471,6 +1517,15 @@ export function App() {
                   }}
                   onOpenGroupDrawer={() => setActiveModal("group_manage")}
                 />
+                <PinnedMessageBanner
+                  conversationId={activeConversation.id}
+                  pinnedMessages={pinnedMessages}
+                  onJumpToMessage={scrollToMessage}
+                  onOpenAllPins={() => {
+                    setInspectorOpen(true);
+                    saveVaultInspectorOpen(true);
+                  }}
+                />
                 {searchOpen && (
                   <MessageSearchBar
                     conversationId={activeConversation.id}
@@ -1529,6 +1584,7 @@ export function App() {
                       initialText={getDraft(activeConversation.id)}
                       members={activeConversation.members}
                       isGroup={activeConversation.is_group}
+                      generateLinkPreviews={desktopPreferences?.generate_link_previews ?? true}
                       onOpenPollCreator={
                         activeConversation.is_group
                           ? () => setActiveModal("poll_create")
@@ -1595,16 +1651,26 @@ export function App() {
           contacts={contacts}
           conversation={activeConversation}
           onClose={() => setActiveModal(null)}
-          onCreateGroup={async (name, memberIds) => {
+          onCreateGroup={async (name, memberIds, avatarFilePath, topic) => {
             const created = await tauriClient.conversationCreateGroup(
               name,
-              memberIds
+              memberIds,
+              avatarFilePath,
+              topic
             );
             await refreshContactsAndConversations();
             setSelectedConversationId(created.id);
           }}
           onRenameGroup={async (cid, name) => {
             await tauriClient.conversationRenameGroup(cid, name);
+            await refreshContactsAndConversations();
+          }}
+          onUpdateGroupAvatar={async (cid, avatarFilePath) => {
+            await tauriClient.conversationUpdateGroupAvatar(cid, avatarFilePath);
+            await refreshContactsAndConversations();
+          }}
+          onUpdateGroupTopic={async (cid, topic) => {
+            await tauriClient.conversationUpdateGroupTopic(cid, topic);
             await refreshContactsAndConversations();
           }}
           onAddMember={async (cid, uid) => {

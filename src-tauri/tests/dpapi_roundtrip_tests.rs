@@ -83,6 +83,7 @@ fn windows_dpapi_session_roundtrip_and_tamper_rejection() {
         outbox: Vec::new(),
         my_availability: Default::default(),
         my_status_note: None,
+        my_status_expires_at: None,
         saved_bookmarks: Vec::new(),
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),

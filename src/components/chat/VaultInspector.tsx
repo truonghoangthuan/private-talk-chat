@@ -15,7 +15,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { formatFileSize, formatPinnedTimestamp } from "../../lib/formatting";
+import { formatFileSize, formatLastActiveLabel, formatPinnedTimestamp } from "../../lib/formatting";
 import { formatTimedMuteRemaining, getPresenceMeta } from "../../lib/conversations";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type {
@@ -273,6 +273,32 @@ export function VaultInspector({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+        {conversation.is_group && (conversation.avatar_url || conversation.topic) && (
+          <section className="p-4 flex items-center gap-3">
+            {conversation.avatar_url ? (
+              <img
+                src={conversation.avatar_url}
+                alt={conversation.name ?? "Group avatar"}
+                className="w-10 h-10 rounded-full object-cover shrink-0 border border-[var(--border-hairline)]"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="text-xs font-semibold truncate">
+                {conversation.name || "Untitled Group"}
+              </div>
+              {conversation.topic && (
+                <p className="text-[11px] text-[var(--text-muted)] line-clamp-2 mt-0.5">
+                  {conversation.topic}
+                </p>
+              )}
+            </div>
+          </section>
+        )}
+
         {onChangeAlertMode && (
           <section className="p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -610,10 +636,20 @@ export function VaultInspector({
                         {member.display_name}
                         {member.user_id === currentUserId ? " (You)" : ""}
                       </span>
-                      {memberPresence.status_note && (
+                      {memberPresence.status_note ? (
                         <span className="truncate text-[10px] text-[var(--text-muted)] block">
                           {memberPresence.status_note}
                         </span>
+                      ) : (
+                        memberPresence.availability === "offline" &&
+                        (() => {
+                          const lastActive = formatLastActiveLabel(member.last_active_at);
+                          return lastActive ? (
+                            <span className="truncate text-[10px] text-[var(--text-muted)] block">
+                              {lastActive}
+                            </span>
+                          ) : null;
+                        })()
                       )}
                     </div>
                   </div>

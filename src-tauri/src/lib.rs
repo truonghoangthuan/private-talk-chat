@@ -37,13 +37,19 @@ pub fn parse_media_uri_path(uri_path: &str) -> Result<(Uuid, Uuid), StatusCode> 
 pub fn parse_avatar_uri_path(uri_path: &str) -> Result<String, StatusCode> {
     let trimmed = uri_path.trim_start_matches('/');
     let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.len() != 3 || parts[0] != "avatar" {
-        return Err(StatusCode::BAD_REQUEST);
+    if parts.len() == 3 && parts[0] == "avatar" {
+        let candidate = format!("{}/{}", parts[1], parts[2]);
+        let (uid, filename) =
+            commands::validate_avatar_object_path(&candidate).ok_or(StatusCode::BAD_REQUEST)?;
+        return Ok(format!("{uid}/{filename}"));
     }
-    let candidate = format!("{}/{}", parts[1], parts[2]);
-    let (uid, filename) =
-        commands::validate_avatar_object_path(&candidate).ok_or(StatusCode::BAD_REQUEST)?;
-    Ok(format!("{uid}/{filename}"))
+    if parts.len() == 4 && parts[0] == "avatar" && parts[1] == "groups" {
+        let candidate = format!("groups/{}/{}", parts[2], parts[3]);
+        let (cid, filename) = commands::validate_group_avatar_object_path(&candidate)
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        return Ok(format!("groups/{cid}/{filename}"));
+    }
+    Err(StatusCode::BAD_REQUEST)
 }
 
 fn is_avatar_uri_path(uri_path: &str) -> bool {
@@ -170,6 +176,9 @@ pub fn run() {
             let idle_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+                let mut last_active_touch = std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(90))
+                    .unwrap_or_else(std::time::Instant::now);
                 loop {
                     interval.tick().await;
                     let st = idle_app.state::<AppState>();
@@ -184,14 +193,35 @@ pub fn run() {
                         .ok()
                         .flatten();
                     if let Some(uid) = is_unlocked {
+                        let now = chrono::Utc::now();
                         if matches!(
-                            commands::reconcile_expired_timed_mutes(&st, uid, chrono::Utc::now()).await,
+                            commands::reconcile_expired_timed_mutes(&st, uid, now).await,
                             Ok(true)
                         ) {
                             if let Ok(sess) = st.active_session() {
                                 commands::emit_conversation_organization_updated(&idle_app, &sess);
                             }
                             commands::refresh_taskbar_badge(&idle_app, &st).await;
+                        }
+                        if matches!(
+                            commands::realtime::reconcile_expired_status(&st, uid, now).await,
+                            Ok(true)
+                        ) {
+                            commands::realtime::emit_presence_changed(&idle_app, &st);
+                        }
+                        let share_last = st
+                            .preferences
+                            .lock()
+                            .expect("preferences mutex")
+                            .share_last_active;
+                        if share_last && last_active_touch.elapsed() >= std::time::Duration::from_secs(90) {
+                            if let Ok(sess) = st.active_session() {
+                                last_active_touch = std::time::Instant::now();
+                                let _ = st
+                                    .supabase
+                                    .rpc_touch_last_active(&sess.supabase_access_token, sess.user_id)
+                                    .await;
+                            }
                         }
                     }
                     let idle_ms = platform::window::system_idle_duration_ms();
@@ -322,6 +352,8 @@ pub fn run() {
             commands::conversations::conversation_list,
             commands::conversations::conversation_start_direct,
             commands::conversations::conversation_create_group,
+            commands::conversations::conversation_update_group_avatar,
+            commands::conversations::conversation_update_group_topic,
             commands::conversations::conversation_rename_group,
             commands::conversations::conversation_add_group_member,
             commands::conversations::conversation_remove_group_member,
@@ -335,6 +367,7 @@ pub fn run() {
             commands::messages::bookmark_toggle,
             commands::messages::bookmark_list,
             commands::messages::message_forward,
+            commands::messages::link_preview_fetch,
             commands::messages::message_send,
             commands::messages::message_edit,
             commands::messages::message_remove,

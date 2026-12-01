@@ -120,3 +120,8 @@ Subscribed by the Rust Realtime manager upon login:
 10. **Migration `0010_group_polls.sql` (`013-daily-chat-essentials`)**:
    - Adds `public.poll_votes` (encrypted AEAD+Ed25519 vote rows, PK `(conversation_id, message_id, user_id)`) and `public.poll_closures` (signed closure rows, PK `(conversation_id, message_id)`) with strict group-member + unblocked RLS policies and Realtime `postgres_changes` subscriptions (`poll_votes`, `poll_closures`).
    - Updates `public.remove_sent_message(msg_id uuid)` to delete associated `poll_votes` and `poll_closures` rows alongside `pinned_messages` and `message_reactions`.
+7. **Migration `0011_group_identity_and_last_active.sql` (`014-instant-chat-ux`)**:
+   - Extends `public.conversations` with `avatar_path`, `topic_epoch`, `topic_updated_by`, `topic_nonce`, `topic_ciphertext`, `topic_signature`, `topic_updated_at` and group-only / tuple constraints.
+   - Extends `public.profiles` with `share_last_active` (default `true`) and `last_active_at`.
+   - Narrows `avatars_select_authenticated` (`(storage.foldername(name))[1] <> 'groups'`) and adds member-only `group_avatars_{select,insert,update,delete}_member` storage RLS policies.
+   - Adds narrow `SECURITY DEFINER` RPCs `update_group_avatar`, `update_group_topic`, `set_last_active_sharing`, and `touch_last_active`, plus `presence:global` `share_last_active` track field and `LocalLoopbackStore` parity (see `specs/014-instant-chat-ux/contracts/supabase-schema-and-realtime.md`).

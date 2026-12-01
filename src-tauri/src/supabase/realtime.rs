@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -76,6 +76,15 @@ fn parse_presence_entry(val: &serde_json::Value) -> PresenceState {
     }
 }
 
+fn parse_presence_share_last_active(val: &serde_json::Value) -> bool {
+    val.get("metas")
+        .and_then(|m| m.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|m| m.get("share_last_active"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypingUserDto {
     pub user_id: Uuid,
@@ -95,6 +104,9 @@ pub struct RealtimeManager {
     local_presence: Arc<Mutex<PresenceState>>,
     local_user_id: Arc<Mutex<Option<Uuid>>>,
     locked_away: Arc<AtomicBool>,
+    share_last_active: Arc<AtomicBool>,
+    peer_share_last_active: Arc<Mutex<HashMap<Uuid, bool>>>,
+    peer_last_active: Arc<Mutex<HashMap<Uuid, Option<DateTime<Utc>>>>>,
     typing_by_conv: Arc<Mutex<HashMap<Uuid, HashMap<Uuid, TypingEntry>>>>,
     active_room: Arc<Mutex<Option<Uuid>>>,
     current_token: Arc<Mutex<Option<String>>>,
@@ -116,6 +128,9 @@ impl RealtimeManager {
             local_presence: Arc::new(Mutex::new(PresenceState::default())),
             local_user_id: Arc::new(Mutex::new(None)),
             locked_away: Arc::new(AtomicBool::new(false)),
+            share_last_active: Arc::new(AtomicBool::new(true)),
+            peer_share_last_active: Arc::new(Mutex::new(HashMap::new())),
+            peer_last_active: Arc::new(Mutex::new(HashMap::new())),
             typing_by_conv: Arc::new(Mutex::new(HashMap::new())),
             active_room: Arc::new(Mutex::new(None)),
             current_token: Arc::new(Mutex::new(None)),
@@ -132,6 +147,7 @@ impl RealtimeManager {
     fn build_presence_track_frame(
         user_id: Uuid,
         presence: &PresenceState,
+        share_last_active: bool,
         ref_id: &str,
     ) -> String {
         serde_json::json!({
@@ -145,6 +161,7 @@ impl RealtimeManager {
                     "status": "online",
                     "availability": presence.availability,
                     "status_note": presence.status_note,
+                    "share_last_active": share_last_active,
                     "online_at": Utc::now().to_rfc3339()
                 }
             },
@@ -189,8 +206,66 @@ impl RealtimeManager {
             .lock()
             .expect("presence_by_user lock")
             .insert(user_id, eff.clone());
-        let frame = Self::build_presence_track_frame(user_id, &eff, &self.next_ref());
+        let frame = Self::build_presence_track_frame(
+            user_id,
+            &eff,
+            self.share_last_active.load(Ordering::SeqCst),
+            &self.next_ref(),
+        );
         self.send_frame(frame);
+    }
+
+    pub fn set_share_last_active(&self, user_id: Uuid, enabled: bool) {
+        self.share_last_active.store(enabled, Ordering::SeqCst);
+        let eff = self.effective_local_presence();
+        let frame = Self::build_presence_track_frame(user_id, &eff, enabled, &self.next_ref());
+        self.send_frame(frame);
+    }
+
+    pub fn record_peer_presence_leave(&self, peer_id: Uuid, shared: bool, now: DateTime<Utc>) {
+        self.peer_share_last_active
+            .lock()
+            .expect("peer_share_last_active lock")
+            .insert(peer_id, shared);
+        self.peer_last_active
+            .lock()
+            .expect("peer_last_active lock")
+            .insert(peer_id, if shared { Some(now) } else { None });
+    }
+
+    pub fn last_active_map(&self) -> HashMap<String, Option<DateTime<Utc>>> {
+        self.peer_last_active
+            .lock()
+            .expect("peer_last_active lock")
+            .iter()
+            .map(|(uid, ts)| (uid.to_string(), *ts))
+            .collect()
+    }
+
+    pub fn resolve_peer_last_active(
+        &self,
+        peer_id: Uuid,
+        profile: Option<&crate::supabase::ProfileRow>,
+    ) -> Option<DateTime<Utc>> {
+        if let Some(p) = profile {
+            if !p.share_last_active {
+                return None;
+            }
+        }
+        let rt_entry = self
+            .peer_last_active
+            .lock()
+            .expect("peer_last_active lock")
+            .get(&peer_id)
+            .copied();
+        match rt_entry {
+            Some(None) => None,
+            Some(Some(rt_ts)) => match profile.and_then(|p| p.last_active_at) {
+                Some(db_ts) => Some(rt_ts.max(db_ts)),
+                None => Some(rt_ts),
+            },
+            None => profile.and_then(|p| if p.share_last_active { p.last_active_at } else { None }),
+        }
     }
 
     pub fn set_locked_away(&self, user_id: Uuid, locked: bool) {
@@ -201,7 +276,12 @@ impl RealtimeManager {
             .lock()
             .expect("presence_by_user lock")
             .insert(user_id, eff.clone());
-        let frame = Self::build_presence_track_frame(user_id, &eff, &self.next_ref());
+        let frame = Self::build_presence_track_frame(
+            user_id,
+            &eff,
+            self.share_last_active.load(Ordering::SeqCst),
+            &self.next_ref(),
+        );
         self.send_frame(frame);
     }
 
@@ -395,6 +475,9 @@ impl RealtimeManager {
         let presence_by_user = Arc::clone(&self.presence_by_user);
         let local_presence = Arc::clone(&self.local_presence);
         let locked_away = Arc::clone(&self.locked_away);
+        let share_last_active = Arc::clone(&self.share_last_active);
+        let peer_share_last_active = Arc::clone(&self.peer_share_last_active);
+        let peer_last_active = Arc::clone(&self.peer_last_active);
         let typing_by_conv = Arc::clone(&self.typing_by_conv);
         let active_room = Arc::clone(&self.active_room);
         let current_token = Arc::clone(&self.current_token);
@@ -499,7 +582,12 @@ impl RealtimeManager {
                 } else {
                     local_presence.lock().expect("local_presence lock").clone()
                 };
-                let track_presence = Self::build_presence_track_frame(user_id, &eff_presence, "3");
+                let track_presence = Self::build_presence_track_frame(
+                    user_id,
+                    &eff_presence,
+                    share_last_active.load(Ordering::SeqCst),
+                    "3",
+                );
                 let _ = write.send(WsMessage::Text(track_presence.into())).await;
                 on_event(serde_json::json!({ "event": "realtime_connected" }));
 
@@ -551,12 +639,19 @@ impl RealtimeManager {
                                                     local_presence.lock().expect("local_presence lock").clone()
                                                 };
                                                 let mut guard = presence_by_user.lock().expect("presence_by_user");
+                                                let mut share_guard = peer_share_last_active.lock().expect("peer_share_last_active");
+                                                let mut last_guard = peer_last_active.lock().expect("peer_last_active");
                                                 guard.clear();
                                                 guard.insert(user_id, eff_local);
                                                 for (k, entry_val) in map {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
                                                         if uid != user_id {
                                                             guard.insert(uid, parse_presence_entry(entry_val));
+                                                            let shared = parse_presence_share_last_active(entry_val);
+                                                            share_guard.insert(uid, shared);
+                                                            if !shared {
+                                                                last_guard.insert(uid, None);
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -564,18 +659,35 @@ impl RealtimeManager {
                                         } else if event == "presence_diff" {
                                             if let Some(joins) = val.pointer("/payload/joins").and_then(|v| v.as_object()) {
                                                 let mut guard = presence_by_user.lock().expect("presence_by_user");
+                                                let mut share_guard = peer_share_last_active.lock().expect("peer_share_last_active");
+                                                let mut last_guard = peer_last_active.lock().expect("peer_last_active");
                                                 for (k, entry_val) in joins {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
                                                         guard.insert(uid, parse_presence_entry(entry_val));
+                                                        let shared = parse_presence_share_last_active(entry_val);
+                                                        share_guard.insert(uid, shared);
+                                                        if !shared {
+                                                            last_guard.insert(uid, None);
+                                                        }
                                                     }
                                                 }
                                             }
                                             if let Some(leaves) = val.pointer("/payload/leaves").and_then(|v| v.as_object()) {
                                                 let mut guard = presence_by_user.lock().expect("presence_by_user");
-                                                for k in leaves.keys() {
+                                                let mut share_guard = peer_share_last_active.lock().expect("peer_share_last_active");
+                                                let mut last_guard = peer_last_active.lock().expect("peer_last_active");
+                                                let now = Utc::now();
+                                                for (k, entry_val) in leaves {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
                                                         if uid != user_id {
                                                             guard.remove(&uid);
+                                                            let shared = if entry_val.get("metas").is_some() {
+                                                                parse_presence_share_last_active(entry_val)
+                                                            } else {
+                                                                share_guard.get(&uid).copied().unwrap_or(true)
+                                                            };
+                                                            share_guard.insert(uid, shared);
+                                                            last_guard.insert(uid, if shared { Some(now) } else { None });
                                                         }
                                                     }
                                                 }
