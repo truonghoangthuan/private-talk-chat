@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::Write;
 
 use private_talk_lib::commands::auth::{auth_lock_session_core, auth_register_core, RegisterArgs};
-use private_talk_lib::commands::messages::message_preview_attachment_file_core;
+use private_talk_lib::commands::messages::attachment_stage_preview_core;
 use private_talk_lib::commands::{AppState, AttachmentKind};
 use private_talk_lib::supabase::SupabaseClient;
 use tempfile::tempdir;
@@ -90,9 +90,9 @@ async fn preview_rejects_unauthenticated_and_locked_sessions_fail_closed() {
         dir.path().join("unauth.dpapi"),
         SupabaseClient::new_local(),
     );
-    let err = message_preview_attachment_file_core(
+    let err = attachment_stage_preview_core(
         &unauth_state,
-        png_path.to_string_lossy().into_owned(),
+        vec![png_path.to_string_lossy().into_owned()],
     )
     .await
     .expect_err("unauthenticated must fail");
@@ -101,9 +101,9 @@ async fn preview_rejects_unauthenticated_and_locked_sessions_fail_closed() {
     // Locked
     let (_sdir, locked_state) = make_unlocked_state().await;
     auth_lock_session_core(&locked_state).await.expect("lock");
-    let err = message_preview_attachment_file_core(
+    let err = attachment_stage_preview_core(
         &locked_state,
-        png_path.to_string_lossy().into_owned(),
+        vec![png_path.to_string_lossy().into_owned()],
     )
     .await
     .expect_err("locked must fail");
@@ -116,37 +116,37 @@ async fn preview_rejects_missing_directory_empty_and_oversized_files() {
 
     // Missing file
     let missing = dir.path().join("does-not-exist.png");
-    let err = message_preview_attachment_file_core(&state, missing.to_string_lossy().into_owned())
+    let res = attachment_stage_preview_core(&state, vec![missing.to_string_lossy().into_owned()])
         .await
-        .expect_err("missing must fail");
-    assert_eq!(err.code, "IO_ERROR");
+        .expect("batch returns per-item error");
+    assert!(res[0].error.as_deref().is_some_and(|e| e.contains("Unable to read")));
 
     // Directory
     let subdir = dir.path().join("folder");
     fs::create_dir(&subdir).expect("mkdir");
-    let err = message_preview_attachment_file_core(&state, subdir.to_string_lossy().into_owned())
+    let res = attachment_stage_preview_core(&state, vec![subdir.to_string_lossy().into_owned()])
         .await
-        .expect_err("directory must fail");
-    assert_eq!(err.code, "INVALID_ATTACHMENT");
+        .expect("batch returns per-item error");
+    assert!(res[0].error.as_deref().is_some_and(|e| e.contains("not a readable file")));
 
     // 0-byte file
     let empty_path = dir.path().join("empty.png");
     File::create(&empty_path).expect("create empty");
-    let err =
-        message_preview_attachment_file_core(&state, empty_path.to_string_lossy().into_owned())
+    let res =
+        attachment_stage_preview_core(&state, vec![empty_path.to_string_lossy().into_owned()])
             .await
-            .expect_err("empty must fail");
-    assert_eq!(err.code, "INVALID_ATTACHMENT");
+            .expect("batch returns per-item error");
+    assert!(res[0].error.as_deref().is_some_and(|e| e.contains("empty")));
 
     // > 50 MB file (52,428,801 bytes)
     let big_path = dir.path().join("oversized.bin");
     let f = File::create(&big_path).expect("create big");
     f.set_len(52_428_801).expect("set_len");
     drop(f);
-    let err = message_preview_attachment_file_core(&state, big_path.to_string_lossy().into_owned())
+    let res = attachment_stage_preview_core(&state, vec![big_path.to_string_lossy().into_owned()])
         .await
-        .expect_err("oversized must fail");
-    assert_eq!(err.code, "FILE_TOO_LARGE");
+        .expect("batch returns per-item error");
+    assert!(res[0].error.as_deref().is_some_and(|e| e.contains("50 MB")));
 }
 
 #[tokio::test]
@@ -155,32 +155,32 @@ async fn preview_returns_none_thumbnail_for_non_images_and_corrupted_images() {
 
     let mp4_path = dir.path().join("clip.mp4");
     fs::write(&mp4_path, b"fake-mp4-bytes").expect("write mp4");
-    let mp4 = message_preview_attachment_file_core(&state, mp4_path.to_string_lossy().into_owned())
+    let mp4 = attachment_stage_preview_core(&state, vec![mp4_path.to_string_lossy().into_owned()])
         .await
         .expect("mp4 preview");
-    assert_eq!(mp4.kind, AttachmentKind::Video);
-    assert_eq!(mp4.size_bytes, 14);
-    assert!(mp4.thumbnail_data_url.is_none());
+    assert_eq!(mp4[0].kind, AttachmentKind::Video);
+    assert_eq!(mp4[0].size_bytes, 14);
+    assert!(mp4[0].preview_data_url.is_none());
 
     let pdf_path = dir.path().join("doc.pdf");
     fs::write(&pdf_path, b"%PDF-1.4\n").expect("write pdf");
-    let pdf = message_preview_attachment_file_core(&state, pdf_path.to_string_lossy().into_owned())
+    let pdf = attachment_stage_preview_core(&state, vec![pdf_path.to_string_lossy().into_owned()])
         .await
         .expect("pdf preview");
-    assert_eq!(pdf.kind, AttachmentKind::File);
-    assert!(pdf.thumbnail_data_url.is_none());
+    assert_eq!(pdf[0].kind, AttachmentKind::File);
+    assert!(pdf[0].preview_data_url.is_none());
 
     let corrupt_path = dir.path().join("corrupt.png");
     let mut corrupt = Vec::from(MINIMAL_1X1_PNG);
     corrupt.truncate(12); // valid PNG header, truncated body
     fs::write(&corrupt_path, &corrupt).expect("write corrupt");
     let corrupt_dto =
-        message_preview_attachment_file_core(&state, corrupt_path.to_string_lossy().into_owned())
+        attachment_stage_preview_core(&state, vec![corrupt_path.to_string_lossy().into_owned()])
             .await
             .expect("corrupt png should fall back cleanly");
-    assert_eq!(corrupt_dto.kind, AttachmentKind::Image);
-    // Small <=256 KiB valid PNG magic bytes may pass through or return None if invalid;
-    // test completely non-PNG magic bytes for guaranteed None fallback:
+    assert_eq!(corrupt_dto[0].kind, AttachmentKind::Image);
+
+    // Completely non-PNG magic bytes fail magic check and fall back to File with None preview:
     let bad_magic_path = dir.path().join("not-actually-png.png");
     let mut bad_bytes = vec![0x00u8; 300_000];
     bad_bytes[..4].copy_from_slice(b"NOPE");
@@ -188,12 +188,11 @@ async fn preview_returns_none_thumbnail_for_non_images_and_corrupted_images() {
     f.write_all(&bad_bytes).expect("write bad");
     drop(f);
     let bad_dto =
-        message_preview_attachment_file_core(&state, bad_magic_path.to_string_lossy().into_owned())
+        attachment_stage_preview_core(&state, vec![bad_magic_path.to_string_lossy().into_owned()])
             .await
             .expect("bad magic png should fall back cleanly");
-    assert_eq!(bad_dto.kind, AttachmentKind::Image);
-    assert!(bad_dto.thumbnail_data_url.is_none());
-    let _ = corrupt_dto;
+    assert_eq!(bad_dto[0].kind, AttachmentKind::File);
+    assert!(bad_dto[0].preview_data_url.is_none());
 }
 
 #[tokio::test]
@@ -212,27 +211,27 @@ async fn preview_generates_data_urls_for_small_and_large_images_with_zero_temp_f
         .collect();
 
     let small_dto =
-        message_preview_attachment_file_core(&state, small_path.to_string_lossy().into_owned())
+        attachment_stage_preview_core(&state, vec![small_path.to_string_lossy().into_owned()])
             .await
             .expect("small png preview");
-    assert_eq!(small_dto.kind, AttachmentKind::Image);
-    assert_eq!(small_dto.mime_type, "image/png");
+    assert_eq!(small_dto[0].kind, AttachmentKind::Image);
+    assert_eq!(small_dto[0].mime_type, "image/png");
     assert!(
-        small_dto
-            .thumbnail_data_url
+        small_dto[0]
+            .preview_data_url
             .as_deref()
             .is_some_and(|u| u.starts_with("data:image/png;base64,"))
     );
 
     let large_dto =
-        message_preview_attachment_file_core(&state, large_path.to_string_lossy().into_owned())
+        attachment_stage_preview_core(&state, vec![large_path.to_string_lossy().into_owned()])
             .await
             .expect("large png preview");
-    assert_eq!(large_dto.kind, AttachmentKind::Image);
+    assert_eq!(large_dto[0].kind, AttachmentKind::Image);
     #[cfg(windows)]
     assert!(
-        large_dto
-            .thumbnail_data_url
+        large_dto[0]
+            .preview_data_url
             .as_deref()
             .is_some_and(|u| u.starts_with("data:image/png;base64,"))
     );
