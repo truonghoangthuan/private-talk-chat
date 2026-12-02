@@ -77,7 +77,7 @@ export function EmojiPickerPopover({
         )}
       </div>
 
-      <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+      <div className="flex flex-wrap items-center gap-1">
         <button
           type="button"
           onClick={() => setCategory("All")}
@@ -110,13 +110,13 @@ export function EmojiPickerPopover({
           <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] px-1">
             Recent
           </div>
-          <div className="w-max grid grid-cols-[repeat(8,2rem)] gap-0.5">
+          <div className="w-full grid grid-cols-8 gap-0.5">
             {recentEmojis.slice(0, 8).map((emoji) => (
               <button
                 key={`recent-${emoji}`}
                 type="button"
                 onClick={() => handlePick(emoji)}
-                className="w-8 h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                className="w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
                 title={emoji}
               >
                 {emoji}
@@ -126,19 +126,19 @@ export function EmojiPickerPopover({
         </div>
       )}
 
-      <div className="max-h-48 overflow-y-auto">
+      <div className="max-h-48 overflow-y-auto overflow-x-hidden pr-1">
         {filtered.length === 0 ? (
           <p className="py-4 text-center text-xs text-[var(--text-muted)]">
             No matching emojis
           </p>
         ) : (
-          <div className="w-max grid grid-cols-[repeat(8,2rem)] gap-0.5">
+          <div className="w-full grid grid-cols-8 gap-0.5">
             {filtered.map((entry) => (
               <button
                 key={entry.emoji}
                 type="button"
                 onClick={() => handlePick(entry.emoji)}
-                className="w-8 h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                className="w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
                 title={entry.name}
                 aria-label={entry.name}
               >

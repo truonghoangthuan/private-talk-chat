@@ -990,8 +990,8 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
 #[tokio::test]
 async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
     use private_talk_lib::commands::messages::{
-        message_edit_core, message_forward_core, message_load_initial_core, poll_close_core,
-        poll_create_core, poll_vote_core,
+        fetch_and_decrypt_single_message, message_edit_core, message_forward_core,
+        message_load_initial_core, poll_close_core, poll_create_core, poll_vote_core,
     };
     use private_talk_lib::crypto::aead::{
         encrypt_and_sign_message, DecryptionStatus, EncryptedMessageEnvelope,
@@ -1328,4 +1328,21 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
         .unwrap();
     assert_eq!(bad_dto.status, DecryptionStatus::VerificationFailed);
     assert!(bad_dto.poll.is_none());
+
+    // 9. Single-message decryption (Realtime/pin path) hydrates group polls and fails closed on DM polls
+    let created_uuid = Uuid::parse_str(&created.id).unwrap();
+    let single_group = fetch_and_decrypt_single_message(&state, group_cid, created_uuid)
+        .await
+        .expect("single group poll");
+    assert_eq!(single_group.status, DecryptionStatus::Verified);
+    let single_poll = single_group.poll.expect("hydrated poll on single-message decrypt");
+    assert_eq!(single_poll.question, "DeploySecretReleaseWindow");
+    assert!(single_poll.is_closed);
+    assert_eq!(single_poll.options[2].vote_count, 1);
+
+    let single_dm_bad = fetch_and_decrypt_single_message(&state, dm_cid, bad_dm_mid)
+        .await
+        .expect("single dm poll");
+    assert_eq!(single_dm_bad.status, DecryptionStatus::VerificationFailed);
+    assert!(single_dm_bad.poll.is_none());
 }
