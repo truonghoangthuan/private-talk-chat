@@ -206,7 +206,13 @@ function fail(message: string): never {
 type Handlers = Record<string, (args: Record<string, unknown>) => unknown>;
 
 const handlers: Handlers = {
-  auth_restore_session: () => null,
+  auth_restore_session: () => {
+    if (sessionStorage.getItem("e2e:restore_unlocked") === "1") {
+      currentUser = ALICE;
+      return { status: "unlocked", profile: ALICE };
+    }
+    return { status: "unauthenticated", profile: null };
+  },
 
   auth_login: ({ username, password }) => {
     const entry = registeredUsers.get(String(username));

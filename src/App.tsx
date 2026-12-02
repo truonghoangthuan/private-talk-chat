@@ -725,6 +725,7 @@ export function App() {
     tauriClient
       .authRestoreSession()
       .then((restored) => {
+        if (!restored) return;
         if (restored.status === "locked") {
           setLockedSession({
             username: restored.locked_username || "",
@@ -749,6 +750,7 @@ export function App() {
           );
         }
       })
+      .catch(() => {})
       .finally(() => setBooting(false));
   }, []);
 
@@ -1076,6 +1078,35 @@ export function App() {
     },
   });
 
+  const activeConversation =
+    conversations.find((c) => c.id === selectedConversationId) || null;
+
+  const galleryItems = useMemo(
+    () =>
+      activeConversation
+        ? buildConversationMediaGallery(messages, hydratedSharedMedia, activeConversation.id)
+        : [],
+    [activeConversation, messages, hydratedSharedMedia]
+  );
+
+  useEffect(() => {
+    setLightboxMessageId(null);
+    setHydratedSharedMedia([]);
+    lastLightboxIndexRef.current = 0;
+  }, [selectedConversationId]);
+
+  useEffect(() => {
+    if (!lightboxMessageId) return;
+    const idx = galleryItems.findIndex((item) => item.messageId === lightboxMessageId);
+    if (idx >= 0) {
+      lastLightboxIndexRef.current = idx;
+      return;
+    }
+    setLightboxMessageId((prev) =>
+      reconcileLightboxAfterRemoval(galleryItems, prev, lastLightboxIndexRef.current)
+    );
+  }, [galleryItems, lightboxMessageId]);
+
   if (booting) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]">
@@ -1207,35 +1238,6 @@ export function App() {
       </div>
     );
   }
-
-  const activeConversation =
-    conversations.find((c) => c.id === selectedConversationId) || null;
-
-  const galleryItems = useMemo(
-    () =>
-      activeConversation
-        ? buildConversationMediaGallery(messages, hydratedSharedMedia, activeConversation.id)
-        : [],
-    [activeConversation, messages, hydratedSharedMedia]
-  );
-
-  useEffect(() => {
-    setLightboxMessageId(null);
-    setHydratedSharedMedia([]);
-    lastLightboxIndexRef.current = 0;
-  }, [selectedConversationId]);
-
-  useEffect(() => {
-    if (!lightboxMessageId) return;
-    const idx = galleryItems.findIndex((item) => item.messageId === lightboxMessageId);
-    if (idx >= 0) {
-      lastLightboxIndexRef.current = idx;
-      return;
-    }
-    setLightboxMessageId((prev) =>
-      reconcileLightboxAfterRemoval(galleryItems, prev, lastLightboxIndexRef.current)
-    );
-  }, [galleryItems, lightboxMessageId]);
 
   const activeTypingUsers = activeConversation
     ? (typingByConv[activeConversation.id] || []).filter(
