@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { MessageBubble } from "./MessageBubble";
 import { MessageTimeline } from "./MessageTimeline";
+import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { formatClockTime } from "../../lib/formatting";
 import type { MessageDto } from "../../lib/types";
 
@@ -306,5 +307,14 @@ describe("MessageTimeline poll card rendering", () => {
       />
     );
     expect(memberHtml).not.toContain("Close Poll");
+  });
+
+  it("renders EmojiPickerPopover with wrapped categories and overflow-x-hidden grid without w-max", () => {
+    const html = renderToStaticMarkup(<EmojiPickerPopover onSelect={() => {}} />);
+    expect(html).toContain("flex-wrap");
+    expect(html).toContain("overflow-x-hidden");
+    expect(html).toContain("grid-cols-8");
+    expect(html).not.toContain("w-max");
+    expect(html).not.toContain("overflow-x-auto");
   });
 });

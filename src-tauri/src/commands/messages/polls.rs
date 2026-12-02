@@ -397,6 +397,12 @@ pub async fn poll_create_core(
         )
         .await?;
 
+    state
+        .recent_sent_ids
+        .lock()
+        .expect("recent_sent_ids")
+        .put(row.id, std::time::Instant::now());
+
     let my_profile = get_profile_cached(state, &sess.supabase_access_token, sess.user_id).await?;
     let dto = MessageDto {
         id: row.id.to_string(),

@@ -241,7 +241,9 @@ async fn resolve_reply_preview(
             sender_id: parent_row.sender_id.to_string(),
             sender_display_name,
             status: DecryptionStatus::Verified,
-            text: env.text,
+            text: env
+                .text
+                .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
             has_attachment: env.attachment.is_some(),
             attachment_mime: env.attachment.map(|a| a.mime_type),
             is_edited: parent_row.is_edited,
@@ -426,6 +428,43 @@ async fn decrypt_message_row_with_context(
         attachment_dto = Some(build_attachment_dto(row.conversation_id, row.id, att_meta));
     }
 
+    let poll_dto = if let Some(poll_def) = envelope.poll {
+        let convs = state
+            .supabase
+            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+            .await?;
+        let conv_opt = convs.into_iter().find(|c| c.id == row.conversation_id);
+        let is_group = conv_opt.as_ref().is_some_and(|c| c.is_group);
+        if !is_group {
+            return Ok(failed_message_dto(
+                row,
+                sender.username,
+                sender.display_name,
+                sender_avatar_url,
+                seen_by,
+            ));
+        }
+        let host_id = conv_opt.and_then(|c| c.host_id);
+        let members = state
+            .supabase
+            .list_conversation_members(&sess.supabase_access_token, row.conversation_id)
+            .await?;
+        let active_member_ids: HashSet<Uuid> = members.iter().map(|m| m.user_id).collect();
+        let mut hydrated = hydrate_polls_for_messages(
+            state,
+            sess,
+            row.conversation_id,
+            true,
+            host_id,
+            &active_member_ids,
+            &[(row.id, row.sender_id, poll_def)],
+        )
+        .await?;
+        hydrated.remove(&row.id)
+    } else {
+        None
+    };
+
     let (is_pinned, pinned_at, pinned_by_display_name) = match pinned_map.get(&row.id) {
         Some((pin, name)) => (true, Some(pin.pinned_at), Some(name.clone())),
         None => (false, None, None),
@@ -454,7 +493,7 @@ async fn decrypt_message_row_with_context(
         created_at: row.created_at,
         seen_by,
         reactions: Vec::new(),
-        poll: None,
+        poll: poll_dto,
         link_preview: envelope.link_preview.map(to_link_preview_dto),
     };
     state.search_index.upsert_dto(&dto);

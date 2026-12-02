@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --bg-canvas: #F4F7FB;
   --bg-surface: #FFFFFF;
   --bg-surface-elevated: #F8FAFC;
@@ -15,9 +16,13 @@
   --accent-text: #0369A1;
   --status-online: #10B981;
   --status-alert: #EF4444;
+  --scrollbar-thumb: rgba(15, 23, 42, 0.18);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.32);
+  --scrollbar-thumb-active: rgba(15, 23, 42, 0.45);
 }
 
 .dark {
+  color-scheme: dark;
   --bg-canvas: #090D14;
   --bg-surface: #101722;
   --bg-surface-elevated: #162030;
@@ -32,6 +37,9 @@
   --accent-text: #4DA3FF;
   --status-online: #10B981;
   --status-alert: #EF4444;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.24);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.42);
+  --scrollbar-thumb-active: rgba(148, 163, 184, 0.58);
 }
 
 html,
@@ -142,6 +150,50 @@ body,
 .timeline-message-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
+}
+
+.timeline-message-row:hover,
+.timeline-message-row:focus-within {
+  content-visibility: visible;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

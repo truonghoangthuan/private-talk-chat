@@ -27,6 +27,7 @@ import { tauriClient } from "./lib/tauri-client";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
 import { useRealtimeEvents } from "./hooks/useRealtimeEvents";
+import { upsertMessageWithReplySync } from "./lib/timeline";
 import {
   computeDocumentTitle,
   formatOfflineDuration,
@@ -1730,12 +1731,16 @@ export function App() {
       {activeModal === "poll_create" && activeConversation?.is_group && (
         <PollCreatorModal
           onCreate={async (question, options, allowMultiple) => {
-            await tauriClient.pollCreate(
+            const created = await tauriClient.pollCreate(
               activeConversation.id,
               question,
               options,
               allowMultiple
             );
+            if (selectedConversationIdRef.current === created.conversation_id) {
+              setMessages((prev) => upsertMessageWithReplySync(prev, created));
+            }
+            handleMessageCommitted(created);
             await refreshContactsAndConversations();
           }}
           onClose={() => setActiveModal(null)}

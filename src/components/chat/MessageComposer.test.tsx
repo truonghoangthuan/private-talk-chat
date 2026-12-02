@@ -145,7 +145,7 @@ it("defaults the composer textarea to overflow-y-hidden instead of permanent ove
   expect(textbox).not.toContain("overflow-y-auto");
 });
 
-it("renders the open emoji picker popover with w-max so 8 columns do not collapse", () => {
+it("renders the open emoji picker popover with w-full grid-cols-8 and overflow-x-hidden", () => {
   // State order in MessageComposer: text, stagedAttachments, error, sending, isDragOver, showEmojiPicker
   for (let i = 0; i < 5; i++) {
     initialState.mockImplementationOnce((v) => v);
@@ -159,7 +159,9 @@ it("renders the open emoji picker popover with w-max so 8 columns do not collaps
       onTypingChange={() => {}}
     />,
   );
-  expect(markup).toContain("w-max grid grid-cols-[repeat(8,2rem)]");
+  expect(markup).toContain("w-full grid grid-cols-8");
+  expect(markup).toContain("overflow-x-hidden");
+  expect(markup).not.toContain("w-max");
 });
 
 it("extracts valid pasted images without plain text and rejects disallowed or oversized blobs", () => {

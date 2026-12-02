@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus, Trash2, X } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto } from "../../lib/types";
@@ -102,18 +103,42 @@ export const MessageBubble = memo(function MessageBubble({
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [showAllReactions, setShowAllReactions] = useState(false);
+  const [reactionPickerPos, setReactionPickerPos] = useState<{ left: number; top: number } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
   const [confirmExecSave, setConfirmExecSave] = useState(false);
   const [fileSaveError, setFileSaveError] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const reactionPickerRef = useRef<HTMLDivElement | null>(null);
+  const reactionTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!reactionPickerOpen || typeof window === "undefined") {
+      setReactionPickerPos(null);
+      return;
+    }
+    const trigger = reactionTriggerRef.current;
+    const picker = reactionPickerRef.current;
+    if (!trigger || !picker) return;
+    const tr = trigger.getBoundingClientRect();
+    const pr = picker.getBoundingClientRect();
+    const pad = 8;
+    const gap = 6;
+    const aboveTop = tr.top - pr.height - gap;
+    const rawTop = aboveTop >= pad ? aboveTop : tr.bottom + gap;
+    const top = Math.max(pad, Math.min(rawTop, window.innerHeight - pr.height - pad));
+    const rawLeft = isOwn ? tr.right - pr.width : tr.left;
+    const left = Math.max(pad, Math.min(rawLeft, window.innerWidth - pr.width - pad));
+    setReactionPickerPos({ left, top });
+  }, [reactionPickerOpen, showAllReactions, isOwn]);
 
   useEffect(() => {
     if (!reactionPickerOpen) return;
     const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
         reactionPickerRef.current &&
-        !reactionPickerRef.current.contains(e.target as Node)
+        !reactionPickerRef.current.contains(target) &&
+        !(reactionTriggerRef.current && reactionTriggerRef.current.contains(target))
       ) {
         setReactionPickerOpen(false);
       }
@@ -124,11 +149,16 @@ export const MessageBubble = memo(function MessageBubble({
         setReactionPickerOpen(false);
       }
     };
+    const handleDismiss = () => setReactionPickerOpen(false);
     document.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleDismiss, true);
+    window.addEventListener("resize", handleDismiss);
     return () => {
       document.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleDismiss, true);
+      window.removeEventListener("resize", handleDismiss);
     };
   }, [reactionPickerOpen]);
 
@@ -477,6 +507,7 @@ export const MessageBubble = memo(function MessageBubble({
               <>
                 {onToggleReaction && (
                   <button
+                    ref={reactionTriggerRef}
                     type="button"
                     onClick={() => {
                       setShowAllReactions(false);
@@ -962,6 +993,7 @@ export const MessageBubble = memo(function MessageBubble({
           <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center gap-1 transition-opacity mb-1">
             {onToggleReaction && (
               <button
+                ref={reactionTriggerRef}
                 type="button"
                 onClick={() => {
                   setShowAllReactions(false);
@@ -1019,50 +1051,57 @@ export const MessageBubble = memo(function MessageBubble({
         )}
       </div>
 
-      {reactionPickerOpen && onToggleReaction && (
-        <div
-          ref={reactionPickerRef}
-          className={`absolute bottom-full mb-1.5 z-30 ${
-            isOwn ? "right-0" : "left-9"
-          }`}
-        >
-          {showAllReactions ? (
-            <EmojiPickerPopover
-              onSelect={(emoji) => {
-                setReactionPickerOpen(false);
-                void onToggleReaction(message.id, emoji);
-              }}
-              onClose={() => setReactionPickerOpen(false)}
-              align={isOwn ? "right" : "left"}
-            />
-          ) : (
-            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs">
-              {QUICK_REACTION_EMOJIS.map((emoji) => (
+      {reactionPickerOpen &&
+        onToggleReaction &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={reactionPickerRef}
+            style={
+              reactionPickerPos
+                ? { left: reactionPickerPos.left, top: reactionPickerPos.top }
+                : { left: 8, top: 8, visibility: "hidden" }
+            }
+            className="fixed z-50"
+          >
+            {showAllReactions ? (
+              <EmojiPickerPopover
+                onSelect={(emoji) => {
+                  setReactionPickerOpen(false);
+                  void onToggleReaction(message.id, emoji);
+                }}
+                onClose={() => setReactionPickerOpen(false)}
+                align={isOwn ? "right" : "left"}
+              />
+            ) : (
+              <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs">
+                {QUICK_REACTION_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      setReactionPickerOpen(false);
+                      void onToggleReaction(message.id, emoji);
+                    }}
+                    aria-label={`React with ${emoji}`}
+                    className="w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-sm transition-colors"
+                  >
+                    {emoji}
+                  </button>
+                ))}
                 <button
-                  key={emoji}
                   type="button"
-                  onClick={() => {
-                    setReactionPickerOpen(false);
-                    void onToggleReaction(message.id, emoji);
-                  }}
-                  aria-label={`React with ${emoji}`}
-                  className="w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-sm transition-colors"
+                  onClick={() => setShowAllReactions(true)}
+                  aria-label="More reactions"
+                  className="px-2 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
-                  {emoji}
+                  More
                 </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setShowAllReactions(true)}
-                aria-label="More reactions"
-                className="px-2 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              >
-                More
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
 
       {message.reactions.length > 0 && (
         <div
