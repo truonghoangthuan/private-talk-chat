@@ -59,4 +59,19 @@ test.describe("auth", () => {
       conversationRow(page, "Hey, are we still on for tomorrow"),
     ).toBeVisible();
   });
+
+  test("restoring an unlocked session on startup renders the main chat UI without page errors", async ({
+    page,
+  }) => {
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err));
+    await page.addInitScript(() => {
+      sessionStorage.setItem("e2e:restore_unlocked", "1");
+    });
+    await page.goto("/");
+    await expect(
+      conversationRow(page, "Hey, are we still on for tomorrow"),
+    ).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
 });
