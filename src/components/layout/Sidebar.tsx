@@ -16,6 +16,7 @@ import {
   NotebookPen,
   Pin,
   Search,
+  Timer,
   UserMinus,
   UserPlus,
   Users,
@@ -33,7 +34,12 @@ import type {
   TypingUserDto,
 } from "../../lib/types";
 import { extractErrorMessage } from "../../lib/tauri-client";
-import { formatLastActiveLabel, formatSidebarTimestamp, maskSpoilersInText } from "../../lib/formatting";
+import {
+  formatDisappearingTimerLabel,
+  formatLastActiveLabel,
+  formatSidebarTimestamp,
+  maskSpoilersInText,
+} from "../../lib/formatting";
 import {
   filterConversationsByTab,
   getPresenceMeta,
@@ -938,7 +944,11 @@ export const Sidebar = memo(function Sidebar({
                 </p>
                 <p className="text-xs text-[var(--text-primary)] line-clamp-2 break-words">
                   {(b.text_preview ? maskSpoilersInText(b.text_preview) : null) ||
-                    (b.attachment_file_name ? `Attachment: ${b.attachment_file_name}` : "Encrypted message")}
+                    (b.attachment_is_spoiler
+                      ? b.attachment_file_name || "[Spoiler photo]"
+                      : b.attachment_file_name
+                      ? `Attachment: ${b.attachment_file_name}`
+                      : "Encrypted message")}
                 </p>
                 <div className="flex items-center justify-end gap-2 pt-0.5">
                   {onJumpToBookmark && (
@@ -1166,6 +1176,12 @@ export const Sidebar = memo(function Sidebar({
                         />
                       )}
                       <span className="text-xs font-semibold truncate">{title}</span>
+                      {formatDisappearingTimerLabel(conv.disappearing_ttl_seconds) && (
+                        <Timer
+                          className="w-3 h-3 shrink-0 text-amber-500"
+                          aria-label={`Disappearing messages ${formatDisappearingTimerLabel(conv.disappearing_ttl_seconds)}`}
+                        />
+                      )}
                       {isMuted && (
                         <BellOff
                           className="w-3 h-3 shrink-0 text-[var(--text-muted)]"

@@ -150,8 +150,10 @@ export function upsertMessageWithReplySync(
           ...m.reply_to,
           status: nextStatus,
           text: null,
+          quoted_text: null,
           has_attachment: false,
           attachment_mime: null,
+          attachment_is_spoiler: false,
         },
       };
     }
@@ -163,6 +165,7 @@ export function upsertMessageWithReplySync(
         text: updated.text,
         has_attachment: Boolean(updated.attachment),
         attachment_mime: updated.attachment?.mime_type ?? null,
+        attachment_is_spoiler: Boolean(updated.attachment?.is_spoiler),
         is_edited: updated.is_edited,
       },
     };
@@ -407,6 +410,7 @@ export interface ConversationMediaGalleryItem {
   fileName: string;
   mediaUrl: string;
   sizeBytes: number;
+  isSpoiler?: boolean;
 }
 
 export function buildConversationMediaGallery(
@@ -440,6 +444,7 @@ export function buildConversationMediaGallery(
       fileName: att.file_name,
       mediaUrl: att.media_url,
       sizeBytes: att.size_bytes,
+      isSpoiler: Boolean(att.is_spoiler),
     });
   }
 
@@ -456,6 +461,7 @@ export function buildConversationMediaGallery(
       fileName: item.file_name,
       mediaUrl: item.media_url,
       sizeBytes: item.size_bytes,
+      isSpoiler: Boolean(item.is_spoiler),
     });
   }
 

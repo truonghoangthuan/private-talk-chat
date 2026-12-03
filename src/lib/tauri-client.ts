@@ -109,6 +109,17 @@ export const tauriClient = {
   windowSetTheme: (dark: boolean) =>
     invoke<void>("window_set_theme", { dark }),
 
+  conversationQuickEmojiSet: (conversationId: string, emoji: string | null) =>
+    invoke<import("./types").EmojiPreferencesDto>("conversation_quick_emoji_set", {
+      conversationId,
+      emoji,
+    }),
+
+  quickReactionsSet: (emojis: string[] | null) =>
+    invoke<import("./types").EmojiPreferencesDto>("quick_reactions_set", {
+      emojis,
+    }),
+
   profileUpdate: (displayName?: string, avatarFilePath?: string) =>
     invoke<UserProfileDto>("profile_update", {
       displayName,
@@ -212,6 +223,15 @@ export const tauriClient = {
   conversationMarkAllRead: () =>
     invoke<number>("conversation_mark_all_read"),
 
+  conversationSetDisappearingTimer: (
+    conversationId: string,
+    ttlSeconds: number | null
+  ) =>
+    invoke<ConversationDto>("conversation_set_disappearing_timer", {
+      conversationId,
+      ttlSeconds,
+    }),
+
   // Messaging, Typing, Seen Receipts
   messageLoadInitial: (conversationId: string, limit = 50) =>
     invoke<InitialConversationLoadDto>("message_load_initial", {
@@ -276,7 +296,9 @@ export const tauriClient = {
     attachmentPath?: string,
     replyToMessageId?: string,
     pastedAttachment?: PastedAttachmentInput,
-    linkPreview?: LinkPreviewDto | null
+    linkPreview?: LinkPreviewDto | null,
+    replyQuoteText?: string | null,
+    attachmentIsSpoiler?: boolean
   ) =>
     invoke<MessageDto>("message_send", {
       conversationId,
@@ -285,6 +307,8 @@ export const tauriClient = {
       replyToMessageId,
       pastedAttachment,
       linkPreview: linkPreview ?? null,
+      replyQuoteText: replyQuoteText ?? null,
+      attachmentIsSpoiler: attachmentIsSpoiler ?? false,
     }),
 
   messageEdit: (messageId: string, newText: string) =>
@@ -397,7 +421,9 @@ export const tauriClient = {
     attachmentPath?: string,
     replyToMessageId?: string,
     pastedAttachment?: PastedAttachmentInput,
-    linkPreview?: LinkPreviewDto | null
+    linkPreview?: LinkPreviewDto | null,
+    replyQuoteText?: string | null,
+    attachmentIsSpoiler?: boolean
   ) =>
     invoke<import("./types").OutboxItemDto>("outbox_enqueue", {
       conversationId,
@@ -406,6 +432,8 @@ export const tauriClient = {
       replyToMessageId,
       pastedAttachment,
       linkPreview: linkPreview ?? null,
+      replyQuoteText: replyQuoteText ?? null,
+      attachmentIsSpoiler: attachmentIsSpoiler ?? false,
     }),
 
   outboxEnqueueBatch: (
@@ -589,6 +617,20 @@ export const tauriClient = {
   ): Promise<UnlistenFn> =>
     listen("outbox:delivered", (e) =>
       cb(e.payload as { client_id: string; message: MessageDto })
+    ),
+
+  onMessagesExpired: (
+    cb: (payload: { conversation_id: string; message_ids: string[] }) => void
+  ): Promise<UnlistenFn> =>
+    listen("realtime:messages_expired", (e) =>
+      cb(e.payload as { conversation_id: string; message_ids: string[] })
+    ),
+
+  onEmojiPreferencesUpdated: (
+    cb: (payload: import("./types").EmojiPreferencesDto) => void
+  ): Promise<UnlistenFn> =>
+    listen("preferences:emoji_preferences_updated", (e) =>
+      cb(e.payload as import("./types").EmojiPreferencesDto)
     ),
 
   onConversationOrganizationUpdated: (

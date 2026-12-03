@@ -94,6 +94,8 @@ fn sample_session(user_id: Uuid, access_token: String, refresh_token: String) ->
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     }
 }
 

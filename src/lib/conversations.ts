@@ -1,4 +1,9 @@
-import { maskSpoilersInText, messageMentionsViewer } from "./formatting";
+import {
+  formatDisappearingTimerLabel,
+  formatSpoilerMediaLabel,
+  maskSpoilersInText,
+  messageMentionsViewer,
+} from "./formatting";
 import type {
   AvailabilityStatus,
   ContactDto,
@@ -380,6 +385,9 @@ export function buildMessageNotificationPreview(message: MessageDto): string {
       ? `${q.slice(0, TOAST_PREVIEW_MAX_CHARS)}…`
       : q;
   }
+  if (message.attachment?.is_spoiler) {
+    return formatSpoilerMediaLabel(message.attachment.mime_type);
+  }
   if (message.attachment) return "Sent an attachment";
   return "Sent a message";
 }
@@ -411,12 +419,23 @@ export function applyMessageUpsertToConversations(
   if (idx === -1) return { next: conversations, found: false, incrementedUnread: false };
 
   const target = conversations[idx];
+  const noticePreview =
+    msg.system_notice?.kind === "disappearing_timer_changed"
+      ? msg.system_notice.ttl_seconds == null
+        ? "Disappearing messages turned off"
+        : `Disappearing messages set to ${formatDisappearingTimerLabel(msg.system_notice.ttl_seconds) ?? `${msg.system_notice.ttl_seconds}s`}`
+      : null;
   const nextPreview = msg.is_removed
     ? "Message removed"
     : msg.status === "verification_failed"
     ? "Verification failed — content blocked"
-    : (msg.text ? maskSpoilersInText(msg.text) : null) ||
-      (msg.attachment ? `[${msg.attachment.file_name}]` : target.latest_preview);
+    : noticePreview ||
+      (msg.text ? maskSpoilersInText(msg.text) : null) ||
+      (msg.attachment
+        ? msg.attachment.is_spoiler
+          ? formatSpoilerMediaLabel(msg.attachment.mime_type)
+          : `[${msg.attachment.file_name}]`
+        : target.latest_preview);
 
   const isLatestOrNewer =
     !target.latest_timestamp || msg.created_at >= target.latest_timestamp;
@@ -427,6 +446,7 @@ export function applyMessageUpsertToConversations(
     !target.is_self &&
     !msg.is_removed &&
     !msg.is_edited &&
+    !msg.system_notice &&
     msg.sender_id !== currentUserId &&
     msg.conversation_id !== selectedConversationId &&
     !alreadyCounted &&
@@ -457,7 +477,7 @@ export function isMessageAttentionForViewer(
   currentUsername: string,
   isGroup: boolean
 ): boolean {
-  if (msg.is_removed || msg.status !== "verified") return false;
+  if (msg.is_removed || msg.status !== "verified" || msg.system_notice) return false;
   if (msg.sender_id === currentUserId) return false;
   if (messageMentionsViewer(msg.text, currentUsername, isGroup)) return true;
   return msg.reply_to?.sender_id === currentUserId;

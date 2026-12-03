@@ -589,6 +589,7 @@ export interface StagedAttachmentItem {
   kind: AttachmentKind;
   previewUrl: string | null;
   isExecutable: boolean;
+  isSpoiler?: boolean;
 }
 
 export function extractPastedImageFiles(
@@ -787,4 +788,76 @@ export function extractFirstHttpUrl(text: string): string | null {
     }
   }
   return null;
+}
+
+export const MAX_REPLY_QUOTE_CHARS = 300;
+
+export function sanitizeReplyQuoteText(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, "")
+    .trim();
+  if (!cleaned) return null;
+  const chars = Array.from(cleaned);
+  if (chars.length <= MAX_REPLY_QUOTE_CHARS) {
+    return cleaned;
+  }
+  const truncated = chars.slice(0, MAX_REPLY_QUOTE_CHARS - 1).join("").trimEnd();
+  return `${truncated || chars.slice(0, MAX_REPLY_QUOTE_CHARS - 1).join("")}…`;
+}
+
+function closestElementMatching(node: Node | null | undefined, selector: string): Element | null {
+  if (!node) return null;
+  if (node.nodeType === 1 && typeof (node as Element).closest === "function") {
+    return (node as Element).closest(selector);
+  }
+  const parent = (node as { parentElement?: Element | null }).parentElement ?? null;
+  return parent && typeof parent.closest === "function" ? parent.closest(selector) : null;
+}
+
+export function extractSelectedMessageQuote(
+  selection: Selection | null | undefined,
+  messageId: string
+): string | null {
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const anchorRoot = closestElementMatching(selection.anchorNode, "[data-message-quote-root]");
+  const focusRoot = closestElementMatching(selection.focusNode, "[data-message-quote-root]");
+  if (!anchorRoot || !focusRoot || anchorRoot !== focusRoot) return null;
+  if (anchorRoot.getAttribute("data-message-quote-root") !== messageId) return null;
+
+  if (
+    closestElementMatching(selection.anchorNode, "[data-spoiler-masked='true']") ||
+    closestElementMatching(selection.focusNode, "[data-spoiler-masked='true']")
+  ) {
+    return null;
+  }
+
+  const range = selection.getRangeAt(0);
+  if (typeof range.cloneContents === "function") {
+    const frag = range.cloneContents();
+    if (frag.querySelector?.("[data-spoiler-masked='true']")) {
+      return null;
+    }
+    const revealedSpoilers = frag.querySelectorAll?.("[data-spoiler-revealed='true']");
+    if (revealedSpoilers && revealedSpoilers.length > 0) {
+      for (const el of Array.from(revealedSpoilers)) {
+        el.textContent = "[Spoiler]";
+      }
+    }
+    const anchorRevealed = closestElementMatching(
+      selection.anchorNode,
+      "[data-spoiler-revealed='true']"
+    );
+    const focusRevealed = closestElementMatching(
+      selection.focusNode,
+      "[data-spoiler-revealed='true']"
+    );
+    if (anchorRevealed && anchorRevealed === focusRevealed) {
+      return "[Spoiler]";
+    }
+    const extracted = frag.textContent ?? selection.toString();
+    return sanitizeReplyQuoteText(extracted);
+  }
+  return sanitizeReplyQuoteText(selection.toString());
 }

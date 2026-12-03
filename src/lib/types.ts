@@ -1,4 +1,18 @@
-export type DecryptionStatus = "verified" | "verification_failed" | "removed";
+export type DecryptionStatus =
+  | "verified"
+  | "verification_failed"
+  | "removed"
+  | "expired";
+
+export type SystemNoticeDto = {
+  kind: "disappearing_timer_changed";
+  ttl_seconds: number | null;
+};
+
+export interface EmojiPreferencesDto {
+  quick_send_emojis: Record<string, string>;
+  quick_reaction_emojis: string[];
+}
 
 export interface UserProfileDto {
   id: string;
@@ -87,6 +101,7 @@ export interface ConversationDto {
   unread_count: number;
   is_self: boolean;
   unread_attention_message_ids: string[];
+  disappearing_ttl_seconds?: number | null;
   updated_at: string;
 }
 
@@ -98,6 +113,7 @@ export interface MediaAttachmentDto {
   size_bytes: number;
   kind: AttachmentKind;
   is_executable: boolean;
+  is_spoiler?: boolean;
   /** Present only for inline media (`image` | `video`); strictly `null` for general `file` attachments. */
   media_url: string | null;
 }
@@ -122,8 +138,10 @@ export interface MessageReplyPreviewDto {
   sender_display_name: string;
   status: DecryptionStatus;
   text: string | null;
+  quoted_text?: string | null;
   has_attachment: boolean;
   attachment_mime: string | null;
+  attachment_is_spoiler?: boolean;
   is_edited: boolean;
 }
 
@@ -162,6 +180,8 @@ export interface SessionRestoreDto {
   timed_mutes: Record<string, TimedMuteDto>;
   bookmarked_message_ids: string[];
   contact_nicknames: Record<string, string>;
+  quick_send_emojis?: Record<string, string>;
+  quick_reaction_emojis?: string[];
 }
 
 export type NotificationPrivacyMode = "sealed" | "sender_only" | "full_preview";
@@ -237,6 +257,8 @@ export interface MessageDto {
   reactions: ReactionSummaryDto[];
   poll: PollStateDto | null;
   link_preview?: LinkPreviewDto | null;
+  expires_at?: string | null;
+  system_notice?: SystemNoticeDto | null;
   /** Client-only optimistic placeholder flag; never serialized over IPC. */
   pending?: boolean;
   /** Client-only offline outbox status; never serialized over IPC. */
@@ -262,6 +284,8 @@ export interface OutboxBatchItemInput {
   reply_to_message_id?: string;
   pasted_attachment?: PastedAttachmentInput;
   link_preview?: LinkPreviewDto | null;
+  reply_quote_text?: string | null;
+  attachment_is_spoiler?: boolean;
 }
 
 export interface SharedMediaItemDto {
@@ -273,6 +297,7 @@ export interface SharedMediaItemDto {
   mime_type: string;
   size_bytes: number;
   kind: "image" | "video";
+  is_spoiler?: boolean;
   media_url: string;
 }
 
@@ -310,6 +335,7 @@ export interface SavedBookmarkDto {
   sender_display_name: string;
   text_preview: string | null;
   attachment_file_name: string | null;
+  attachment_is_spoiler?: boolean;
   message_created_at: string;
   saved_at: string;
 }
@@ -333,6 +359,7 @@ export interface SearchResultsDto {
   hits: SearchHitDto[];
   total_matches: number;
   synced_conversations: number;
+  invalid_filters?: string[];
 }
 
 export type OutboxStatus = "queued" | "sending" | "failed";
@@ -345,6 +372,8 @@ export interface OutboxItemDto {
   attachment_mime_type: string | null;
   attachment_kind: AttachmentKind | null;
   reply_to_message_id: string | null;
+  reply_quote_text?: string | null;
+  attachment_is_spoiler?: boolean;
   status: OutboxStatus;
   error_message: string | null;
   created_at: string;

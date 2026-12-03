@@ -145,7 +145,21 @@ pub struct ConversationDto {
     pub unread_count: u32,
     pub is_self: bool,
     pub unread_attention_message_ids: Vec<String>,
+    #[serde(default)]
+    pub disappearing_ttl_seconds: Option<u32>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SystemNoticeDto {
+    DisappearingTimerChanged { ttl_seconds: Option<u32> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmojiPreferencesDto {
+    pub quick_send_emojis: HashMap<String, String>,
+    pub quick_reaction_emojis: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +177,8 @@ pub struct MediaAttachmentDto {
     pub size_bytes: u64,
     pub kind: AttachmentKind,
     pub is_executable: bool,
+    #[serde(default)]
+    pub is_spoiler: bool,
     pub media_url: Option<String>,
 }
 
@@ -182,8 +198,12 @@ pub struct MessageReplyPreviewDto {
     pub sender_display_name: String,
     pub status: DecryptionStatus,
     pub text: Option<String>,
+    #[serde(default)]
+    pub quoted_text: Option<String>,
     pub has_attachment: bool,
     pub attachment_mime: Option<String>,
+    #[serde(default)]
+    pub attachment_is_spoiler: bool,
     pub is_edited: bool,
 }
 
@@ -230,6 +250,10 @@ pub struct SessionRestoreDto {
     pub timed_mutes: HashMap<String, TimedMuteDto>,
     pub bookmarked_message_ids: Vec<String>,
     pub contact_nicknames: HashMap<String, String>,
+    #[serde(default)]
+    pub quick_send_emojis: HashMap<String, String>,
+    #[serde(default)]
+    pub quick_reaction_emojis: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,6 +331,10 @@ pub struct MessageDto {
     pub reactions: Vec<ReactionSummaryDto>,
     pub poll: Option<PollStateDto>,
     pub link_preview: Option<LinkPreviewDto>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub system_notice: Option<SystemNoticeDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +357,10 @@ pub struct OutboxBatchItemInput {
     pub pasted_attachment: Option<PastedAttachmentInput>,
     #[serde(default)]
     pub link_preview: Option<LinkPreviewDto>,
+    #[serde(default)]
+    pub reply_quote_text: Option<String>,
+    #[serde(default)]
+    pub attachment_is_spoiler: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,6 +373,8 @@ pub struct SharedMediaItemDto {
     pub mime_type: String,
     pub size_bytes: u64,
     pub kind: AttachmentKind,
+    #[serde(default)]
+    pub is_spoiler: bool,
     pub media_url: String,
 }
 
@@ -408,6 +442,8 @@ pub struct SearchResultsDto {
     pub hits: Vec<SearchHitDto>,
     pub total_matches: usize,
     pub synced_conversations: usize,
+    #[serde(default)]
+    pub invalid_filters: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -421,6 +457,10 @@ pub struct OutboxItemDto {
     #[serde(default)]
     pub attachment_kind: Option<AttachmentKind>,
     pub reply_to_message_id: Option<String>,
+    #[serde(default)]
+    pub reply_quote_text: Option<String>,
+    #[serde(default)]
+    pub attachment_is_spoiler: bool,
     pub status: OutboxStatus,
     pub error_message: Option<String>,
     pub created_at: DateTime<Utc>,

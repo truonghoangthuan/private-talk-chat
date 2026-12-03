@@ -15,7 +15,8 @@ use crate::platform::dpapi::{OutboxEntry, OutboxStatus};
 
 use super::messages::{
     classify_attachment_kind, detect_attachment_mime, from_link_preview_dto,
-    message_send_with_preview_core, to_link_preview_dto, PastedAttachmentInput,
+    is_inline_media_mime, message_send_with_options_core, sanitize_and_validate_reply_quote,
+    to_link_preview_dto, PastedAttachmentInput,
 };
 use super::{AppError, AppState, AttachmentKind, LinkPreviewDto, OutboxBatchItemInput, OutboxItemDto};
 
@@ -89,6 +90,8 @@ fn outbox_entry_to_dto(entry: &OutboxEntry) -> OutboxItemDto {
         attachment_mime_type,
         attachment_kind,
         reply_to_message_id: entry.reply_to_message_id.map(|id| id.to_string()),
+        reply_quote_text: entry.reply_quote_text.clone(),
+        attachment_is_spoiler: entry.attachment_is_spoiler,
         status: entry.status,
         error_message: entry.error_message.clone(),
         created_at: entry.created_at,
@@ -136,6 +139,8 @@ fn prepare_outbox_item(
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
     link_preview: Option<LinkPreviewDto>,
+    reply_quote_text: Option<String>,
+    attachment_is_spoiler: bool,
 ) -> Result<PreparedOutboxItem, AppError> {
     let reply_uuid = match reply_to_message_id.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(
@@ -144,6 +149,7 @@ fn prepare_outbox_item(
         ),
         _ => None,
     };
+    let validated_quote = sanitize_and_validate_reply_quote(reply_quote_text, reply_uuid.is_some())?;
 
     if attachment_path.is_some() && pasted_attachment.is_some() {
         return Err(AppError::new(
@@ -227,6 +233,17 @@ fn prepare_outbox_item(
         .and_then(from_link_preview_dto)
         .filter(|lp| trimmed_text.as_deref().is_some_and(|t| t.contains(&lp.url)));
 
+    if attachment_is_spoiler
+        && !attachment_mime_type
+            .as_deref()
+            .is_some_and(is_inline_media_mime)
+    {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Only photos and videos can be marked as spoilers.",
+        ));
+    }
+
     let entry = OutboxEntry {
         client_id,
         conversation_id: cid,
@@ -237,6 +254,8 @@ fn prepare_outbox_item(
         attachment_kind,
         has_pasted_attachment,
         reply_to_message_id: reply_uuid,
+        reply_quote_text: validated_quote,
+        attachment_is_spoiler,
         link_preview: validated_preview,
         status: OutboxStatus::Queued,
         error_message: None,
@@ -277,6 +296,32 @@ pub async fn outbox_enqueue_with_preview_core(
     pasted_attachment: Option<PastedAttachmentInput>,
     link_preview: Option<LinkPreviewDto>,
 ) -> Result<OutboxItemDto, AppError> {
+    outbox_enqueue_with_options_core(
+        state,
+        conversation_id,
+        text,
+        attachment_path,
+        reply_to_message_id,
+        pasted_attachment,
+        link_preview,
+        None,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn outbox_enqueue_with_options_core(
+    state: &AppState,
+    conversation_id: &str,
+    text: Option<String>,
+    attachment_path: Option<String>,
+    reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
+    reply_quote_text: Option<String>,
+    attachment_is_spoiler: bool,
+) -> Result<OutboxItemDto, AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
@@ -288,6 +333,8 @@ pub async fn outbox_enqueue_with_preview_core(
         reply_to_message_id,
         pasted_attachment,
         link_preview,
+        reply_quote_text,
+        attachment_is_spoiler,
     )?;
 
     if let Some((blob_cid, fname, mime, raw_bytes)) = prepared.pasted_blob {
@@ -338,6 +385,8 @@ pub async fn outbox_enqueue_batch_core(
             item.reply_to_message_id,
             item.pasted_attachment,
             item.link_preview,
+            item.reply_quote_text,
+            item.attachment_is_spoiler,
         )?;
         if let Some((_, _, _, ref bytes)) = prepared.pasted_blob {
             new_pasted_bytes += bytes.len();
@@ -496,7 +545,7 @@ async fn outbox_flush_inner(
         let send_res = if let Some(msg) = permanent_err {
             Err(AppError::new("IO_ERROR", msg))
         } else {
-            message_send_with_preview_core(
+            message_send_with_options_core(
                 state,
                 &next.conversation_id.to_string(),
                 next.text.clone(),
@@ -504,6 +553,8 @@ async fn outbox_flush_inner(
                 next.reply_to_message_id.map(|id| id.to_string()),
                 pasted_input,
                 next.link_preview.clone().map(to_link_preview_dto),
+                next.reply_quote_text.clone(),
+                next.attachment_is_spoiler,
             )
             .await
         };
@@ -621,8 +672,10 @@ pub async fn outbox_enqueue<R: Runtime>(
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
     link_preview: Option<LinkPreviewDto>,
+    reply_quote_text: Option<String>,
+    attachment_is_spoiler: Option<bool>,
 ) -> Result<OutboxItemDto, AppError> {
-    let dto = outbox_enqueue_with_preview_core(
+    let dto = outbox_enqueue_with_options_core(
         &state,
         &conversation_id,
         text,
@@ -630,6 +683,8 @@ pub async fn outbox_enqueue<R: Runtime>(
         reply_to_message_id,
         pasted_attachment,
         link_preview,
+        reply_quote_text,
+        attachment_is_spoiler.unwrap_or(false),
     )
     .await?;
     if let Ok(sess) = state.active_session() {

@@ -835,4 +835,132 @@ impl SupabaseClient {
         Ok(conv.clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn rpc_set_conversation_disappearing_timer(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        ttl_seconds: Option<i32>,
+        notice_id: Uuid,
+        epoch: i32,
+        nonce: &[u8],
+        ciphertext: &[u8],
+        signature: &[u8],
+    ) -> Result<ConversationRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/rest/v1/rpc/set_conversation_disappearing_timer",
+                    cfg.url
+                ))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_conv_id": conversation_id,
+                    "p_ttl_seconds": ttl_seconds,
+                    "p_notice_id": notice_id,
+                    "p_epoch": epoch,
+                    "p_nonce": vec_to_pg_bytea(nonce),
+                    "p_ciphertext": vec_to_pg_bytea(ciphertext),
+                    "p_signature": vec_to_pg_bytea(signature),
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if text.contains("REKEY_REQUIRED") {
+                    return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+                }
+                if status == 404 || text.contains("NOT_FOUND") || text.contains("P0002") {
+                    return Err(SupabaseError::NotFound("conversation"));
+                }
+                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                    return Err(SupabaseError::Forbidden(
+                        "cannot update disappearing timer",
+                    ));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let dto = resp
+                .json::<RemoteConversationDto>()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return dto.try_into();
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+        }
+        if is_direct_conversation_blocked(&store, conversation_id, caller_id) {
+            return Err(SupabaseError::Forbidden("direct conversation is blocked"));
+        }
+        let conv = store
+            .conversations
+            .get(&conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?
+            .clone();
+        if conv.is_group && conv.host_id != Some(caller_id) {
+            return Err(SupabaseError::Forbidden(
+                "only group host can change disappearing timer",
+            ));
+        }
+        if conv.needs_rekey {
+            return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+        }
+        if !matches!(ttl_seconds, None | Some(3600) | Some(86400) | Some(604800)) {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        if epoch != conv.current_epoch
+            || nonce.len() != 12
+            || ciphertext.is_empty()
+            || ciphertext.len() > 4096
+            || signature.len() != 64
+        {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        let now = Utc::now();
+        let updated = {
+            let conv_mut = store
+                .conversations
+                .get_mut(&conversation_id)
+                .expect("conversation checked");
+            conv_mut.disappearing_ttl_seconds = ttl_seconds;
+            conv_mut.disappearing_updated_by = Some(caller_id);
+            conv_mut.disappearing_updated_at = Some(now);
+            conv_mut.updated_at = now;
+            conv_mut.clone()
+        };
+        store.messages.push(crate::supabase::MessageRow {
+            id: notice_id,
+            conversation_id,
+            sender_id: caller_id,
+            epoch,
+            nonce: Some(nonce.to_vec()),
+            ciphertext: Some(ciphertext.to_vec()),
+            signature: Some(signature.to_vec()),
+            media_object_path: None,
+            is_edited: false,
+            edited_at: None,
+            is_removed: false,
+            removed_at: None,
+            expires_at: None,
+            created_at: now,
+        });
+        Ok(updated)
+    }
+
 }

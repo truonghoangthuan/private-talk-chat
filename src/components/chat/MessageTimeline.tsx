@@ -31,7 +31,7 @@ interface MessageTimelineProps {
   onLoadEarlier?: () => void;
   onEditMessage: (messageId: string, newText: string) => Promise<void>;
   onRemoveMessage: (messageId: string) => Promise<void>;
-  onReplyMessage: (message: MessageDto) => void;
+  onReplyMessage: (message: MessageDto, quotedText?: string | null) => void;
   onTogglePinMessage: (message: MessageDto) => Promise<void>;
   onToggleReaction?: (messageId: string, emoji: string) => Promise<void>;
   bookmarkedMessageIds?: Set<string>;
@@ -51,6 +51,8 @@ interface MessageTimelineProps {
   onOpenLightbox?: (messageId: string) => void;
   onVotePoll?: (messageId: string, optionIndices: number[]) => Promise<void>;
   onClosePoll?: (messageId: string) => Promise<void>;
+  quickReactionEmojis?: string[];
+  onCustomizeQuickReactions?: () => void;
   unreadAttentionMessageIds?: string[];
   onJumpToAttention?: (messageId: string) => void;
   onAttentionMessageViewed?: (messageId: string) => void;
@@ -105,6 +107,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenLightbox,
   onVotePoll,
   onClosePoll,
+  quickReactionEmojis,
+  onCustomizeQuickReactions,
   unreadAttentionMessageIds = [],
   onJumpToAttention,
   onAttentionMessageViewed,
@@ -372,6 +376,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   }
                   onOpenLightbox={onOpenLightbox}
                   groupHostId={groupHostId}
+                  quickReactionEmojis={quickReactionEmojis}
+                  onCustomizeQuickReactions={onCustomizeQuickReactions}
                   onVotePoll={onVotePoll}
                   onClosePoll={onClosePoll}
                 />

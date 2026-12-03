@@ -91,6 +91,12 @@ pub async fn message_pin_core(
             "Unverified messages cannot be pinned.",
         ));
     }
+    if pre_dto.system_notice.is_some() {
+        return Err(AppError::new(
+            "INVALID_STATE",
+            "System notices cannot be pinned.",
+        ));
+    }
 
     let pin_row = state
         .supabase

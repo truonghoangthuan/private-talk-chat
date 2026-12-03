@@ -21,7 +21,7 @@ import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { searchEmojiShortcodes, type EmojiCatalogEntry } from "../../lib/emoji-catalog";
 import { resolveUserDisplayName } from "../../lib/conversations";
-import { maskSpoilersInText } from "../../lib/formatting";
+import { formatSpoilerMediaLabel, maskSpoilersInText } from "../../lib/formatting";
 import type {
   ConversationMemberDto,
   LinkPreviewDto,
@@ -64,6 +64,7 @@ import {
 
 interface MessageComposerProps {
   replyingTo: MessageDto | null;
+  replyQuoteText?: string | null;
   onCancelReply: () => void;
   onSend: (
     text?: string,
@@ -86,10 +87,13 @@ interface MessageComposerProps {
   generateLinkPreviews?: boolean;
   onOpenPollCreator?: () => void;
   contactNicknames?: Record<string, string>;
+  quickSendEmoji?: string;
+  onChangeQuickSendEmoji?: (emoji: string | null) => Promise<void>;
 }
 
 export function MessageComposer({
   replyingTo,
+  replyQuoteText = null,
   onCancelReply,
   onSend,
   onTypingChange,
@@ -101,6 +105,8 @@ export function MessageComposer({
   generateLinkPreviews = true,
   onOpenPollCreator,
   contactNicknames,
+  quickSendEmoji = "👍",
+  onChangeQuickSendEmoji,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
@@ -122,6 +128,7 @@ export function MessageComposer({
     useState<EmojiShortcodeTriggerState | null>(null);
   const [emojiShortcodeActiveIndex, setEmojiShortcodeActiveIndex] = useState(0);
   const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
+  const [showQuickSendCustomizer, setShowQuickSendCustomizer] = useState(false);
   const lastTypingPingRef = useRef<number>(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const emojiPickerRef = useRef<HTMLDivElement | null>(null);
@@ -179,7 +186,7 @@ export function MessageComposer({
   useEffect(() => {
     if (!replyingTo?.id) return;
     textareaRef.current?.focus();
-  }, [replyingTo?.id]);
+  }, [replyingTo?.id, replyQuoteText]);
 
   useEffect(() => {
     const firstUrl = generateLinkPreviews ? extractFirstHttpUrl(text) : null;
@@ -284,6 +291,16 @@ export function MessageComposer({
       if (target) revokePreviewUrl(target.previewUrl);
       return prev.filter((item) => item.id !== id);
     });
+  };
+
+  const toggleStagedAttachmentSpoiler = (id: string) => {
+    setStagedAttachments((prev) =>
+      prev.map((item) =>
+        item.id === id && (item.kind === "image" || item.kind === "video")
+          ? { ...item, isSpoiler: !item.isSpoiler }
+          : item
+      )
+    );
   };
 
   const stageFilePaths = useCallback(async (nativePaths: string[]) => {
@@ -812,10 +829,14 @@ export function MessageComposer({
                 )}
               </span>
               <p className="truncate text-[var(--text-muted)]">
-                {(replyingTo.text ? maskSpoilersInText(replyingTo.text) : null) ||
-                  (replyingTo.attachment
-                    ? `Attachment: ${replyingTo.attachment.file_name}`
-                    : "Encrypted message")}
+                {replyQuoteText
+                  ? `“${maskSpoilersInText(replyQuoteText)}”`
+                  : (replyingTo.text ? maskSpoilersInText(replyingTo.text) : null) ||
+                    (replyingTo.attachment
+                      ? replyingTo.attachment.is_spoiler
+                        ? formatSpoilerMediaLabel(replyingTo.attachment.mime_type)
+                        : `Attachment: ${replyingTo.attachment.file_name}`
+                      : "Encrypted message")}
               </p>
             </div>
           </div>
@@ -884,6 +905,27 @@ export function MessageComposer({
                       {item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ext}
                     </p>
                   </div>
+                  {(item.kind === "image" || item.kind === "video") && (
+                    <button
+                      type="button"
+                      onClick={() => toggleStagedAttachmentSpoiler(item.id)}
+                      aria-pressed={Boolean(item.isSpoiler)}
+                      aria-label={
+                        item.isSpoiler
+                          ? `Unmark ${item.fileName} as spoiler`
+                          : `Mark ${item.fileName} as spoiler`
+                      }
+                      title={item.isSpoiler ? "Spoiler enabled" : "Mark as spoiler"}
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-colors ${
+                        item.isSpoiler
+                          ? "bg-[var(--accent-primary)] text-white"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <EyeOff className="w-3 h-3" />
+                      <span>Spoiler</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => removeStagedAttachment(item.id)}
@@ -1118,22 +1160,55 @@ export function MessageComposer({
         />
 
         {!text.trim() && !hasAttachment ? (
-          <button
-            type="button"
-            disabled={sending}
-            onClick={() => {
-              if (sending) return;
-              setSending(true);
-              void onSend("👍", undefined).finally(() => {
-                if (mountedRef.current) setSending(false);
-              });
-            }}
-            className="p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-base leading-none hover:bg-[var(--bg-hover)] active:scale-95 disabled:opacity-40 transition-all duration-150"
-            aria-label="Send quick 👍 reaction"
-            title="Send 👍"
-          >
-            👍
-          </button>
+          <div className="relative">
+            {showQuickSendCustomizer && onChangeQuickSendEmoji && (
+              <div className="absolute bottom-full right-0 mb-2 z-30 flex flex-col items-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickSendCustomizer(false);
+                    void onChangeQuickSendEmoji(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-hairline)] shadow-md text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  Reset to 👍
+                </button>
+                <EmojiPickerPopover
+                  onSelect={(emoji) => {
+                    setShowQuickSendCustomizer(false);
+                    void onChangeQuickSendEmoji(emoji);
+                  }}
+                  onClose={() => setShowQuickSendCustomizer(false)}
+                  align="right"
+                />
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => {
+                if (sending) return;
+                setSending(true);
+                void onSend(quickSendEmoji, undefined).finally(() => {
+                  if (mountedRef.current) setSending(false);
+                });
+              }}
+              onContextMenu={(e) => {
+                if (!onChangeQuickSendEmoji) return;
+                e.preventDefault();
+                setShowQuickSendCustomizer((v) => !v);
+              }}
+              className="p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-base leading-none hover:bg-[var(--bg-hover)] active:scale-95 disabled:opacity-40 transition-all duration-150"
+              aria-label={`Send quick ${quickSendEmoji} reaction`}
+              title={
+                onChangeQuickSendEmoji
+                  ? `Send ${quickSendEmoji} (right-click to customize)`
+                  : `Send ${quickSendEmoji}`
+              }
+            >
+              {quickSendEmoji}
+            </button>
+          </div>
         ) : (
           <button
             type="submit"

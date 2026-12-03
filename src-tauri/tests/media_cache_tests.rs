@@ -58,6 +58,7 @@ fn media_descriptor_cache_stores_evicts_and_clears_descriptors() {
         mid,
         MediaDescriptor {
             epoch: 2,
+            expires_at: None,
             media_object_path: format!("{cid}/{mid}.enc"),
             attachment: AttachmentMetadata {
                 mime_type: "image/png".to_string(),
@@ -65,6 +66,7 @@ fn media_descriptor_cache_stores_evicts_and_clears_descriptors() {
                 size_bytes: 512,
                 media_nonce: "nonce".to_string(),
                 media_sha256: "sha".to_string(),
+                is_spoiler: false,
             },
         },
     );
@@ -93,6 +95,7 @@ fn remove_conversation_evicts_only_target_conversation_and_updates_bytes() {
 
     let desc = |cid: Uuid, mid: Uuid| MediaDescriptor {
         epoch: 1,
+        expires_at: None,
         media_object_path: format!("{cid}/{mid}.enc"),
         attachment: AttachmentMetadata {
             mime_type: "image/png".to_string(),
@@ -100,6 +103,7 @@ fn remove_conversation_evicts_only_target_conversation_and_updates_bytes() {
             size_bytes: 100,
             media_nonce: "n".to_string(),
             media_sha256: "s".to_string(),
+            is_spoiler: false,
         },
     };
 
@@ -202,6 +206,8 @@ async fn avatar_protocol_fails_closed_when_signed_out_or_malformed() {
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     });
     assert_eq!(
         handle_media_protocol(&state, &format!("/avatar/{uid}/evil.svg")).status().as_u16(),

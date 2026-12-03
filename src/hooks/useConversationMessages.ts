@@ -45,6 +45,7 @@ export function useConversationMessages({
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
   const [replyingTo, setReplyingTo] = useState<MessageDto | null>(null);
+  const [replyQuoteText, setReplyQuoteText] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [autoEditMessageId, setAutoEditMessageId] = useState<string | null>(null);
   const [unreadDividerMessageId, setUnreadDividerMessageId] = useState<string | null>(null);
@@ -61,6 +62,8 @@ export function useConversationMessages({
   const latestKnownMessageIdRef = useRef<string | null>(null);
   const replyingToRef = useRef<MessageDto | null>(replyingTo);
   replyingToRef.current = replyingTo;
+  const replyQuoteTextRef = useRef<string | null>(replyQuoteText);
+  replyQuoteTextRef.current = replyQuoteText;
 
   const scrollRafRef = useRef<number | null>(null);
   const scrollDelayTimerRef = useRef<number | null>(null);
@@ -301,6 +304,9 @@ export function useConversationMessages({
       if (!user || !selectedConversationId) return;
       const convId = selectedConversationId;
       const replyTarget = replyingToRef.current;
+      const replyQuote = replyTarget ? replyQuoteTextRef.current : null;
+
+      const firstSpoiler = Boolean(attachments?.[0]?.isSpoiler);
 
       if (attachments && attachments.length > 0) {
         const batchItems: import("../lib/types").OutboxBatchItemInput[] = attachments.map(
@@ -308,12 +314,15 @@ export function useConversationMessages({
             text: index === 0 ? text : undefined,
             attachment_path: item.source === "path" ? item.filePath : undefined,
             reply_to_message_id: index === 0 ? replyTarget?.id : undefined,
+            reply_quote_text: index === 0 ? replyQuote : null,
+            attachment_is_spoiler: Boolean(item.isSpoiler),
             pasted_attachment: item.source === "pasted" ? item.pasted : undefined,
             link_preview: index === 0 ? linkPreview ?? null : null,
           })
         );
         const queued = await tauriClient.outboxEnqueueBatch(convId, batchItems);
         setReplyingTo(null);
+        setReplyQuoteText(null);
         setOutboxItems((prev) => {
           const next = [...prev];
           for (const q of queued) {
@@ -333,9 +342,12 @@ export function useConversationMessages({
           attachmentPath,
           replyTarget?.id,
           pastedAttachment,
-          linkPreview
+          linkPreview,
+          replyQuote,
+          firstSpoiler
         );
         setReplyingTo(null);
+        setReplyQuoteText(null);
         setOutboxItems((prev) =>
           prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
         );
@@ -351,7 +363,14 @@ export function useConversationMessages({
           epoch: conv?.current_epoch ?? 1,
           replyingTo: replyTarget,
         });
+        if (optimistic.reply_to && replyQuote) {
+          optimistic.reply_to = {
+            ...optimistic.reply_to,
+            quoted_text: replyQuote,
+          };
+        }
         setReplyingTo(null);
+        setReplyQuoteText(null);
         setMessages((prev) => [...prev, optimistic]);
         try {
           const sent = await tauriClient.messageSend(
@@ -360,7 +379,8 @@ export function useConversationMessages({
             undefined,
             replyTarget?.id,
             undefined,
-            linkPreview
+            linkPreview,
+            replyQuote
           );
           if (selectedConvRef.current === convId) {
             setMessages((prev) => reconcileOptimisticMessage(prev, optimistic.id, sent));
@@ -377,7 +397,8 @@ export function useConversationMessages({
               undefined,
               replyTarget?.id,
               undefined,
-              linkPreview
+              linkPreview,
+              replyQuote
             );
             setOutboxItems((prev) =>
               prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
@@ -387,6 +408,7 @@ export function useConversationMessages({
           if (selectedConvRef.current === convId) {
             setMessages((prev) => removeOptimisticMessage(prev, optimistic.id));
             setReplyingTo((cur) => cur ?? replyTarget);
+            setReplyQuoteText((cur) => cur ?? replyQuote);
           } else {
             onRestoreDraft(convId, text);
           }
@@ -402,9 +424,12 @@ export function useConversationMessages({
           attachmentPath,
           replyTarget?.id,
           pastedAttachment,
-          linkPreview
+          linkPreview,
+          replyQuote,
+          firstSpoiler
         );
         setReplyingTo(null);
+        setReplyQuoteText(null);
         if (selectedConvRef.current === convId) {
           setMessages((prev) => upsertMessageWithReplySync(prev, sent));
         }
@@ -417,9 +442,12 @@ export function useConversationMessages({
             attachmentPath,
             replyTarget?.id,
             pastedAttachment,
-            linkPreview
+            linkPreview,
+            replyQuote,
+            firstSpoiler
           );
           setReplyingTo(null);
+          setReplyQuoteText(null);
           setOutboxItems((prev) =>
             prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
           );
@@ -492,7 +520,17 @@ export function useConversationMessages({
     [selectedConversationId]
   );
 
-  const handleCancelReply = useCallback(() => setReplyingTo(null), []);
+  const handleStartReply = useCallback(
+    (msg: MessageDto, quoteText?: string | null) => {
+      setReplyingTo(msg);
+      setReplyQuoteText(quoteText ?? null);
+    },
+    []
+  );
+  const handleCancelReply = useCallback(() => {
+    setReplyingTo(null);
+    setReplyQuoteText(null);
+  }, []);
   const handleAutoEditConsumed = useCallback(() => setAutoEditMessageId(null), []);
 
   const handleToggleReaction = useCallback(
@@ -542,6 +580,7 @@ export function useConversationMessages({
     setOutboxItems([]);
     setPinnedMessages([]);
     setReplyingTo(null);
+    setReplyQuoteText(null);
     setHasMoreHistory(false);
     setLoadingEarlierMessages(false);
     setUnreadDividerMessageId(null);
@@ -581,6 +620,7 @@ export function useConversationMessages({
                 size_bytes: 0,
                 kind: item.attachment_kind ?? "file",
                 is_executable: false,
+                is_spoiler: Boolean(item.attachment_is_spoiler),
                 media_url: null,
               }
             : null,
@@ -591,6 +631,7 @@ export function useConversationMessages({
                 sender_display_name: replyParent.sender_display_name,
                 status: replyParent.status,
                 text: replyParent.text,
+                quoted_text: item.reply_quote_text ?? null,
                 has_attachment: Boolean(replyParent.attachment),
                 attachment_mime: replyParent.attachment?.mime_type ?? null,
                 is_edited: replyParent.is_edited,
@@ -632,7 +673,9 @@ export function useConversationMessages({
     historicalNewCount,
     setHistoricalNewCount,
     replyingTo,
+    replyQuoteText,
     setReplyingTo,
+    handleStartReply,
     highlightedMessageId,
     autoEditMessageId,
     unreadDividerMessageId,

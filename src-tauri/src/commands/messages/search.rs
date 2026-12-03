@@ -12,7 +12,7 @@ use crate::commands::{
     get_profiles_cached, AppError, AppState, ConversationSharedItemsDto, SearchResultsDto,
 };
 use crate::state::media_cache::MediaDescriptor;
-use crate::state::search_index::{extract_http_urls, IndexedMessage};
+use crate::state::search_index::{extract_http_urls, parse_search_query, IndexedMessage};
 use crate::supabase::ProfileRow;
 
 use super::{decrypt_envelope_in_memory, preload_conversation_epochs};
@@ -73,6 +73,7 @@ async fn hydrate_conversation_for_search(
                     preload_conversation_epochs(state, sess, cid, &needed_epochs),
                 )?;
 
+            let now = chrono::Utc::now();
             for row in rows {
                 if row.is_removed {
                     continue;
@@ -80,9 +81,12 @@ async fn hydrate_conversation_for_search(
                 let Some(env) = decrypt_envelope_in_memory(&row, &epoch_keys, &profiles) else {
                     continue;
                 };
-                let sender_display_name = profiles
+                if env.expires_at.is_some_and(|exp| exp <= now) {
+                    continue;
+                }
+                let (sender_username, sender_display_name) = profiles
                     .get(&row.sender_id)
-                    .map(|p| p.display_name.clone())
+                    .map(|p| (p.username.clone(), p.display_name.clone()))
                     .unwrap_or_default();
                 let text_raw = env.text.as_deref().unwrap_or("");
                 let file_raw = env.attachment.as_ref().map(|a| a.file_name.as_str());
@@ -99,6 +103,7 @@ async fn hydrate_conversation_for_search(
                             epoch: row.epoch,
                             media_object_path: obj_path.clone(),
                             attachment: att.clone(),
+                            expires_at: env.expires_at,
                         },
                     );
                 }
@@ -110,6 +115,9 @@ async fn hydrate_conversation_for_search(
                     message_id: row.id,
                     conversation_id: row.conversation_id,
                     sender_id: row.sender_id,
+                    sender_username_lower: sender_username.to_lowercase(),
+                    sender_username,
+                    sender_display_name_lower: sender_display_name.to_lowercase(),
                     sender_display_name,
                     created_at: row.created_at,
                     text: Zeroizing::new(text_raw.to_string()),
@@ -123,6 +131,8 @@ async fn hydrate_conversation_for_search(
                         .attachment
                         .as_ref()
                         .is_some_and(|a| is_executable_filename(&a.file_name)),
+                    attachment_is_spoiler: env.attachment.as_ref().is_some_and(|a| a.is_spoiler),
+                    expires_at: env.expires_at,
                     extracted_urls: extract_http_urls(&super::super::spoiler::mask_spoilers(
                         text_raw,
                     )),
@@ -154,11 +164,15 @@ pub async fn search_messages_core(
         ),
         _ => None,
     };
-    if trimmed.is_empty() {
+    let parsed_preview = parse_search_query(trimmed);
+    if trimmed.is_empty()
+        || (parsed_preview.free_text.is_empty() && !parsed_preview.has_any_valid_filter())
+    {
         return Ok(SearchResultsDto {
             hits: Vec::new(),
             total_matches: 0,
             synced_conversations: 0,
+            invalid_filters: parsed_preview.invalid_filters,
         });
     }
 
@@ -196,11 +210,20 @@ pub async fn search_messages_core(
     }
 
     let clamped_limit = limit.clamp(1, 200);
-    let (hits, total_matches) = state.search_index.search(trimmed, target_cid, clamped_limit);
+    let (hits, total_matches, invalid_filters) = state.search_index.search_with_filters(
+        trimmed,
+        target_cid,
+        clamped_limit,
+        sess.user_id,
+        &sess.contact_nicknames,
+        chrono::Utc::now(),
+        None,
+    );
     Ok(SearchResultsDto {
         hits,
         total_matches,
         synced_conversations,
+        invalid_filters,
     })
 }
 

@@ -24,6 +24,7 @@ impl SupabaseClient {
                 "ciphertext": msg.ciphertext.as_deref().map(vec_to_pg_bytea),
                 "signature": msg.signature.as_deref().map(vec_to_pg_bytea),
                 "media_object_path": msg.media_object_path,
+                "expires_at": msg.expires_at,
             });
             let resp = self
                 .http
@@ -55,6 +56,17 @@ impl SupabaseClient {
                 return Err(SupabaseError::Forbidden(
                     "group requires rekey before sending messages",
                 ));
+            }
+            if let Some(ttl) = conv.disappearing_ttl_seconds {
+                let now = Utc::now();
+                let Some(exp) = msg.expires_at else {
+                    return Err(SupabaseError::Forbidden("expires_at required by disappearing timer"));
+                };
+                if exp <= now - chrono::Duration::seconds(60)
+                    || exp > now + chrono::Duration::seconds(i64::from(ttl) + 300)
+                {
+                    return Err(SupabaseError::Forbidden("expires_at out of allowed timer window"));
+                }
             }
         }
         store.messages.push(msg.clone());
@@ -116,11 +128,13 @@ impl SupabaseClient {
             return Ok(out);
         }
 
+        let now = Utc::now();
         let store = self.local_store.lock().expect("local store lock");
         let mut msgs: Vec<MessageRow> = store
             .messages
             .iter()
             .filter(|m| m.conversation_id == conversation_id)
+            .filter(|m| !m.expires_at.is_some_and(|exp| exp <= now))
             .filter(|m| match (before, before_id) {
                 (Some(b), Some(bid)) => {
                     m.created_at < b || (m.created_at == b && m.id < bid)
@@ -234,12 +248,14 @@ impl SupabaseClient {
             return Ok(out);
         }
 
+        let now = Utc::now();
         let store = self.local_store.lock().expect("local store lock");
         let mut before: Vec<MessageRow> = store
             .messages
             .iter()
             .filter(|m| {
                 m.conversation_id == conversation_id
+                    && !m.expires_at.is_some_and(|exp| exp <= now)
                     && (m.created_at < target.created_at
                         || (m.created_at == target.created_at && m.id <= target.id))
             })
@@ -258,6 +274,7 @@ impl SupabaseClient {
             .iter()
             .filter(|m| {
                 m.conversation_id == conversation_id
+                    && !m.expires_at.is_some_and(|exp| exp <= now)
                     && (m.created_at > target.created_at
                         || (m.created_at == target.created_at && m.id > target.id))
             })
@@ -318,8 +335,11 @@ impl SupabaseClient {
             .collect();
         let mut latest_by_conv: std::collections::HashMap<Uuid, MessageRow> =
             std::collections::HashMap::new();
+        let now = Utc::now();
         for msg in &store.messages {
-            if !my_convs.contains(&msg.conversation_id) {
+            if !my_convs.contains(&msg.conversation_id)
+                || msg.expires_at.is_some_and(|exp| exp <= now)
+            {
                 continue;
             }
             let replace = match latest_by_conv.get(&msg.conversation_id) {
@@ -358,11 +378,12 @@ impl SupabaseClient {
             return row.try_into();
         }
 
+        let now = Utc::now();
         let store = self.local_store.lock().expect("local store lock");
         store
             .messages
             .iter()
-            .find(|m| m.id == message_id)
+            .find(|m| m.id == message_id && !m.expires_at.is_some_and(|exp| exp <= now))
             .cloned()
             .ok_or(SupabaseError::NotFound("message"))
     }
@@ -1198,14 +1219,102 @@ impl SupabaseClient {
             return Ok(out);
         }
 
+        let now = Utc::now();
         let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
         let store = self.local_store.lock().expect("local store lock");
         Ok(store
             .messages
             .iter()
-            .filter(|m| id_set.contains(&m.id))
+            .filter(|m| id_set.contains(&m.id) && !m.expires_at.is_some_and(|exp| exp <= now))
             .cloned()
             .collect())
+    }
+
+    pub async fn rpc_purge_expired_messages(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Option<Uuid>,
+    ) -> Result<Vec<(Uuid, Uuid, Option<String>)>, SupabaseError> {
+        #[derive(Deserialize)]
+        struct PurgedExpiredRow {
+            id: Uuid,
+            conversation_id: Uuid,
+            media_object_path: Option<String>,
+        }
+
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/purge_expired_messages", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({ "p_conv_id": conversation_id }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                    return Err(SupabaseError::Forbidden("cannot purge expired messages"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let rows: Vec<PurgedExpiredRow> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(rows
+                .into_iter()
+                .map(|r| (r.id, r.conversation_id, r.media_object_path))
+                .collect());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if let Some(cid) = conversation_id {
+            if !store
+                .members
+                .iter()
+                .any(|m| m.conversation_id == cid && m.user_id == caller_id)
+            {
+                return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+            }
+        }
+        let my_convs: std::collections::HashSet<Uuid> = store
+            .members
+            .iter()
+            .filter(|m| m.user_id == caller_id)
+            .map(|m| m.conversation_id)
+            .collect();
+        let now = Utc::now();
+        let mut purged: Vec<(Uuid, Uuid, Option<String>)> = Vec::new();
+        let mut purged_ids: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+        store.messages.retain(|m| {
+            let should_delete = m.expires_at.is_some_and(|exp| exp <= now)
+                && conversation_id.map_or(true, |c| m.conversation_id == c)
+                && my_convs.contains(&m.conversation_id);
+            if should_delete {
+                purged_ids.insert(m.id);
+                purged.push((m.id, m.conversation_id, m.media_object_path.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        if !purged_ids.is_empty() {
+            store.pinned_messages.retain(|p| !purged_ids.contains(&p.message_id));
+            store.reads.retain(|r| !purged_ids.contains(&r.message_id));
+            store.reactions.retain(|r| !purged_ids.contains(&r.message_id));
+            store.poll_votes.retain(|v| !purged_ids.contains(&v.message_id));
+            store.poll_closures.retain(|c| !purged_ids.contains(&c.message_id));
+        }
+        Ok(purged)
     }
 
     pub async fn list_user_read_message_ids(

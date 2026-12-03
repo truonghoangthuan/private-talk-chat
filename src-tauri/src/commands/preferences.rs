@@ -562,3 +562,157 @@ pub fn should_dispatch_locked_sealed_notification(
 ) -> bool {
     sender_id != current_user_id && !is_focused && !is_muted
 }
+
+const MAX_CUSTOM_QUICK_SEND_ENTRIES: usize = 500;
+
+fn build_emoji_preferences_dto(
+    sess: &DpapiProtectedSession,
+) -> super::EmojiPreferencesDto {
+    super::EmojiPreferencesDto {
+        quick_send_emojis: sess
+            .quick_send_emojis
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+        quick_reaction_emojis: sess.quick_reaction_emojis.clone(),
+    }
+}
+
+async fn persist_emoji_prefs(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+) -> Result<(), AppError> {
+    let payload = crate::platform::dpapi::DpapiProtectedEmojiPreferences {
+        version: 1,
+        user_id: sess.user_id,
+        quick_send_emojis: sess.quick_send_emojis.clone(),
+        quick_reaction_emojis: sess.quick_reaction_emojis.clone(),
+    };
+    let session_path = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    tokio::task::spawn_blocking(move || {
+        let _guard = file_lock.lock().expect("session file lock");
+        crate::platform::dpapi::save_emoji_prefs(&session_path, &payload)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist emoji preferences."))
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Emoji preferences save task failed"))??;
+    Ok(())
+}
+
+pub async fn conversation_quick_emoji_set_core(
+    state: &AppState,
+    conversation_id: &str,
+    emoji: Option<String>,
+) -> Result<super::EmojiPreferencesDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let cleaned = emoji
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref e) = cleaned {
+        if !crate::crypto::emoji_catalog::is_valid_reaction_emoji(e) {
+            return Err(AppError::new(
+                "VALIDATION_ERROR",
+                "Quick-send emoji must come from the offline emoji catalog.",
+            ));
+        }
+        if !sess.quick_send_emojis.contains_key(&cid)
+            && sess.quick_send_emojis.len() >= MAX_CUSTOM_QUICK_SEND_ENTRIES
+        {
+            return Err(AppError::new(
+                "VALIDATION_ERROR",
+                "Maximum 500 per-conversation quick-send emoji overrides reached.",
+            ));
+        }
+    }
+
+    let updated = state
+        .mutate_session_for_user(sess.user_id, move |cur| {
+            match cleaned {
+                Some(val) => {
+                    cur.quick_send_emojis.insert(cid, val);
+                }
+                None => {
+                    cur.quick_send_emojis.remove(&cid);
+                }
+            }
+        })
+        .await?
+        .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+
+    persist_emoji_prefs(state, &updated).await?;
+    Ok(build_emoji_preferences_dto(&updated))
+}
+
+pub async fn quick_reactions_set_core(
+    state: &AppState,
+    emojis: Option<Vec<String>>,
+) -> Result<super::EmojiPreferencesDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let next_list: Vec<String> = match emojis {
+        None => Vec::new(),
+        Some(raw) => {
+            if raw.len() != 6 {
+                return Err(AppError::new(
+                    "VALIDATION_ERROR",
+                    "Hover reaction bar requires exactly 6 emojis.",
+                ));
+            }
+            let mut seen = std::collections::HashSet::with_capacity(6);
+            let mut normalized = Vec::with_capacity(6);
+            for item in raw {
+                let trimmed = item.trim().to_string();
+                if !crate::crypto::emoji_catalog::is_valid_reaction_emoji(&trimmed) {
+                    return Err(AppError::new(
+                        "VALIDATION_ERROR",
+                        "Every reaction emoji must come from the offline emoji catalog.",
+                    ));
+                }
+                if !seen.insert(trimmed.clone()) {
+                    return Err(AppError::new(
+                        "VALIDATION_ERROR",
+                        "Hover reaction slots cannot contain duplicate emojis.",
+                    ));
+                }
+                normalized.push(trimmed);
+            }
+            normalized
+        }
+    };
+
+    let updated = state
+        .mutate_session_for_user(sess.user_id, move |cur| {
+            cur.quick_reaction_emojis = next_list;
+        })
+        .await?
+        .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+
+    persist_emoji_prefs(state, &updated).await?;
+    Ok(build_emoji_preferences_dto(&updated))
+}
+
+#[tauri::command]
+pub async fn conversation_quick_emoji_set<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    conversation_id: String,
+    emoji: Option<String>,
+) -> Result<super::EmojiPreferencesDto, AppError> {
+    let dto = conversation_quick_emoji_set_core(&state, &conversation_id, emoji).await?;
+    let _ = app.emit("preferences:emoji_preferences_updated", &dto);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn quick_reactions_set<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    emojis: Option<Vec<String>>,
+) -> Result<super::EmojiPreferencesDto, AppError> {
+    let dto = quick_reactions_set_core(&state, emojis).await?;
+    let _ = app.emit("preferences:emoji_preferences_updated", &dto);
+    Ok(dto)
+}

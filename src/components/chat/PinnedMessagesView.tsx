@@ -143,6 +143,7 @@ export function PinnedMessagesView({
                 messageId={message.id}
                 attachment={message.attachment}
                 isOwn={message.sender_id === currentUserId}
+                spoilerResetVersion={spoilerResetVersion}
               />
             )}
           </div>

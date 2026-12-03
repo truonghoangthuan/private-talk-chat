@@ -4,9 +4,11 @@ import {
   applyEmojiShortcodeSelection,
   applyMentionSelection,
   detectEmojiShortcodeQuery,
+  extractSelectedMessageQuote,
   filterMentionCandidates,
   INLINE_FORMAT_MARKERS,
   isCursorInsideCodeContext,
+  sanitizeReplyQuoteText,
 } from "./composer";
 
 describe("isCursorInsideCodeContext", () => {
@@ -87,5 +89,68 @@ describe("nickname-aware @mention filtering", () => {
 
     const inserted = applyMentionSelection("hi @minh", 3, 8, matched[0].username);
     expect(inserted.text).toBe("hi @dev_x92 ");
+  });
+});
+
+describe("quote-selected-text helpers", () => {
+  it("sanitizes whitespace, rejects empty text, and enforces 300-char limit", () => {
+    expect(sanitizeReplyQuoteText("   ")).toBeNull();
+    expect(sanitizeReplyQuoteText("  Hello   world  ")).toBe("Hello   world");
+    const long = "a".repeat(320);
+    const trimmed = sanitizeReplyQuoteText(long);
+    expect(trimmed).toHaveLength(300);
+    expect(trimmed?.endsWith("…")).toBe(true);
+  });
+
+  it("extracts single-bubble selection, rejects cross-bubble or masked spoiler, and masks revealed spoiler", () => {
+    const mockRoot1 = { getAttribute: (k: string) => (k === "data-message-quote-root" ? "m1" : null) };
+    const mockRoot2 = { getAttribute: (k: string) => (k === "data-message-quote-root" ? "m2" : null) };
+
+    const makeSelection = (opts: {
+      text: string;
+      sameRoot?: boolean;
+      hasMaskedSpoiler?: boolean;
+      revealedText?: string;
+    }) => {
+      const rootB = opts.sameRoot === false ? mockRoot2 : mockRoot1;
+      const anchorEl = {
+        closest: (sel: string) => (sel === "[data-message-quote-root]" ? mockRoot1 : null),
+      };
+      const focusEl = {
+        closest: (sel: string) => (sel === "[data-message-quote-root]" ? rootB : null),
+      };
+      return {
+        isCollapsed: false,
+        rangeCount: 1,
+        toString: () => opts.text,
+        anchorNode: { nodeType: 1, parentElement: anchorEl } as unknown as Node,
+        focusNode: { nodeType: 1, parentElement: focusEl } as unknown as Node,
+        getRangeAt: () => ({
+          intersectsNode: () => false,
+          cloneContents: () => ({
+            querySelector: (sel: string) =>
+              sel.includes("data-spoiler-masked") && opts.hasMaskedSpoiler ? ({} as Element) : null,
+            querySelectorAll: () => [],
+            textContent: opts.revealedText ?? opts.text,
+          }),
+        }),
+      } as unknown as Selection;
+    };
+
+    expect(extractSelectedMessageQuote(makeSelection({ text: "Selected phrase" }), "m1")).toBe(
+      "Selected phrase"
+    );
+    expect(
+      extractSelectedMessageQuote(makeSelection({ text: "Across", sameRoot: false }), "m1")
+    ).toBeNull();
+    expect(
+      extractSelectedMessageQuote(makeSelection({ text: "Secret", hasMaskedSpoiler: true }), "m1")
+    ).toBeNull();
+    expect(
+      extractSelectedMessageQuote(
+        makeSelection({ text: "Check hidden value now", revealedText: "Check [Spoiler] now" }),
+        "m1"
+      )
+    ).toBe("Check [Spoiler] now");
   });
 });

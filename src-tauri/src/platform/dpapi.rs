@@ -46,6 +46,10 @@ pub struct SavedBookmarkEntry {
     pub sender_display_name: String,
     pub text_preview: Option<String>,
     pub attachment_file_name: Option<String>,
+    #[serde(default)]
+    pub attachment_is_spoiler: bool,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
     pub message_created_at: DateTime<Utc>,
     pub saved_at: DateTime<Utc>,
 }
@@ -76,6 +80,10 @@ pub struct OutboxEntry {
     #[serde(default)]
     pub has_pasted_attachment: bool,
     pub reply_to_message_id: Option<Uuid>,
+    #[serde(default)]
+    pub reply_quote_text: Option<String>,
+    #[serde(default)]
+    pub attachment_is_spoiler: bool,
     #[serde(default)]
     pub link_preview: Option<LinkPreviewMetadata>,
     pub status: OutboxStatus,
@@ -126,6 +134,10 @@ pub struct DpapiProtectedSession {
     pub local_read_watermarks: HashMap<Uuid, LocalReadWatermark>,
     #[serde(default)]
     pub contact_nicknames: HashMap<Uuid, String>,
+    #[serde(default)]
+    pub quick_send_emojis: HashMap<Uuid, String>,
+    #[serde(default)]
+    pub quick_reaction_emojis: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +154,30 @@ impl Drop for DpapiProtectedNicknames {
             val.zeroize();
         }
         self.nicknames.clear();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DpapiProtectedEmojiPreferences {
+    pub version: u32,
+    pub user_id: Uuid,
+    #[serde(default)]
+    pub quick_send_emojis: HashMap<Uuid, String>,
+    #[serde(default)]
+    pub quick_reaction_emojis: Vec<String>,
+}
+
+impl Drop for DpapiProtectedEmojiPreferences {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for val in self.quick_send_emojis.values_mut() {
+            val.zeroize();
+        }
+        self.quick_send_emojis.clear();
+        for item in &mut self.quick_reaction_emojis {
+            item.zeroize();
+        }
+        self.quick_reaction_emojis.clear();
     }
 }
 
@@ -175,6 +211,10 @@ impl Drop for DpapiProtectedSession {
             if let Some(ref mut err) = entry.error_message {
                 err.zeroize();
             }
+            if let Some(ref mut quote) = entry.reply_quote_text {
+                quote.zeroize();
+            }
+            entry.attachment_is_spoiler = false;
             if let Some(ref mut lp) = entry.link_preview {
                 lp.url.zeroize();
                 lp.title.zeroize();
@@ -209,6 +249,14 @@ impl Drop for DpapiProtectedSession {
             val.zeroize();
         }
         self.contact_nicknames.clear();
+        for val in self.quick_send_emojis.values_mut() {
+            val.zeroize();
+        }
+        self.quick_send_emojis.clear();
+        for val in &mut self.quick_reaction_emojis {
+            val.zeroize();
+        }
+        self.quick_reaction_emojis.clear();
     }
 }
 
@@ -422,4 +470,55 @@ pub fn load_contact_nicknames(
         return Err(PlatformError::DpapiUnprotectFailed);
     }
     Ok(parsed.nicknames.clone())
+}
+
+pub fn emoji_prefs_path(session_path: &Path, user_id: Uuid) -> PathBuf {
+    session_path.with_file_name(format!("emoji-prefs-{user_id}.dpapi"))
+}
+
+pub fn save_emoji_prefs(
+    session_path: &Path,
+    payload: &DpapiProtectedEmojiPreferences,
+) -> Result<(), PlatformError> {
+    let path = emoji_prefs_path(session_path, payload.user_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| PlatformError::IoError)?;
+    }
+    let json = Zeroizing::new(serde_json::to_vec(payload).map_err(|_| PlatformError::IoError)?);
+    let protected = dpapi_protect(&json)?;
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("emoji-prefs.dpapi"),
+        Uuid::new_v4()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, &protected).map_err(|_| PlatformError::IoError)?;
+    if let Err(err) = super::atomic_replace_file(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn load_emoji_prefs(
+    session_path: &Path,
+    expected_user_id: Uuid,
+) -> Result<Option<DpapiProtectedEmojiPreferences>, PlatformError> {
+    let path = emoji_prefs_path(session_path, expected_user_id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let encrypted = fs::read(&path).map_err(|_| PlatformError::IoError)?;
+    if encrypted.is_empty() {
+        return Err(PlatformError::DpapiUnprotectFailed);
+    }
+    let plain = dpapi_unprotect(&encrypted)?;
+    let parsed = serde_json::from_slice::<DpapiProtectedEmojiPreferences>(&plain)
+        .map_err(|_| PlatformError::DpapiUnprotectFailed)?;
+    if parsed.version != 1 || parsed.user_id != expected_user_id {
+        return Err(PlatformError::DpapiUnprotectFailed);
+    }
+    Ok(Some(parsed))
 }

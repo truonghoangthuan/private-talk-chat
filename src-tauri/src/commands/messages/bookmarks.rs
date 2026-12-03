@@ -32,6 +32,18 @@ fn bookmark_ids(entries: &[SavedBookmarkEntry]) -> Vec<String> {
 }
 
 fn snapshot_to_dto(entry: &SavedBookmarkEntry, conv_title: &str) -> SavedBookmarkDto {
+    let attachment_file_name = if entry.attachment_is_spoiler {
+        Some(
+            entry
+                .attachment_file_name
+                .as_deref()
+                .filter(|name| *name == "[Spoiler photo]" || *name == "[Spoiler video]")
+                .unwrap_or("[Spoiler photo]")
+                .to_string(),
+        )
+    } else {
+        entry.attachment_file_name.clone()
+    };
     SavedBookmarkDto {
         conversation_id: entry.conversation_id.to_string(),
         conversation_title: conv_title.to_string(),
@@ -42,7 +54,7 @@ fn snapshot_to_dto(entry: &SavedBookmarkEntry, conv_title: &str) -> SavedBookmar
             .text_preview
             .as_deref()
             .map(super::super::spoiler::mask_spoilers),
-        attachment_file_name: entry.attachment_file_name.clone(),
+        attachment_file_name,
         message_created_at: entry.message_created_at,
         saved_at: entry.saved_at,
     }
@@ -110,6 +122,9 @@ pub async fn bookmark_toggle_core(
             "Cannot bookmark a removed message.",
         ));
     }
+    if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
+        return Err(AppError::new("NOT_FOUND", "Message has expired."));
+    }
 
     let (Some(n), Some(c), Some(s)) = (&row.nonce, &row.ciphertext, &row.signature) else {
         return Err(AppError::new(
@@ -138,6 +153,19 @@ pub async fn bookmark_toggle_core(
         )
     })?;
 
+    if env.expires_at != row.expires_at {
+        return Err(AppError::new(
+            "VERIFICATION_FAILED",
+            "Message failed cryptographic verification.",
+        ));
+    }
+    if env.system_notice.is_some() {
+        return Err(AppError::new(
+            "INVALID_STATE",
+            "System notices cannot be bookmarked.",
+        ));
+    }
+
     let entry = SavedBookmarkEntry {
         conversation_id: cid,
         message_id: mid,
@@ -149,7 +177,15 @@ pub async fn bookmark_toggle_core(
             .map(super::super::spoiler::mask_spoilers)
             .as_deref()
             .map(truncate_preview),
-        attachment_file_name: env.attachment.as_ref().map(|a| a.file_name.clone()),
+        attachment_file_name: env.attachment.as_ref().map(|a| {
+            if a.is_spoiler {
+                super::spoiler_media_label(&a.mime_type).to_string()
+            } else {
+                a.file_name.clone()
+            }
+        }),
+        attachment_is_spoiler: env.attachment.as_ref().is_some_and(|a| a.is_spoiler),
+        expires_at: env.expires_at,
         message_created_at: row.created_at,
         saved_at: Utc::now(),
     };
@@ -177,6 +213,26 @@ pub async fn bookmark_toggle_core(
 
 pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto>, AppError> {
     let sess = state.ensure_active_session().await?;
+    if sess.saved_bookmarks.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let now = Utc::now();
+    let has_locally_expired = sess
+        .saved_bookmarks
+        .iter()
+        .any(|b| b.expires_at.is_some_and(|exp| exp <= now));
+    let sess = if has_locally_expired {
+        state
+            .mutate_session_for_user(sess.user_id, move |cur| {
+                cur.saved_bookmarks
+                    .retain(|b| !b.expires_at.is_some_and(|exp| exp <= now));
+            })
+            .await?
+            .unwrap_or(sess)
+    } else {
+        sess
+    };
     if sess.saved_bookmarks.is_empty() {
         return Ok(Vec::new());
     }
@@ -310,7 +366,10 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
             mutated = true;
             continue;
         };
-        if row.is_removed || row.conversation_id != b.conversation_id {
+        if row.is_removed
+            || row.conversation_id != b.conversation_id
+            || row.expires_at.is_some_and(|exp| exp <= now)
+        {
             mutated = true;
             continue;
         }
@@ -328,17 +387,28 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
             .map(super::super::spoiler::mask_spoilers)
             .as_deref()
             .map(truncate_preview);
-        let next_att = env.attachment.as_ref().map(|a| a.file_name.clone());
+        let next_is_spoiler = env.attachment.as_ref().is_some_and(|a| a.is_spoiler);
+        let next_att = env.attachment.as_ref().map(|a| {
+            if a.is_spoiler {
+                super::spoiler_media_label(&a.mime_type).to_string()
+            } else {
+                a.file_name.clone()
+            }
+        });
         let next_sender_name = profiles
             .get(&row.sender_id)
             .map(|p| p.display_name.clone())
             .unwrap_or_else(|| b.sender_display_name.clone());
         if b.text_preview != next_preview
             || b.attachment_file_name != next_att
+            || b.attachment_is_spoiler != next_is_spoiler
+            || b.expires_at != env.expires_at
             || b.sender_display_name != next_sender_name
         {
             b.text_preview = next_preview;
             b.attachment_file_name = next_att;
+            b.attachment_is_spoiler = next_is_spoiler;
+            b.expires_at = env.expires_at;
             b.sender_display_name = next_sender_name;
             mutated = true;
         }

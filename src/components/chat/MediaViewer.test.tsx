@@ -206,4 +206,69 @@ describe("MediaLightbox & gallery helpers", () => {
     expect(reconcileLightboxAfterRemoval(sampleItems.slice(0, 2), "m3", 2)).toBe("m2");
     expect(reconcileLightboxAfterRemoval([], "m1", 0)).toBeNull();
   });
+
+  it("renders spoiler media blurred with Click to view overlay and re-blurs lightbox items by default", () => {
+    const spoilerImgHtml = renderToStaticMarkup(
+      <MediaViewer
+        conversationId="demo-conversation"
+        messageId="spoiler-img"
+        attachment={{
+          mime_type: "image/png",
+          file_name: "secret.png",
+          size_bytes: 2048,
+          kind: "image",
+          is_executable: false,
+          is_spoiler: true,
+          media_url: "/secret.png",
+        }}
+        spoilerResetVersion={0}
+      />,
+    );
+    expect(spoilerImgHtml).toContain("Spoiler · Click to view");
+    expect(spoilerImgHtml).toContain("blur-2xl");
+
+    const spoilerLightboxHtml = renderToStaticMarkup(
+      <MediaLightbox
+        items={[
+          {
+            messageId: "m-spoiler",
+            conversationId: "c1",
+            createdAt: "2026-01-02T00:00:00Z",
+            kind: "image",
+            mimeType: "image/png",
+            fileName: "secret.png",
+            mediaUrl: "/opaque-media-url",
+            sizeBytes: 100,
+            isSpoiler: true,
+          },
+        ]}
+        activeMessageId="m-spoiler"
+        spoilerResetVersion={1}
+        onSelectMessageId={() => {}}
+      />,
+    );
+    expect(spoilerLightboxHtml).toContain("Spoiler · Click to view");
+    expect(spoilerLightboxHtml).toContain("[Spoiler photo]");
+    expect(spoilerLightboxHtml).not.toContain("secret.png");
+
+    initialState.mockReturnValueOnce(true);
+    const fallbackSpoilerLightboxHtml = renderToStaticMarkup(
+      <MediaViewer
+        conversationId="demo-conversation"
+        messageId="spoiler-img-fallback"
+        attachment={{
+          mime_type: "image/png",
+          file_name: "fallback-secret.png",
+          size_bytes: 2048,
+          kind: "image",
+          is_executable: false,
+          is_spoiler: true,
+          media_url: "/fallback-secret.png",
+        }}
+      />,
+    );
+    expect(fallbackSpoilerLightboxHtml).toContain("fixed inset-0 z-40");
+    expect(fallbackSpoilerLightboxHtml).toContain("Spoiler · Click to view");
+    expect(fallbackSpoilerLightboxHtml).not.toContain('alt="fallback-secret.png"');
+  });
 });

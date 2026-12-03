@@ -38,7 +38,7 @@ pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), Platform
 
     let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
     let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-    for attempt in 0..4 {
+    for attempt in 0..8 {
         let res = unsafe {
             MoveFileExW(
                 PCWSTR(src_w.as_ptr()),
@@ -49,8 +49,9 @@ pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), Platform
         if res.is_ok() {
             return Ok(());
         }
-        if attempt < 3 {
-            std::thread::sleep(std::time::Duration::from_millis(10 * (1 << attempt)));
+        if attempt < 7 {
+            let delay_ms = 10u64 * (1u64 << attempt.min(4));
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
     }
     Err(PlatformError::IoError)
