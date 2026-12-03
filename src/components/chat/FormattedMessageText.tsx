@@ -1,6 +1,10 @@
 import { useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { isJumboEmojiMessage, parseMessageBlocks } from "../../lib/formatting";
+import {
+  isJumboEmojiMessage,
+  parseMessageBlocks,
+  splitMessageTextIntoSpoilerSegments,
+} from "../../lib/formatting";
 import {
   splitMessageTextIntoFormatSegments,
   splitMessageTextIntoLinkSegments,
@@ -69,7 +73,7 @@ function CodeBlock({
   );
 }
 
-function InlineFormattedLine({
+function InlineLinkAndFormatSegments({
   text,
   searchQuery,
   isOwn,
@@ -148,16 +152,107 @@ function InlineFormattedLine({
   );
 }
 
+export function SpoilerSpan({
+  text,
+  searchQuery,
+  isOwn,
+  resetVersion,
+}: {
+  text: string;
+  searchQuery: string;
+  isOwn: boolean;
+  resetVersion: number;
+}) {
+  const [revealed, setRevealed] = useState(false);
+  const [prevResetVersion, setPrevResetVersion] = useState(resetVersion);
+  if (prevResetVersion !== resetVersion) {
+    setPrevResetVersion(resetVersion);
+    if (revealed) {
+      setRevealed(false);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      data-no-dblclick-reply="true"
+      aria-pressed={revealed}
+      aria-label={revealed ? "Hide spoiler" : "Reveal spoiler"}
+      onClick={(e) => {
+        e.stopPropagation();
+        setRevealed((v) => !v);
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+      className={`inline-block align-baseline rounded px-1 py-0.5 transition-colors cursor-pointer select-none ${
+        revealed
+          ? isOwn
+            ? "bg-white/20 text-white select-text"
+            : "bg-[var(--bg-hover)] text-[var(--text-primary)] select-text"
+          : isOwn
+          ? "bg-white/30 text-transparent hover:bg-white/35"
+          : "bg-[var(--text-muted)]/35 text-transparent hover:bg-[var(--text-muted)]/45"
+      }`}
+    >
+      <span aria-hidden={!revealed} className={revealed ? undefined : "invisible"}>
+        {revealed ? (
+          <InlineLinkAndFormatSegments text={text} searchQuery={searchQuery} isOwn={isOwn} />
+        ) : (
+          text
+        )}
+      </span>
+    </button>
+  );
+}
+
+function InlineFormattedLine({
+  text,
+  searchQuery,
+  isOwn,
+  spoilerResetVersion,
+}: {
+  text: string;
+  searchQuery: string;
+  isOwn: boolean;
+  spoilerResetVersion: number;
+}) {
+  const spoilerSegments = useMemo(() => splitMessageTextIntoSpoilerSegments(text), [text]);
+
+  return (
+    <>
+      {spoilerSegments.map((seg, idx) =>
+        seg.type === "spoiler" ? (
+          <SpoilerSpan
+            key={idx}
+            text={seg.text}
+            searchQuery={searchQuery}
+            isOwn={isOwn}
+            resetVersion={spoilerResetVersion}
+          />
+        ) : (
+          <InlineLinkAndFormatSegments
+            key={idx}
+            text={seg.text}
+            searchQuery={searchQuery}
+            isOwn={isOwn}
+          />
+        )
+      )}
+    </>
+  );
+}
+
 export function FormattedMessageText({
   text,
   searchQuery = "",
   isOwn = false,
   jumbo = false,
+  spoilerResetVersion = 0,
 }: {
   text: string;
   searchQuery?: string;
   isOwn?: boolean;
   jumbo?: boolean;
+  spoilerResetVersion?: number;
 }) {
   const isJumbo = useMemo(() => jumbo && isJumboEmojiMessage(text), [jumbo, text]);
   const blocks = useMemo(() => (isJumbo ? [] : parseMessageBlocks(text)), [isJumbo, text]);
@@ -186,13 +281,23 @@ export function FormattedMessageText({
                   : "border-[var(--accent-primary)] text-[var(--text-muted)]"
               }`}
             >
-              <InlineFormattedLine text={block.text} searchQuery={searchQuery} isOwn={isOwn} />
+              <InlineFormattedLine
+                text={block.text}
+                searchQuery={searchQuery}
+                isOwn={isOwn}
+                spoilerResetVersion={spoilerResetVersion}
+              />
             </blockquote>
           );
         }
         return (
           <p key={idx} className="whitespace-pre-wrap break-words select-text">
-            <InlineFormattedLine text={block.text} searchQuery={searchQuery} isOwn={isOwn} />
+            <InlineFormattedLine
+              text={block.text}
+              searchQuery={searchQuery}
+              isOwn={isOwn}
+              spoilerResetVersion={spoilerResetVersion}
+            />
           </p>
         );
       })}

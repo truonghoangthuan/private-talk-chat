@@ -201,6 +201,7 @@ async fn avatar_protocol_fails_closed_when_signed_out_or_malformed() {
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
     });
     assert_eq!(
         handle_media_protocol(&state, &format!("/avatar/{uid}/evil.svg")).status().as_u16(),

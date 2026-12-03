@@ -144,3 +144,52 @@ describe("PinnedMessageBanner", () => {
     expect(emptyHtml).toBe("");
   });
 });
+
+describe("PinnedMessagesView nicknames", () => {
+  it("resolves contactNicknames for sender and pinned-by labels", () => {
+    const html = renderToStaticMarkup(
+      <PinnedMessagesView
+        pinnedMessages={[
+          {
+            conversation_id: "c1",
+            message_id: "m1",
+            pinned_by_id: "u2",
+            pinned_by_display_name: "Original Bob",
+            pinned_at: "2026-11-26T16:45:00.000Z",
+            message: {
+              id: "m1",
+              conversation_id: "c1",
+              sender_id: "u2",
+              sender_username: "bob",
+              sender_display_name: "Original Bob",
+              sender_avatar_url: null,
+              epoch: 1,
+              status: "verified",
+              text: "Pinned note",
+              attachment: null,
+              reply_to: null,
+              is_forwarded: false,
+              is_pinned: true,
+              pinned_at: "2026-11-26T16:45:00.000Z",
+              pinned_by_display_name: "Original Bob",
+              is_edited: false,
+              edited_at: null,
+              is_removed: false,
+              removed_at: null,
+              created_at: "2026-11-26T16:45:00.000Z",
+              seen_by: [],
+              reactions: [],
+              poll: null,
+            },
+          },
+        ]}
+        currentUserId="u1"
+        contactNicknames={{ u2: "Bob (Ops)" }}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+      />
+    );
+    expect(html).toContain("Pinned by Bob (Ops)");
+    expect(html).not.toContain("Original Bob");
+  });
+});

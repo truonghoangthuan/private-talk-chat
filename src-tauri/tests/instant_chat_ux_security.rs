@@ -108,6 +108,7 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, IdentityKeyPa
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
     });
 
     let ek = *epoch_key;
@@ -426,6 +427,7 @@ async fn group_avatar_and_topic_enforce_membership_rekey_and_storage_rls() {
             archived_conversation_ids: Vec::new(),
             timed_mutes: HashMap::new(),
             local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
         });
     }
 

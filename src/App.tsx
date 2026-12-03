@@ -23,6 +23,7 @@ import { KeyboardShortcutsModal } from "./components/modals/KeyboardShortcutsMod
 import { ForwardMessageModal } from "./components/modals/ForwardMessageModal";
 import { PollCreatorModal } from "./components/modals/PollCreatorModal";
 import { QuickSwitcherModal } from "./components/modals/QuickSwitcherModal";
+import { ContactNicknameModal } from "./components/modals/ContactNicknameModal";
 import { tauriClient } from "./lib/tauri-client";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
@@ -65,6 +66,8 @@ import {
   resolveAppZoomShortcutAction,
   DEFAULT_APP_ZOOM,
   applyMessageUpsertToConversations,
+  clearAllAttentionIds,
+  removeAttentionMessageId,
 } from "./lib/ui-polish";
 import {
   loadVaultInspectorOpen,
@@ -163,6 +166,7 @@ export function App() {
   const [isWindowFocused, setIsWindowFocused] = useState<boolean>(() =>
     typeof document !== "undefined" ? document.hasFocus() : true
   );
+  const [spoilerResetVersion, setSpoilerResetVersion] = useState(0);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== "undefined" ? navigator.onLine : true
   );
@@ -195,6 +199,12 @@ export function App() {
   const [bookmarkedMessageIds, setBookmarkedMessageIds] = useState<Set<string>>(() => new Set());
   const [archivedConversationIds, setArchivedConversationIds] = useState<string[]>([]);
   const [timedMutes, setTimedMutes] = useState<Record<string, TimedMuteDto>>({});
+  const [contactNicknames, setContactNicknames] = useState<Record<string, string>>({});
+  const [nicknameTarget, setNicknameTarget] = useState<{
+    userId: string;
+    originalDisplayName: string;
+    username: string;
+  } | null>(null);
   const myAvailabilityRef = useRef<AvailabilityStatus>(myAvailability);
   myAvailabilityRef.current = myAvailability;
   // Refs (not state) so the `onMessageUpsert` realtime handler below always
@@ -209,6 +219,8 @@ export function App() {
   const conversationAlertModesRef = useRef<Record<string, ConversationAlertMode>>(conversationAlertModes);
   const notificationSoundEnabledRef = useRef<boolean>(desktopPreferences.notification_sound_enabled);
   const isWindowFocusedRef = useRef<boolean>(isWindowFocused);
+  const contactNicknamesRef = useRef<Record<string, string>>(contactNicknames);
+  contactNicknamesRef.current = contactNicknames;
   const pinnedConversationIdsRef = useRef<string[]>(pinnedConversationIds);
   const userRef = useRef<UserProfileDto | null>(user);
   const selectedConversationIdRef = useRef<string | null>(selectedConversationId);
@@ -352,6 +364,8 @@ export function App() {
     setBookmarkedMessageIds(new Set());
     setArchivedConversationIds([]);
     setTimedMutes({});
+    setContactNicknames({});
+    setNicknameTarget(null);
     setTypingByConv({});
     setSearchOpen(false);
     setSearchQuery("");
@@ -368,6 +382,7 @@ export function App() {
     if (!userRef.current) return;
     try {
       const dto = await tauriClient.authLockSession();
+      setSpoilerResetVersion((v) => v + 1);
       purgeSessionUiState();
       setLockedSession({
         username: dto.locked_username || userRef.current.username,
@@ -412,6 +427,7 @@ export function App() {
         setBookmarkedMessageIds(new Set(dto.bookmarked_message_ids ?? []));
         setArchivedConversationIds(dto.archived_conversation_ids ?? []);
         setTimedMutes(dto.timed_mutes ?? {});
+        setContactNicknames(dto.contact_nicknames ?? {});
         void tauriClient
           .bookmarkList()
           .then(setSavedBookmarks)
@@ -506,10 +522,21 @@ export function App() {
   }, [conversations, mutedConversationIds]);
 
   useEffect(() => {
+    setSpoilerResetVersion((v) => v + 1);
+  }, [selectedConversationId]);
+
+  useEffect(() => {
     const onFocus = () => setIsWindowFocused(!document.hidden);
-    const onBlur = () => setIsWindowFocused(false);
+    const onBlur = () => {
+      setIsWindowFocused(false);
+      setSpoilerResetVersion((v) => v + 1);
+    };
     const onVisibilityChange = () => {
-      setIsWindowFocused(!document.hidden && document.hasFocus());
+      const focused = !document.hidden && document.hasFocus();
+      setIsWindowFocused(focused);
+      if (!focused) {
+        setSpoilerResetVersion((v) => v + 1);
+      }
     };
 
     window.addEventListener("focus", onFocus);
@@ -520,7 +547,11 @@ export function App() {
     const unlistenPromise = tauriClient
       .onWindowFocusChanged(({ focused }) => {
         if (active) {
-          setIsWindowFocused(focused && !document.hidden);
+          const nextFocused = focused && !document.hidden;
+          setIsWindowFocused(nextFocused);
+          if (!nextFocused) {
+            setSpoilerResetVersion((v) => v + 1);
+          }
         }
       })
       .catch(() => null);
@@ -693,6 +724,7 @@ export function App() {
   const handleMarkAllConversationsRead = useCallback(async () => {
     if (!user) return;
     await tauriClient.conversationMarkAllRead();
+    setConversations((prev) => clearAllAttentionIds(prev));
     setManuallyUnreadConversationIds((prev) => {
       if (prev.length === 0) return prev;
       saveManuallyUnreadConversationIds(user.id, []);
@@ -740,6 +772,7 @@ export function App() {
           setBookmarkedMessageIds(new Set(restored.bookmarked_message_ids ?? []));
           setArchivedConversationIds(restored.archived_conversation_ids ?? []);
           setTimedMutes(restored.timed_mutes ?? {});
+          setContactNicknames(restored.contact_nicknames ?? {});
           void tauriClient
             .bookmarkList()
             .then(setSavedBookmarks)
@@ -760,6 +793,7 @@ export function App() {
     const unlisten = tauriClient
       .onSessionLocked((dto) => {
         if (!active) return;
+        setSpoilerResetVersion((v) => v + 1);
         purgeSessionUiState();
         setLockedSession({
           username: dto.locked_username || "",
@@ -772,6 +806,20 @@ export function App() {
       unlisten.then((fn) => fn?.());
     };
   }, [purgeSessionUiState]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisten = tauriClient
+      .onContactNicknamesUpdated(({ contact_nicknames }) => {
+        if (!active) return;
+        setContactNicknames(contact_nicknames);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+      unlisten.then((fn) => fn?.());
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -992,11 +1040,25 @@ export function App() {
   const handleTypingChangeForActive = useCallback(
     (isTyping: boolean) => {
       if (selectedConversationId && desktopPreferences.show_typing_indicators) {
+        const activeConv = conversationsRef.current.find(
+          (c) => c.id === selectedConversationId
+        );
+        if (activeConv?.is_self) return;
         tauriClient.typingSetStatus(selectedConversationId, isTyping).catch(() => {});
       }
     },
     [selectedConversationId, desktopPreferences.show_typing_indicators]
   );
+
+  const handleOpenNoteToSelf = useCallback(async () => {
+    const conv = await tauriClient.conversationOpenNoteToSelf();
+    setConversations((prev) => {
+      const exists = prev.some((c) => c.id === conv.id);
+      const next = exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+      return [...next].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    });
+    handleSelectConversation(conv.id);
+  }, [handleSelectConversation]);
 
   const handleConversationRemoved = useCallback((cid: string) => {
     setTypingByConv((prev) => {
@@ -1034,6 +1096,7 @@ export function App() {
     myAvailabilityRef,
     notificationSoundEnabledRef,
     isWindowFocusedRef,
+    contactNicknamesRef,
     setOnlineUserIds,
     setPresenceByUser,
     onLastActiveMap: (lastActiveByUser) => {
@@ -1201,6 +1264,7 @@ export function App() {
                 void tauriClient
                   .authRestoreSession()
                   .then((restored) => {
+                    setContactNicknames(restored.contact_nicknames ?? {});
                     hydrateAlertModes(
                       prof.id,
                       restored.conversation_alert_modes ?? {},
@@ -1222,6 +1286,7 @@ export function App() {
                 void tauriClient
                   .authRestoreSession()
                   .then((restored) => {
+                    setContactNicknames(restored.contact_nicknames ?? {});
                     hydrateAlertModes(
                       prof.id,
                       restored.conversation_alert_modes ?? {},
@@ -1348,6 +1413,9 @@ export function App() {
               setArchivedConversationIds(next);
               void tauriClient.preferencesUpdate({ archivedConversationIds: next }).catch(() => {});
             }}
+            onOpenNoteToSelf={handleOpenNoteToSelf}
+            contactNicknames={contactNicknames}
+            onEditNickname={setNicknameTarget}
             onSetTimedMute={(cid, durationHours) => {
               if (!user) return;
               if (durationHours === null) {
@@ -1404,6 +1472,9 @@ export function App() {
               messages={messages}
               pinnedMessages={pinnedMessages}
               use24Hour={use24Hour}
+              spoilerResetVersion={spoilerResetVersion}
+              contactNicknames={contactNicknames}
+              onEditNickname={setNicknameTarget}
               onClose={() => {
                 setInspectorOpen(false);
                 saveVaultInspectorOpen(false);
@@ -1519,10 +1590,13 @@ export function App() {
                     setSearchQuery("");
                   }}
                   onOpenGroupDrawer={() => setActiveModal("group_manage")}
+                  contactNicknames={contactNicknames}
+                  onEditNickname={setNicknameTarget}
                 />
                 <PinnedMessageBanner
                   conversationId={activeConversation.id}
                   pinnedMessages={pinnedMessages}
+                  contactNicknames={contactNicknames}
                   onJumpToMessage={scrollToMessage}
                   onOpenAllPins={() => {
                     setInspectorOpen(true);
@@ -1551,6 +1625,7 @@ export function App() {
                       searchQuery={searchOpen ? searchQuery : ""}
                       currentUsername={user.username}
                       use24Hour={use24Hour}
+                      spoilerResetVersion={spoilerResetVersion}
                       hasMoreHistory={hasMoreHistory}
                       loadingEarlier={loadingEarlierMessages}
                       onLoadEarlier={handleLoadEarlierMessages}
@@ -1567,6 +1642,19 @@ export function App() {
                         if (list) setSavedBookmarks(list);
                       }}
                       onJumpToMessage={scrollToMessage}
+                      unreadAttentionMessageIds={activeConversation.unread_attention_message_ids}
+                      onJumpToAttention={(messageId) => {
+                        scrollToMessage(messageId);
+                        setConversations((prev) =>
+                          removeAttentionMessageId(prev, activeConversation.id, messageId)
+                        );
+                      }}
+                      onAttentionMessageViewed={(messageId) =>
+                        setConversations((prev) =>
+                          removeAttentionMessageId(prev, activeConversation.id, messageId)
+                        )
+                      }
+                      contactNicknames={contactNicknames}
                       autoEditMessageId={autoEditMessageId}
                       onAutoEditConsumed={handleAutoEditConsumed}
                       onRetryOutbox={(cid) => void tauriClient.outboxRetry(cid)}
@@ -1581,12 +1669,16 @@ export function App() {
                       onVotePoll={handleVotePoll}
                       onClosePoll={handleClosePoll}
                     />
-                    <TypingIndicator typingUsers={activeTypingUsers} />
+                    <TypingIndicator
+                      typingUsers={activeTypingUsers}
+                      contactNicknames={contactNicknames}
+                    />
                     <MessageComposer
                       key={`composer-${activeConversation.id}`}
                       initialText={getDraft(activeConversation.id)}
                       members={activeConversation.members}
                       isGroup={activeConversation.is_group}
+                      contactNicknames={contactNicknames}
                       generateLinkPreviews={desktopPreferences?.generate_link_previews ?? true}
                       onOpenPollCreator={
                         activeConversation.is_group
@@ -1626,6 +1718,7 @@ export function App() {
         <ProfileModal
           user={user}
           updateStatus={updateStatus}
+          contactNicknames={contactNicknames}
           use24Hour={use24Hour}
           onToggleClockFormat={() => setUse24Hour((v) => !v)}
           appZoom={appZoom}
@@ -1685,6 +1778,8 @@ export function App() {
             await refreshContactsAndConversations();
           }}
           onLeaveGroup={handleLeaveGroup}
+          contactNicknames={contactNicknames}
+          onEditNickname={setNicknameTarget}
         />
       )}
 
@@ -1698,6 +1793,7 @@ export function App() {
           currentUserId={user.id}
           sourceConversationId={activeConversation.id}
           messageCount={forwardingMessageIds.length}
+          contactNicknames={contactNicknames}
           onForward={async (targetConversationId) => {
             await tauriClient.messageForward(
               activeConversation.id,
@@ -1715,7 +1811,9 @@ export function App() {
           conversations={conversations}
           currentUserId={user.id}
           pinnedConversationIds={pinnedConversationIds}
+          contactNicknames={contactNicknames}
           onSelectConversation={handleSelectConversation}
+          onOpenNoteToSelf={handleOpenNoteToSelf}
           onJumpToGlobalSearchHit={(cid, mid) => {
             if (cid === selectedConversationIdRef.current) {
               void scrollToMessage(mid);
@@ -1725,6 +1823,20 @@ export function App() {
             }
           }}
           onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {nicknameTarget && (
+        <ContactNicknameModal
+          targetUserId={nicknameTarget.userId}
+          originalDisplayName={nicknameTarget.originalDisplayName}
+          username={nicknameTarget.username}
+          currentNickname={contactNicknames[nicknameTarget.userId] ?? ""}
+          onSave={async (targetUserId, nickname) => {
+            const updated = await tauriClient.contactNicknameSet(targetUserId, nickname);
+            setContactNicknames(updated);
+          }}
+          onClose={() => setNicknameTarget(null)}
         />
       )}
 

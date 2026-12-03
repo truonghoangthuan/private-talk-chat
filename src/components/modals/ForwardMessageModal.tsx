@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Forward, Search, Users, X } from "lucide-react";
+import { Forward, NotebookPen, Search, Users, X } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
 
@@ -8,6 +8,7 @@ interface ForwardMessageModalProps {
   currentUserId: string;
   sourceConversationId: string;
   messageCount: number;
+  contactNicknames?: Record<string, string>;
   onForward: (targetConversationId: string) => Promise<void>;
   onClose: () => void;
 }
@@ -17,6 +18,7 @@ export function ForwardMessageModal({
   currentUserId,
   sourceConversationId,
   messageCount,
+  contactNicknames,
   onForward,
   onClose,
 }: ForwardMessageModalProps) {
@@ -26,10 +28,14 @@ export function ForwardMessageModal({
 
   const candidates = useMemo(
     () =>
-      buildQuickSwitcherResults(conversations, query, currentUserId, []).filter(
-        (c) => c.id !== sourceConversationId
-      ),
-    [conversations, query, currentUserId, sourceConversationId]
+      buildQuickSwitcherResults(
+        conversations,
+        query,
+        currentUserId,
+        [],
+        contactNicknames
+      ).filter((c) => c.id !== sourceConversationId),
+    [conversations, query, currentUserId, sourceConversationId, contactNicknames]
   );
 
   return (
@@ -92,7 +98,7 @@ export function ForwardMessageModal({
             </div>
           ) : (
             candidates.map((conv) => {
-              const title = getConversationTitle(conv, currentUserId);
+              const title = getConversationTitle(conv, currentUserId, contactNicknames);
               const busy = forwardingTo === conv.id;
               return (
                 <button
@@ -113,7 +119,13 @@ export function ForwardMessageModal({
                   className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50"
                 >
                   <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0">
-                    {conv.is_group ? <Users className="w-3.5 h-3.5" /> : title.slice(0, 2).toUpperCase()}
+                    {conv.is_self ? (
+                      <NotebookPen className="w-3.5 h-3.5" />
+                    ) : conv.is_group ? (
+                      <Users className="w-3.5 h-3.5" />
+                    ) : (
+                      title.slice(0, 2).toUpperCase()
+                    )}
                   </span>
                   <span className="flex-1 min-w-0">
                     <span className="block text-sm font-medium truncate">{title}</span>

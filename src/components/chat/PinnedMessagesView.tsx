@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, Pin, PinOff, Search } from "lucide-react";
 import type { PinnedMessageDto } from "../../lib/types";
+import { resolveUserDisplayName } from "../../lib/conversations";
 import { formatPinnedTimestamp } from "../../lib/formatting";
 import { filterPinnedMessages } from "../../lib/ui-polish";
 import { MediaViewer } from "./MediaViewer";
@@ -13,6 +14,8 @@ interface PinnedMessagesViewProps {
   onUnpinMessage: (messageId: string) => Promise<void>;
   compact?: boolean;
   use24Hour?: boolean;
+  spoilerResetVersion?: number;
+  contactNicknames?: Record<string, string>;
 }
 
 export function PinnedMessagesView({
@@ -22,6 +25,8 @@ export function PinnedMessagesView({
   onUnpinMessage,
   compact = false,
   use24Hour = false,
+  spoilerResetVersion = 0,
+  contactNicknames,
 }: PinnedMessagesViewProps) {
   const [query, setQuery] = useState("");
 
@@ -78,7 +83,11 @@ export function PinnedMessagesView({
             <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">
-                  {message.sender_display_name}
+                  {resolveUserDisplayName(
+                    message.sender_id,
+                    message.sender_display_name,
+                    contactNicknames
+                  )}
                 </span>
                 <span className="text-[var(--text-muted)]">{sentAt}</span>
                 {message.is_edited && (
@@ -86,7 +95,14 @@ export function PinnedMessagesView({
                 )}
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/10 text-[var(--accent-text)] font-medium">
                   <Pin className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span className="[overflow-wrap:anywhere]">Pinned by {entry.pinned_by_display_name}</span>
+                  <span className="[overflow-wrap:anywhere]">
+                    Pinned by{" "}
+                    {resolveUserDisplayName(
+                      entry.pinned_by_id,
+                      entry.pinned_by_display_name,
+                      contactNicknames
+                    )}
+                  </span>
                 </span>
               </div>
 
@@ -113,7 +129,11 @@ export function PinnedMessagesView({
 
             {message.text && (
               <div className="text-sm leading-relaxed text-[var(--text-primary)]">
-                <FormattedMessageText text={message.text} isOwn={false} />
+                <FormattedMessageText
+                  text={message.text}
+                  isOwn={false}
+                  spoilerResetVersion={spoilerResetVersion}
+                />
               </div>
             )}
 

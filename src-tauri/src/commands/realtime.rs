@@ -464,14 +464,29 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                         let p = st.preferences.lock().expect("preferences mutex");
                                                         (p.notification_privacy, p.notification_sound_enabled)
                                                     };
-                                                    let preview = dto
+                                                    let masked_preview = dto
                                                         .text
                                                         .as_deref()
+                                                        .map(super::spoiler::mask_spoilers);
+                                                    let preview = masked_preview
+                                                        .as_deref()
                                                         .unwrap_or("Sent an encrypted attachment");
+                                                    let sender_display = st
+                                                        .session
+                                                        .lock()
+                                                        .ok()
+                                                        .and_then(|g| {
+                                                            g.as_ref().and_then(|s| {
+                                                                s.contact_nicknames.get(&sid).cloned()
+                                                            })
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            dto.sender_display_name.clone()
+                                                        });
                                                     dispatch_message_notification(
                                                         &app_clone,
                                                         cid,
-                                                        &dto.sender_display_name,
+                                                        &sender_display,
                                                         preview,
                                                         privacy,
                                                         is_locked,

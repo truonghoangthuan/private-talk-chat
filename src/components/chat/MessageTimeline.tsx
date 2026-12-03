@@ -22,6 +22,7 @@ interface MessageTimelineProps {
   currentUsername?: string;
   /** Render message timestamps in 24-hour time instead of 12-hour AM/PM (issue #108), forwarded to bubbles. */
   use24Hour?: boolean;
+  spoilerResetVersion?: number;
   /** Whether an older page of history might still exist above what's loaded (issue #115). */
   hasMoreHistory?: boolean;
   /** Whether a "Load earlier messages" request is currently in flight (issue #115). */
@@ -50,6 +51,10 @@ interface MessageTimelineProps {
   onOpenLightbox?: (messageId: string) => void;
   onVotePoll?: (messageId: string, optionIndices: number[]) => Promise<void>;
   onClosePoll?: (messageId: string) => Promise<void>;
+  unreadAttentionMessageIds?: string[];
+  onJumpToAttention?: (messageId: string) => void;
+  onAttentionMessageViewed?: (messageId: string) => void;
+  contactNicknames?: Record<string, string>;
 }
 
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
@@ -75,6 +80,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   searchQuery = "",
   currentUsername = "",
   use24Hour = false,
+  spoilerResetVersion = 0,
   hasMoreHistory = false,
   loadingEarlier = false,
   onLoadEarlier,
@@ -99,6 +105,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenLightbox,
   onVotePoll,
   onClosePoll,
+  unreadAttentionMessageIds = [],
+  onJumpToAttention,
+  onAttentionMessageViewed,
+  contactNicknames,
 }: MessageTimelineProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
@@ -149,6 +159,42 @@ export const MessageTimeline = memo(function MessageTimeline({
   const scrollCheckRafRef = useRef<number | null>(null);
   const [unseenCount, setUnseenCount] = useState(0);
   const [isNearBottom, setIsNearBottom] = useState(true);
+  useEffect(() => {
+    if (
+      unreadAttentionMessageIds.length === 0 ||
+      !onAttentionMessageViewed ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const root = scrollRef.current;
+    if (!root) return;
+    const targets = new Map<Element, string>();
+    for (const id of unreadAttentionMessageIds) {
+      const el = root.querySelector(`[id="msg-${id}"]`);
+      if (el) targets.set(el, id);
+    }
+    if (targets.size === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const mid = targets.get(entry.target);
+            if (mid) {
+              onAttentionMessageViewed(mid);
+            }
+          }
+        }
+      },
+      { root, threshold: 0.2 }
+    );
+    for (const el of targets.keys()) {
+      observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [unreadAttentionMessageIds, messages, onAttentionMessageViewed]);
+
   const timelineItems = useMemo(
     () => buildTimelineItems(messages, unreadDividerMessageId),
     [messages, unreadDividerMessageId]
@@ -304,6 +350,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   currentUserId={currentUserId}
                   isGroup={isGroup}
                   use24Hour={use24Hour}
+                  spoilerResetVersion={spoilerResetVersion}
+                  contactNicknames={contactNicknames}
                   onEdit={onEditMessage}
                   onRemove={onRemoveMessage}
                   onReply={onReplyMessage}
@@ -353,6 +401,20 @@ export const MessageTimeline = memo(function MessageTimeline({
 
       {!isViewingHistorical && unseenCount > 0 && (
         <NewMessageJumpButton count={unseenCount} onClick={jumpToLatest} />
+      )}
+
+      {unreadAttentionMessageIds.length > 0 && onJumpToAttention && (
+        <button
+          type="button"
+          onClick={() => onJumpToAttention(unreadAttentionMessageIds[0])}
+          aria-label={`Jump to unread mention or reply (${unreadAttentionMessageIds.length} remaining)`}
+          title="Jump to next unread @mention or reply"
+          className="animate-slide-up-fade absolute right-4 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--accent-primary)] text-white text-xs font-semibold shadow-lg hover:bg-[var(--accent-primary)]/90 active:scale-95 transition-all duration-150"
+          style={{ bottom: showScrollToBottomButton ? "3.75rem" : "1rem" }}
+        >
+          <span aria-hidden="true">@</span>
+          <span>{unreadAttentionMessageIds.length}</span>
+        </button>
       )}
 
       {!isViewingHistorical && showScrollToBottomButton && (

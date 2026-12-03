@@ -1,16 +1,21 @@
 import type { TypingUserDto } from "../../lib/types";
+import { resolveUserDisplayName } from "../../lib/conversations";
 
 interface TypingIndicatorProps {
   typingUsers: TypingUserDto[];
+  contactNicknames?: Record<string, string>;
 }
 
-export function TypingIndicator({ typingUsers }: TypingIndicatorProps) {
+export function TypingIndicator({ typingUsers, contactNicknames }: TypingIndicatorProps) {
   if (typingUsers.length === 0) return null;
 
+  const names = typingUsers.map((u) =>
+    resolveUserDisplayName(u.user_id, u.display_name, contactNicknames)
+  );
   const label =
-    typingUsers.length === 1
-      ? `${typingUsers[0].display_name} is typing...`
-      : `${typingUsers.map((u) => u.display_name).join(", ")} are typing...`;
+    names.length === 1
+      ? `${names[0]} is typing...`
+      : `${names.join(", ")} are typing...`;
 
   return (
     <div className="px-5 pb-1.5 flex items-center gap-2 text-xs text-[var(--text-muted)]">

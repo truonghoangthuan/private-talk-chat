@@ -125,3 +125,6 @@ Subscribed by the Rust Realtime manager upon login:
    - Extends `public.profiles` with `share_last_active` (default `true`) and `last_active_at`.
    - Narrows `avatars_select_authenticated` (`(storage.foldername(name))[1] <> 'groups'`) and adds member-only `group_avatars_{select,insert,update,delete}_member` storage RLS policies.
    - Adds narrow `SECURITY DEFINER` RPCs `update_group_avatar`, `update_group_topic`, `set_last_active_sharing`, and `touch_last_active`, plus `presence:global` `share_last_active` track field and `LocalLoopbackStore` parity (see `specs/014-instant-chat-ux/contracts/supabase-schema-and-realtime.md`).
+8. **Migration `0012_note_to_self.sql` (`015-everyday-chat-boosters`)**:
+   - Updates `public.create_conversation_with_keys(...)` (and `LocalLoopbackStore` parity) to permit 1-member non-group `Note to Self` conversations (`dedup_member_ids = [caller_id]`, `canonical_dpk = caller_id::text || ':' || caller_id::text`, `ON CONFLICT (direct_pair_key) DO NOTHING`, epoch-1 self-wrapped key coverage).
+   - Zero new tables, columns, or Realtime payload fields; local contact nicknames never touch Supabase/Realtime (see `specs/015-everyday-chat-boosters/contracts/supabase-schema-and-realtime.md`).

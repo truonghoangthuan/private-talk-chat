@@ -229,6 +229,11 @@ pub async fn auth_register_core(
         archived_conversation_ids,
         timed_mutes,
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: crate::platform::dpapi::load_contact_nicknames(
+            &state.session_path,
+            profile.id,
+        )
+        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?,
     };
 
     let session_path = state.session_path.clone();
@@ -331,6 +336,11 @@ pub async fn auth_login_core(
         archived_conversation_ids,
         timed_mutes,
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: crate::platform::dpapi::load_contact_nicknames(
+            &state.session_path,
+            profile.id,
+        )
+        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?,
     };
 
     let session_path = state.session_path.clone();
@@ -407,6 +417,7 @@ fn unauthenticated_restore_dto() -> SessionRestoreDto {
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         bookmarked_message_ids: Vec::new(),
+        contact_nicknames: HashMap::new(),
     }
 }
 
@@ -424,6 +435,7 @@ fn locked_restore_dto(username: String, display_name: String) -> SessionRestoreD
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         bookmarked_message_ids: Vec::new(),
+        contact_nicknames: HashMap::new(),
     }
 }
 
@@ -467,6 +479,11 @@ fn unlocked_restore_dto(
             .saved_bookmarks
             .iter()
             .map(|b| b.message_id.to_string())
+            .collect(),
+        contact_nicknames: restored
+            .contact_nicknames
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
     }
 }
@@ -519,10 +536,21 @@ pub async fn auth_restore_session_state_core(
     }
 
     if restored.is_locked {
+        for val in restored.contact_nicknames.values_mut() {
+            use zeroize::Zeroize;
+            val.zeroize();
+        }
+        restored.contact_nicknames.clear();
         let dto = locked_restore_dto(restored.username.clone(), restored.display_name.clone());
         *state.session.lock().expect("session mutex") = Some(restored);
         return Ok(dto);
     }
+
+    restored.contact_nicknames =
+        crate::platform::dpapi::load_contact_nicknames(&state.session_path, restored.user_id)
+            .map_err(|_| {
+                AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
+            })?;
 
     if jwt_is_expiring(&restored.supabase_access_token, 60) {
         if let Err(SupabaseError::AuthRejected(_)) =
@@ -908,6 +936,10 @@ pub fn seal_session_keys_immediately(state: &AppState) -> bool {
         key.zeroize();
     }
     cur.cached_epoch_keys.clear();
+    for val in cur.contact_nicknames.values_mut() {
+        val.zeroize();
+    }
+    cur.contact_nicknames.clear();
     cur.is_locked = true;
     true
 }
@@ -933,6 +965,10 @@ pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDt
                 key.zeroize();
             }
             cur.cached_epoch_keys.clear();
+            for val in cur.contact_nicknames.values_mut() {
+                val.zeroize();
+            }
+            cur.contact_nicknames.clear();
             cur.is_locked = true;
             cur.clone()
         };
@@ -972,7 +1008,8 @@ pub async fn auth_unlock_session_core(
             },
         )
         .await?;
-        return Ok(unlocked_restore_dto(&current, profile));
+        let refreshed = state.active_session().unwrap_or(current);
+        return Ok(unlocked_restore_dto(&refreshed, profile));
     };
 
     let pw = password.to_string();
@@ -985,11 +1022,17 @@ pub async fn auth_unlock_session_core(
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "Unlock KDF task failed"))??;
 
+    let loaded_nicknames =
+        crate::platform::dpapi::load_contact_nicknames(&state.session_path, current.user_id)
+            .map_err(|_| {
+                AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
+            })?;
     let mut updated = state
         .mutate_session_for_user(current.user_id, move |cur| {
             cur.x25519_private_key = keys.x25519_private;
             cur.ed25519_private_key = keys.ed25519_private;
             cur.is_locked = false;
+            cur.contact_nicknames = loaded_nicknames;
             for entry in &mut cur.outbox {
                 if entry.status == crate::platform::dpapi::OutboxStatus::Sending {
                     entry.status = crate::platform::dpapi::OutboxStatus::Queued;

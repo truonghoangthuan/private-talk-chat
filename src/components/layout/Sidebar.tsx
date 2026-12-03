@@ -13,6 +13,7 @@ import {
   Circle,
   Clock,
   MessageSquarePlus,
+  NotebookPen,
   Pin,
   Search,
   UserMinus,
@@ -32,10 +33,11 @@ import type {
   TypingUserDto,
 } from "../../lib/types";
 import { extractErrorMessage } from "../../lib/tauri-client";
-import { formatLastActiveLabel, formatSidebarTimestamp } from "../../lib/formatting";
+import { formatLastActiveLabel, formatSidebarTimestamp, maskSpoilersInText } from "../../lib/formatting";
 import {
   filterConversationsByTab,
   getPresenceMeta,
+  resolveUserDisplayName,
   type SidebarConversationFilter,
 } from "../../lib/conversations";
 import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
@@ -95,6 +97,159 @@ interface SidebarProps {
   timedMutes?: Record<string, TimedMuteDto>;
   onToggleArchived?: (conversationId: string) => void;
   onSetTimedMute?: (conversationId: string, durationHours: 1 | 8 | 24 | null) => void;
+  onOpenNoteToSelf?: () => Promise<void>;
+  contactNicknames?: Record<string, string>;
+  defaultBlockedExpanded?: boolean;
+  onEditNickname?: (target: {
+    userId: string;
+    originalDisplayName: string;
+    username: string;
+  }) => void;
+}
+
+export interface BuildConversationContextMenuOptions {
+  conv: ConversationDto;
+  isPinned: boolean;
+  isMuted: boolean;
+  isManuallyUnread: boolean;
+  isArchived: boolean;
+  timedMute?: TimedMuteDto;
+  alertMode: ConversationAlertMode;
+  onToggleManuallyUnread: (conversationId: string) => void;
+  onToggleMuted: (conversationId: string) => void;
+  onTogglePinned?: (conversationId: string) => void;
+  onToggleArchived?: (conversationId: string) => void;
+  onSetTimedMute?: (conversationId: string, durationHours: 1 | 8 | 24 | null) => void;
+  onSetConversationAlertMode?: (conversationId: string, mode: ConversationAlertMode) => void;
+  onOpenGroupSettings?: (conversationId: string) => void;
+  onLeaveGroup?: (conversationId: string) => void;
+}
+
+export function buildConversationContextMenuItems({
+  conv,
+  isPinned,
+  isMuted,
+  isManuallyUnread,
+  isArchived,
+  timedMute,
+  alertMode,
+  onToggleManuallyUnread,
+  onToggleMuted,
+  onTogglePinned,
+  onToggleArchived,
+  onSetTimedMute,
+  onSetConversationAlertMode,
+  onOpenGroupSettings,
+  onLeaveGroup,
+}: BuildConversationContextMenuOptions): ContextMenuItem[] {
+  return [
+    ...(!conv.is_self && conv.unread_count === 0
+      ? [
+          {
+            id: "toggle-unread",
+            label: isManuallyUnread ? "Mark as read" : "Mark as unread",
+            icon: <Circle className="w-3.5 h-3.5" />,
+            onSelect: () => onToggleManuallyUnread(conv.id),
+          },
+        ]
+      : []),
+    {
+      id: "toggle-pin",
+      label: isPinned ? "Unpin conversation" : "Pin to top",
+      icon: <Pin className="w-3.5 h-3.5" />,
+      onSelect: () => onTogglePinned?.(conv.id),
+    },
+    ...(onToggleArchived
+      ? [
+          {
+            id: "toggle-archive",
+            label: isArchived ? "Unarchive chat" : "Archive chat",
+            icon: isArchived ? (
+              <ArchiveRestore className="w-3.5 h-3.5" />
+            ) : (
+              <Archive className="w-3.5 h-3.5" />
+            ),
+            onSelect: () => onToggleArchived(conv.id),
+          },
+        ]
+      : []),
+    ...(!conv.is_self && onSetTimedMute
+      ? [
+          {
+            id: "mute-1h",
+            label: timedMute ? "Mute for 1 hour (reset)" : "Mute for 1 hour",
+            icon: <Clock className="w-3.5 h-3.5" />,
+            onSelect: () => onSetTimedMute(conv.id, 1),
+          },
+          {
+            id: "mute-8h",
+            label: "Mute for 8 hours",
+            icon: <Clock className="w-3.5 h-3.5" />,
+            onSelect: () => onSetTimedMute(conv.id, 8),
+          },
+          {
+            id: "mute-24h",
+            label: "Mute for 24 hours",
+            icon: <Clock className="w-3.5 h-3.5" />,
+            onSelect: () => onSetTimedMute(conv.id, 24),
+          },
+        ]
+      : []),
+    ...(!conv.is_self && onSetConversationAlertMode
+      ? [
+          {
+            id: "alert-all",
+            label: alertMode === "all" ? "Alerts: All Messages ✓" : "Alerts: All Messages",
+            icon: <Bell className="w-3.5 h-3.5" />,
+            onSelect: () => onSetConversationAlertMode(conv.id, "all"),
+          },
+          {
+            id: "alert-mentions",
+            label:
+              alertMode === "mentions_only"
+                ? "Alerts: Mentions Only ✓"
+                : "Alerts: Mentions Only",
+            icon: <Bell className="w-3.5 h-3.5" />,
+            onSelect: () => onSetConversationAlertMode(conv.id, "mentions_only"),
+          },
+          {
+            id: "alert-muted",
+            label: alertMode === "muted" ? "Alerts: Muted ✓" : "Alerts: Muted",
+            icon: <BellOff className="w-3.5 h-3.5" />,
+            onSelect: () => onSetConversationAlertMode(conv.id, "muted"),
+          },
+        ]
+      : !conv.is_self
+      ? [
+          {
+            id: "toggle-mute",
+            label: isMuted ? "Unmute" : "Mute",
+            icon: isMuted ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />,
+            onSelect: () => onToggleMuted(conv.id),
+          },
+        ]
+      : []),
+    ...(conv.is_group && onOpenGroupSettings
+      ? [
+          {
+            id: "group-settings",
+            label: "Group Settings",
+            icon: <Users className="w-3.5 h-3.5" />,
+            onSelect: () => onOpenGroupSettings(conv.id),
+          },
+        ]
+      : []),
+    ...(conv.is_group && onLeaveGroup
+      ? [
+          {
+            id: "leave-group",
+            label: "Leave Group",
+            danger: true,
+            onSelect: () => onLeaveGroup(conv.id),
+          },
+        ]
+      : []),
+  ];
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -138,6 +293,10 @@ export const Sidebar = memo(function Sidebar({
   timedMutes = {},
   onToggleArchived,
   onSetTimedMute,
+  onOpenNoteToSelf,
+  contactNicknames,
+  defaultBlockedExpanded = false,
+  onEditNickname,
 }: SidebarProps) {
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -145,7 +304,7 @@ export const Sidebar = memo(function Sidebar({
   const [contactError, setContactError] = useState<string | null>(null);
   const [startingContactId, setStartingContactId] = useState<string | null>(null);
   const [busyContactActionId, setBusyContactActionId] = useState<string | null>(null);
-  const [blockedExpanded, setBlockedExpanded] = useState(false);
+  const [blockedExpanded, setBlockedExpanded] = useState(defaultBlockedExpanded);
   const [searching, setSearching] = useState(false);
   const [failedAvatars, setFailedAvatars] = useState<Set<string>>(new Set());
   const [conversationQuery, setConversationQuery] = useState("");
@@ -255,7 +414,8 @@ export const Sidebar = memo(function Sidebar({
   const filteredConversations = filterConversations(
     conversations,
     conversationQuery,
-    currentUserId
+    currentUserId,
+    contactNicknames
   );
   const visibleConversations = filterConversationsByTab(
     filteredConversations,
@@ -451,6 +611,25 @@ export const Sidebar = memo(function Sidebar({
               <p className="mt-1.5 text-xs text-[#EF4444]">{contactError}</p>
             )}
           </div>
+          {onOpenNoteToSelf && (
+            <div className="px-2 pt-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void onOpenNoteToSelf()}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[var(--bg-hover)] text-left transition-colors"
+              >
+                <span className="w-8 h-8 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                  <NotebookPen className="w-4 h-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium truncate">Note to Self</span>
+                  <span className="block text-[11px] text-[var(--text-muted)] truncate">
+                    Personal encrypted space
+                  </span>
+                </span>
+              </button>
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-3">
             {contactRequests.incoming.length > 0 && (
@@ -465,7 +644,9 @@ export const Sidebar = memo(function Sidebar({
                       className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)]/60 border border-[var(--border-hairline)]"
                     >
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs font-semibold truncate">{req.display_name}</div>
+                        <div className="text-xs font-semibold truncate">
+                          {resolveUserDisplayName(req.user_id, req.display_name, contactNicknames)}
+                        </div>
                         <div className="text-xs text-[var(--text-muted)] truncate">@{req.username}</div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
@@ -534,7 +715,9 @@ export const Sidebar = memo(function Sidebar({
                       className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-medium truncate">{req.display_name}</div>
+                        <div className="text-xs font-medium truncate">
+                          {resolveUserDisplayName(req.user_id, req.display_name, contactNicknames)}
+                        </div>
                         <div className="text-xs text-[var(--text-muted)] truncate">@{req.username}</div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -571,6 +754,7 @@ export const Sidebar = memo(function Sidebar({
                 orderedContacts.map((c) => {
                   const online = c.is_online || onlineUserIds.has(c.id);
                   const showAvatar = Boolean(c.avatar_url && !failedAvatars.has(c.avatar_url));
+                  const resolvedName = resolveUserDisplayName(c.id, c.display_name, contactNicknames);
                   return (
                     <div
                       key={c.id}
@@ -581,19 +765,19 @@ export const Sidebar = memo(function Sidebar({
                         disabled={startingContactId !== null}
                         onClick={() => handleStartDirectChat(c.id)}
                         className="flex-1 flex items-center gap-3 min-w-0 px-2.5 py-2 disabled:opacity-50 text-left"
-                        title={`Chat with ${c.display_name} (@${c.username})`}
+                        title={`Chat with ${resolvedName} (@${c.username})`}
                       >
                         <div className="relative shrink-0">
                           {showAvatar && c.avatar_url ? (
                             <img
                               src={c.avatar_url}
-                              alt={c.display_name}
+                              alt={resolvedName}
                               onError={() => markAvatarFailed(c.avatar_url!)}
                               className="w-9 h-9 rounded-full object-cover"
                             />
                           ) : (
                             <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
-                              {c.display_name.slice(0, 1).toUpperCase()}
+                              {resolvedName.slice(0, 1).toUpperCase()}
                             </div>
                           )}
                           <span
@@ -603,7 +787,7 @@ export const Sidebar = memo(function Sidebar({
                           />
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="text-xs font-semibold truncate">{c.display_name}</div>
+                          <div className="text-xs font-semibold truncate">{resolvedName}</div>
                           <div className="text-xs text-[var(--text-muted)] truncate">
                             {(() => {
                               const lastActive = !online ? formatLastActiveLabel(c.last_active_at) : null;
@@ -612,8 +796,25 @@ export const Sidebar = memo(function Sidebar({
                           </div>
                         </div>
                       </button>
-                      {(onRemoveContact || onBlockUser) && (
+                      {(onEditNickname || onRemoveContact || onBlockUser) && (
                         <div className="flex items-center gap-0.5 pr-1.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                          {onEditNickname && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onEditNickname({
+                                  userId: c.id,
+                                  originalDisplayName: c.display_name,
+                                  username: c.username,
+                                })
+                              }
+                              title="Set local nickname"
+                              aria-label={`Set local nickname for ${c.username}`}
+                              className="px-1.5 py-1 rounded-lg text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-surface-elevated)]"
+                            >
+                              {contactNicknames?.[c.id] ? "Edit" : "Nick"}
+                            </button>
+                          )}
                           {onRemoveContact && (
                             <button
                               type="button"
@@ -673,7 +874,9 @@ export const Sidebar = memo(function Sidebar({
                         className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-medium truncate">{b.display_name}</div>
+                          <div className="text-xs font-medium truncate">
+                            {resolveUserDisplayName(b.user_id, b.display_name, contactNicknames)}
+                          </div>
                           <div className="text-xs text-[var(--text-muted)] truncate">@{b.username}</div>
                         </div>
                         {onUnblockUser && (
@@ -714,22 +917,28 @@ export const Sidebar = memo(function Sidebar({
               </p>
             </div>
           ) : (
-            savedBookmarks.map((b) => (
+            savedBookmarks.map((b) => {
+              const bookmarkConv = conversations.find((c) => c.id === b.conversation_id);
+              const bookmarkConvTitle = bookmarkConv
+                ? getConversationTitle(bookmarkConv, currentUserId, contactNicknames)
+                : b.conversation_title;
+              return (
               <div
                 key={b.message_id}
                 className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 p-2.5 space-y-1.5"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                   <span className="truncate font-semibold text-[var(--text-primary)]">
-                    {b.conversation_title}
+                    {bookmarkConvTitle}
                   </span>
                   <span className="shrink-0">{formatSidebarTimestamp(b.saved_at)}</span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] truncate">
-                  {b.sender_display_name}
+                  {resolveUserDisplayName(b.sender_id, b.sender_display_name, contactNicknames)}
                 </p>
                 <p className="text-xs text-[var(--text-primary)] line-clamp-2 break-words">
-                  {b.text_preview || (b.attachment_file_name ? `Attachment: ${b.attachment_file_name}` : "Encrypted message")}
+                  {(b.text_preview ? maskSpoilersInText(b.text_preview) : null) ||
+                    (b.attachment_file_name ? `Attachment: ${b.attachment_file_name}` : "Encrypted message")}
                 </p>
                 <div className="flex items-center justify-end gap-2 pt-0.5">
                   {onJumpToBookmark && (
@@ -752,7 +961,8 @@ export const Sidebar = memo(function Sidebar({
                   )}
                 </div>
               </div>
-            ))
+            );
+            })
           )}
         </div>
       ) : (
@@ -814,8 +1024,19 @@ export const Sidebar = memo(function Sidebar({
               {unreadConversationCount} unread {unreadConversationCount === 1 ? "conversation" : "conversations"}
             </span>
           </div>
-          <div className="px-2 py-1 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
-            {convFilter === "archived" ? "Archived" : "Conversations"}
+          <div className="px-2 py-1 flex items-center justify-between text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <span>{convFilter === "archived" ? "Archived" : "Conversations"}</span>
+            {onOpenNoteToSelf && !conversations.some((c) => c.is_self) && (
+              <button
+                type="button"
+                onClick={() => void onOpenNoteToSelf()}
+                className="inline-flex items-center gap-1 normal-case tracking-normal font-medium text-[11px] text-[var(--accent-text)] hover:underline"
+                title="Open Note to Self"
+              >
+                <NotebookPen className="w-3 h-3" />
+                Note to Self
+              </button>
+            )}
           </div>
           {conversations.length === 0 ? (
             <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
@@ -842,7 +1063,7 @@ export const Sidebar = memo(function Sidebar({
             const typing = (typingByConversation[conv.id] || []).filter(
               (t) => t.user_id !== currentUserId
             );
-            const title = getConversationTitle(conv, currentUserId);
+            const title = getConversationTitle(conv, currentUserId, contactNicknames);
             const peer = !conv.is_group
               ? conv.members.find((m) => m.user_id !== currentUserId)
               : undefined;
@@ -904,31 +1125,35 @@ export const Sidebar = memo(function Sidebar({
                     />
                   ) : (
                     <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
-                      {conv.is_group ? (
+                      {conv.is_self ? (
+                        <NotebookPen className="w-4 h-4" />
+                      ) : conv.is_group ? (
                         <Users className="w-4 h-4" />
                       ) : (
                         title.slice(0, 2).toUpperCase()
                       )}
                     </div>
                   )}
-                  <span
-                    className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${(() => {
-                      if (conv.is_group) {
-                        return online ? "bg-[var(--status-online)]" : "bg-slate-500";
-                      }
-                      const peer = conv.members.find((m) => m.user_id !== currentUserId);
-                      if (!peer) return "bg-slate-500";
-                      const p = presenceByUser[peer.user_id];
-                      const avail = p
-                        ? p.availability
-                        : peer.is_online || onlineUserIds.has(peer.user_id)
-                        ? peer.availability !== "offline"
-                          ? peer.availability
-                          : "available"
-                        : "offline";
-                      return getPresenceMeta(avail).dotClass;
-                    })()}`}
-                  />
+                  {!conv.is_self && (
+                    <span
+                      className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${(() => {
+                        if (conv.is_group) {
+                          return online ? "bg-[var(--status-online)]" : "bg-slate-500";
+                        }
+                        const peer = conv.members.find((m) => m.user_id !== currentUserId);
+                        if (!peer) return "bg-slate-500";
+                        const p = presenceByUser[peer.user_id];
+                        const avail = p
+                          ? p.availability
+                          : peer.is_online || onlineUserIds.has(peer.user_id)
+                          ? peer.availability !== "offline"
+                            ? peer.availability
+                            : "available"
+                          : "offline";
+                        return getPresenceMeta(avail).dotClass;
+                      })()}`}
+                    />
+                  )}
                 </div>
 
                 <div className="flex-1 min-w-0">
@@ -952,6 +1177,15 @@ export const Sidebar = memo(function Sidebar({
                       {rowTimestamp && (
                         <span className="text-[11px] text-[var(--text-muted)]">
                           {rowTimestamp}
+                        </span>
+                      )}
+                      {conv.unread_attention_message_ids.length > 0 && (
+                        <span
+                          className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[11px] font-bold flex items-center justify-center"
+                          aria-label={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
+                          title={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
+                        >
+                          @
                         </span>
                       )}
                       {conv.unread_count > 0 && (
@@ -979,7 +1213,10 @@ export const Sidebar = memo(function Sidebar({
 
                   {typing.length > 0 ? (
                     <p className="text-xs italic text-[var(--status-online)] truncate">
-                      {typing.map((t) => t.display_name).join(", ")} typing...
+                      {typing
+                        .map((t) => resolveUserDisplayName(t.user_id, t.display_name, contactNicknames))
+                        .join(", ")}{" "}
+                      typing...
                     </p>
                   ) : (
                     <p
@@ -995,24 +1232,26 @@ export const Sidebar = memo(function Sidebar({
                 </div>
                 </button>
                 <div className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-[var(--bg-surface-elevated)]/95 border border-[var(--border-hairline)] shadow-sm px-1 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
-                  <button
-                    type="button"
-                    onClick={(e) => handleToggleMuted(e, conv.id)}
-                    title={isMuted ? "Unmute conversation" : "Mute conversation"}
-                    aria-pressed={isMuted}
-                    className={`p-1 rounded-md transition-colors ${
-                      isMuted
-                        ? "text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    {isMuted ? (
-                      <BellOff className="w-3.5 h-3.5" />
-                    ) : (
-                      <Bell className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                  {conv.unread_count === 0 && (
+                  {!conv.is_self && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleMuted(e, conv.id)}
+                      title={isMuted ? "Unmute conversation" : "Mute conversation"}
+                      aria-pressed={isMuted}
+                      className={`p-1 rounded-md transition-colors ${
+                        isMuted
+                          ? "text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {isMuted ? (
+                        <BellOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Bell className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                  {!conv.is_self && conv.unread_count === 0 && (
                     <button
                       type="button"
                       onClick={(e) => handleToggleManuallyUnread(e, conv.id)}
@@ -1050,121 +1289,24 @@ export const Sidebar = memo(function Sidebar({
       {statusDock}
       {menuState && (() => {
         const { conv } = menuState;
-        const isPinned = pinnedIds.includes(conv.id);
         const isMuted = mutedConversationIds.includes(conv.id);
-        const isManuallyUnread = manuallyUnreadConversationIds.includes(conv.id);
-        const items: ContextMenuItem[] = [
-          ...(conv.unread_count === 0
-            ? [
-                {
-                  id: "toggle-unread",
-                  label: isManuallyUnread ? "Mark as read" : "Mark as unread",
-                  icon: <Circle className="w-3.5 h-3.5" />,
-                  onSelect: () => onToggleManuallyUnread(conv.id),
-                },
-              ]
-            : []),
-          {
-            id: "toggle-pin",
-            label: isPinned ? "Unpin conversation" : "Pin to top",
-            icon: <Pin className="w-3.5 h-3.5" />,
-            onSelect: () => onTogglePinned?.(conv.id),
-          },
-          ...(onToggleArchived
-            ? [
-                {
-                  id: "toggle-archive",
-                  label: archivedSet.has(conv.id) ? "Unarchive chat" : "Archive chat",
-                  icon: archivedSet.has(conv.id) ? (
-                    <ArchiveRestore className="w-3.5 h-3.5" />
-                  ) : (
-                    <Archive className="w-3.5 h-3.5" />
-                  ),
-                  onSelect: () => onToggleArchived(conv.id),
-                },
-              ]
-            : []),
-          ...(onSetTimedMute
-            ? [
-                {
-                  id: "mute-1h",
-                  label: timedMutes[conv.id] ? "Mute for 1 hour (reset)" : "Mute for 1 hour",
-                  icon: <Clock className="w-3.5 h-3.5" />,
-                  onSelect: () => onSetTimedMute(conv.id, 1),
-                },
-                {
-                  id: "mute-8h",
-                  label: "Mute for 8 hours",
-                  icon: <Clock className="w-3.5 h-3.5" />,
-                  onSelect: () => onSetTimedMute(conv.id, 8),
-                },
-                {
-                  id: "mute-24h",
-                  label: "Mute for 24 hours",
-                  icon: <Clock className="w-3.5 h-3.5" />,
-                  onSelect: () => onSetTimedMute(conv.id, 24),
-                },
-              ]
-            : []),
-          ...(onSetConversationAlertMode
-            ? [
-                {
-                  id: "alert-all",
-                  label:
-                    (conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all")) === "all"
-                      ? "Alerts: All Messages ✓"
-                      : "Alerts: All Messages",
-                  icon: <Bell className="w-3.5 h-3.5" />,
-                  onSelect: () => onSetConversationAlertMode(conv.id, "all"),
-                },
-                {
-                  id: "alert-mentions",
-                  label:
-                    (conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all")) === "mentions_only"
-                      ? "Alerts: Mentions Only ✓"
-                      : "Alerts: Mentions Only",
-                  icon: <Bell className="w-3.5 h-3.5" />,
-                  onSelect: () => onSetConversationAlertMode(conv.id, "mentions_only"),
-                },
-                {
-                  id: "alert-muted",
-                  label:
-                    (conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all")) === "muted"
-                      ? "Alerts: Muted ✓"
-                      : "Alerts: Muted",
-                  icon: <BellOff className="w-3.5 h-3.5" />,
-                  onSelect: () => onSetConversationAlertMode(conv.id, "muted"),
-                },
-              ]
-            : [
-                {
-                  id: "toggle-mute",
-                  label: isMuted ? "Unmute" : "Mute",
-                  icon: isMuted ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />,
-                  onSelect: () => onToggleMuted(conv.id),
-                },
-              ]),
-          ...(conv.is_group && onOpenGroupSettings
-            ? [
-                {
-                  id: "group-settings",
-                  label: "Group Settings",
-                  icon: <Users className="w-3.5 h-3.5" />,
-                  onSelect: () => onOpenGroupSettings(conv.id),
-                },
-              ]
-            : []),
-          ...(conv.is_group && onLeaveGroup
-            ? [
-                {
-                  id: "leave-group",
-                  label: "Leave Group",
-                  danger: true,
-                  onSelect: () => onLeaveGroup(conv.id),
-                },
-              ]
-            : []),
-        ];
+        const items = buildConversationContextMenuItems({
+          conv,
+          isPinned: pinnedIds.includes(conv.id),
+          isMuted,
+          isManuallyUnread: manuallyUnreadConversationIds.includes(conv.id),
+          isArchived: archivedSet.has(conv.id),
+          timedMute: timedMutes[conv.id],
+          alertMode: conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all"),
+          onToggleManuallyUnread,
+          onToggleMuted,
+          onTogglePinned,
+          onToggleArchived,
+          onSetTimedMute,
+          onSetConversationAlertMode,
+          onOpenGroupSettings,
+          onLeaveGroup,
+        });
         return (
           <ContextMenu
             x={menuState.x}

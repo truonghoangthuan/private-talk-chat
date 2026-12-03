@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { Sidebar } from "./Sidebar";
+import { buildConversationContextMenuItems, Sidebar } from "./Sidebar";
 
 function renderSidebar(count: number, selectedConversationId: string | null = null) {
   return renderToStaticMarkup(
@@ -10,7 +10,7 @@ function renderSidebar(count: number, selectedConversationId: string | null = nu
       conversations={Array.from({ length: count }, (_, index) => ({
         id: String(index), is_group: true, name: `Demo group ${index}`, host_id: null,
         current_epoch: 1, needs_rekey: false, channel_fingerprint: null, members: [],
-        latest_preview: null, latest_timestamp: null, unread_count: 1, updated_at: "2026-01-01T00:00:00Z",
+        latest_preview: null, latest_timestamp: null, unread_count: 1, is_self: false, unread_attention_message_ids: [], updated_at: "2026-01-01T00:00:00Z",
       }))}
       selectedConversationId={selectedConversationId}
       onlineUserIds={new Set()}
@@ -132,12 +132,12 @@ it("orders controlled pinnedConversationIds at the top of the sidebar", () => {
     {
       id: "c1", is_group: true, name: "Alpha", host_id: null,
       current_epoch: 1, needs_rekey: false, channel_fingerprint: null, members: [],
-      latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "2026-01-02T00:00:00Z",
+      latest_preview: null, latest_timestamp: null, unread_count: 0, is_self: false, unread_attention_message_ids: [], updated_at: "2026-01-02T00:00:00Z",
     },
     {
       id: "c2", is_group: true, name: "Beta", host_id: null,
       current_epoch: 1, needs_rekey: false, channel_fingerprint: null, members: [],
-      latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "2026-01-01T00:00:00Z",
+      latest_preview: null, latest_timestamp: null, unread_count: 0, is_self: false, unread_attention_message_ids: [], updated_at: "2026-01-01T00:00:00Z",
     },
   ];
   const html = renderToStaticMarkup(
@@ -235,4 +235,227 @@ it("renders Saved tab list, Jump and Unsave callbacks, empty state, and 3-tab na
   expect(populatedHtml).toContain("Ship checklist");
   expect(populatedHtml).toContain("Jump");
   expect(populatedHtml).toContain("Unsave");
+});
+
+it("resolves local contact nicknames for saved bookmark direct-chat conversation titles", () => {
+  const html = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="me"
+      contacts={[]}
+      conversations={[
+        {
+          id: "dm-1",
+          is_group: false,
+          name: null,
+          host_id: null,
+          current_epoch: 1,
+          needs_rekey: false,
+          channel_fingerprint: null,
+          members: [
+            {
+              user_id: "me",
+              username: "me",
+              display_name: "Me",
+              avatar_url: null,
+              is_online: true,
+              availability: "available",
+              status_note: null,
+              is_host: false,
+              joined_at: "2026-12-01T00:00:00Z",
+            },
+            {
+              user_id: "u2",
+              username: "bob",
+              display_name: "Original Bob",
+              avatar_url: null,
+              is_online: false,
+              availability: "offline",
+              status_note: null,
+              is_host: false,
+              joined_at: "2026-12-01T00:00:00Z",
+            },
+          ],
+          latest_preview: null,
+          latest_timestamp: null,
+          unread_count: 0,
+          is_self: false,
+          unread_attention_message_ids: [],
+          updated_at: "2026-12-01T00:00:00Z",
+        },
+      ]}
+      selectedConversationId={null}
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="saved"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+      contactNicknames={{ u2: "Bob (Ops)" }}
+      savedBookmarks={[
+        {
+          conversation_id: "dm-1",
+          conversation_title: "Original Bob",
+          message_id: "m1",
+          sender_id: "u2",
+          sender_display_name: "Original Bob",
+          text_preview: "Pinned secret",
+          attachment_file_name: null,
+          message_created_at: "2026-12-01T00:00:00Z",
+          saved_at: "2026-12-01T01:00:00Z",
+        },
+      ]}
+    />,
+  );
+  expect(html).toContain("Bob (Ops)");
+  expect(html).not.toContain("Original Bob");
+});
+
+it("omits mute and alert context menu actions for Note to Self", () => {
+  const selfItems = buildConversationContextMenuItems({
+    conv: {
+      id: "self-1",
+      is_group: false,
+      name: null,
+      host_id: null,
+      current_epoch: 1,
+      needs_rekey: false,
+      channel_fingerprint: null,
+      members: [],
+      latest_preview: null,
+      latest_timestamp: null,
+      unread_count: 0,
+      is_self: true,
+      unread_attention_message_ids: [],
+      updated_at: "2026-12-01T00:00:00Z",
+    },
+    isPinned: false,
+    isMuted: false,
+    isManuallyUnread: false,
+    isArchived: false,
+    alertMode: "all",
+    onToggleManuallyUnread: () => {},
+    onToggleMuted: () => {},
+    onTogglePinned: () => {},
+    onToggleArchived: () => {},
+    onSetTimedMute: () => {},
+    onSetConversationAlertMode: () => {},
+  });
+  expect(selfItems.map((i) => i.id)).toEqual(["toggle-pin", "toggle-archive"]);
+
+  const dmItems = buildConversationContextMenuItems({
+    conv: {
+      id: "dm-1",
+      is_group: false,
+      name: null,
+      host_id: null,
+      current_epoch: 1,
+      needs_rekey: false,
+      channel_fingerprint: null,
+      members: [],
+      latest_preview: null,
+      latest_timestamp: null,
+      unread_count: 0,
+      is_self: false,
+      unread_attention_message_ids: [],
+      updated_at: "2026-12-01T00:00:00Z",
+    },
+    isPinned: false,
+    isMuted: false,
+    isManuallyUnread: false,
+    isArchived: false,
+    alertMode: "all",
+    onToggleManuallyUnread: () => {},
+    onToggleMuted: () => {},
+  });
+  expect(dmItems.some((i) => i.id === "toggle-mute")).toBe(true);
+});
+
+it("resolves local contact nicknames for incoming requests, outgoing requests, contacts tooltip, and blocked users", () => {
+  const html = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="me"
+      contacts={[
+        {
+          id: "u1",
+          username: "bob",
+          display_name: "Orig Bob",
+          avatar_url: null,
+          is_online: true,
+          availability: "available",
+          status_note: null,
+        },
+      ]}
+      contactRequests={{
+        incoming: [
+          {
+            user_id: "u2",
+            username: "carol",
+            display_name: "Orig Carol",
+            avatar_url: null,
+            direction: "incoming",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        outgoing: [
+          {
+            user_id: "u3",
+            username: "dave",
+            display_name: "Orig Dave",
+            avatar_url: null,
+            direction: "outgoing",
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        blocked: [
+          {
+            user_id: "u4",
+            username: "eve",
+            display_name: "Orig Eve",
+            avatar_url: null,
+            blocked_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+      }}
+      contactNicknames={{
+        u1: "Bob (Work)",
+        u2: "Carol (Nick)",
+        u3: "Dave (Nick)",
+        u4: "Eve (Blocked Nick)",
+      }}
+      defaultBlockedExpanded
+      conversations={[]}
+      selectedConversationId={null}
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="contacts"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+    />,
+  );
+  expect(html).toContain("Bob (Work)");
+  expect(html).toContain('title="Chat with Bob (Work) (@bob)"');
+  expect(html).toContain("Carol (Nick)");
+  expect(html).toContain("Dave (Nick)");
+  expect(html).toContain("Eve (Blocked Nick)");
+  expect(html).not.toContain("Orig Bob");
+  expect(html).not.toContain("Orig Carol");
+  expect(html).not.toContain("Orig Dave");
+  expect(html).not.toContain("Orig Eve");
 });

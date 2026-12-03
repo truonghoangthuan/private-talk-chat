@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Lock, PanelRight, Search, Settings2, Users } from "lucide-react";
-import { getPresenceMeta } from "../../lib/conversations";
+import { Lock, NotebookPen, PanelRight, Search, Settings2, Tag, Users } from "lucide-react";
+import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { formatLastActiveLabel } from "../../lib/formatting";
 import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
 
@@ -15,6 +15,12 @@ interface ChatHeaderProps {
   onToggleInspector: () => void;
   onToggleSearch: () => void;
   onOpenGroupDrawer: () => void;
+  contactNicknames?: Record<string, string>;
+  onEditNickname?: (target: {
+    userId: string;
+    originalDisplayName: string;
+    username: string;
+  }) => void;
 }
 
 export function ChatHeader({
@@ -28,6 +34,8 @@ export function ChatHeader({
   onToggleInspector,
   onToggleSearch,
   onOpenGroupDrawer,
+  contactNicknames,
+  onEditNickname,
 }: ChatHeaderProps) {
   const peer = !conversation.is_group
     ? conversation.members.find((m) => m.user_id !== currentUserId)
@@ -38,9 +46,15 @@ export function ChatHeader({
     setAvatarFailed(false);
   }, [conversation.id, peer?.avatar_url]);
 
-  const title = conversation.is_group
+  const title = conversation.is_self
+    ? "Note to Self"
+    : conversation.is_group
     ? conversation.name || "Untitled Group"
-    : peer?.display_name || peer?.username || "Direct Chat";
+    : peer
+    ? resolveUserDisplayName(peer.user_id, peer.display_name, contactNicknames) ||
+      peer.username ||
+      "Direct Chat"
+    : "Direct Chat";
 
   const peerPresence = peer
     ? presenceByUser[peer.user_id] ?? {
@@ -67,7 +81,9 @@ export function ChatHeader({
       ? formatLastActiveLabel(peerPresence?.last_active_at ?? peer?.last_active_at)
       : null;
 
-  const subtitle = conversation.is_group
+  const subtitle = conversation.is_self
+    ? "Personal encrypted space"
+    : conversation.is_group
     ? conversation.topic
       ? `${conversation.members.length} members · ${conversation.topic}`
       : `${conversation.members.length} members`
@@ -105,22 +121,56 @@ export function ChatHeader({
             />
           ) : (
             <div aria-hidden="true" className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
-              {conversation.is_group ? (
+              {conversation.is_self ? (
+                <NotebookPen className="w-4 h-4" />
+              ) : conversation.is_group ? (
                 <Users className="w-4 h-4" />
               ) : (
                 title.slice(0, 2).toUpperCase()
               )}
             </div>
           )}
-          <span
-            aria-hidden="true"
-            className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${dotClass}`}
-          />
+          {!conversation.is_self && (
+            <span
+              aria-hidden="true"
+              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${dotClass}`}
+            />
+          )}
         </div>
 
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold truncate">{title}</h2>
+            <h2
+              className="text-base font-semibold truncate"
+              title={
+                peer && contactNicknames?.[peer.user_id]
+                  ? `${peer.display_name} (@${peer.username})`
+                  : undefined
+              }
+            >
+              {title}
+            </h2>
+            {!conversation.is_group && !conversation.is_self && peer && onEditNickname && (
+              <button
+                type="button"
+                onClick={() =>
+                  onEditNickname({
+                    userId: peer.user_id,
+                    originalDisplayName: peer.display_name,
+                    username: peer.username,
+                  })
+                }
+                aria-label="Edit local nickname"
+                title={
+                  contactNicknames?.[peer.user_id]
+                    ? `Edit local nickname (${peer.display_name} @${peer.username})`
+                    : "Set local nickname"
+                }
+                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+              >
+                <Tag className="w-3.5 h-3.5" />
+              </button>
+            )}
             <span
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-online)]/10 text-[var(--status-online)] text-xs font-medium"
               title="End-to-End Encrypted with ChaCha20-Poly1305 & Ed25519"

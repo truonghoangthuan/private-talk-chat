@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Pin } from "lucide-react";
 import type { PinnedMessageDto } from "../../lib/types";
+import { maskSpoilersInText } from "../../lib/formatting";
+import { resolveUserDisplayName } from "../../lib/conversations";
 
 interface PinnedMessageBannerProps {
   conversationId: string;
   pinnedMessages: PinnedMessageDto[];
+  contactNicknames?: Record<string, string>;
   onJumpToMessage: (messageId: string) => void;
   onOpenAllPins: () => void;
 }
@@ -12,7 +15,7 @@ interface PinnedMessageBannerProps {
 function formatPinPreview(pin: PinnedMessageDto): string {
   const { message } = pin;
   if (message.text && message.text.trim()) {
-    return message.text.trim();
+    return maskSpoilersInText(message.text.trim());
   }
   if (message.poll) {
     return `Poll: ${message.poll.question}`;
@@ -26,6 +29,7 @@ function formatPinPreview(pin: PinnedMessageDto): string {
 export function PinnedMessageBanner({
   conversationId,
   pinnedMessages,
+  contactNicknames,
   onJumpToMessage,
   onOpenAllPins,
 }: PinnedMessageBannerProps) {
@@ -71,7 +75,11 @@ export function PinnedMessageBanner({
       >
         <Pin className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
         <span className="font-semibold text-[var(--accent-text)] shrink-0">
-          {activePin.message.sender_display_name}:
+          {resolveUserDisplayName(
+            activePin.message.sender_id,
+            activePin.message.sender_display_name,
+            contactNicknames
+          )}:
         </span>
         <span className="truncate text-[var(--text-primary)]">{preview}</span>
         {validPins.length > 1 && (

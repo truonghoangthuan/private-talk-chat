@@ -317,3 +317,109 @@ pub async fn contact_unblock<R: Runtime>(
     let _ = app.emit("realtime:contact_added", serde_json::json!({}));
     Ok(())
 }
+
+pub async fn contact_nickname_set_core(
+    state: &AppState,
+    target_user_id: &str,
+    nickname: Option<String>,
+) -> Result<std::collections::HashMap<String, String>, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let target_id = Uuid::parse_str(target_user_id.trim())
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid target user ID"))?;
+    if target_id == sess.user_id {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Cannot set a local nickname for yourself.",
+        ));
+    }
+
+    let cleaned = nickname.and_then(|raw| {
+        let t = raw.trim().to_string();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    });
+    if let Some(ref val) = cleaned {
+        if val.chars().count() > 64 {
+            return Err(AppError::new(
+                "VALIDATION_ERROR",
+                "Nickname must be 64 characters or fewer.",
+            ));
+        }
+        if val.chars().any(char::is_control) {
+            return Err(AppError::new(
+                "VALIDATION_ERROR",
+                "Nickname contains invalid characters.",
+            ));
+        }
+    }
+
+    let user_id = sess.user_id;
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let session_arc = std::sync::Arc::clone(&state.session);
+    let session_path = state.session_path.clone();
+
+    let updated_dto = tokio::task::spawn_blocking(move || {
+        let _file_guard = file_lock.lock().expect("session file lock");
+        let mut next_map = crate::platform::dpapi::load_contact_nicknames(&session_path, user_id)
+            .map_err(|_| {
+                AppError::new(
+                    "DPAPI_ERROR",
+                    "Failed to load local contact nicknames.",
+                )
+            })?;
+        if let Some(val) = cleaned {
+            next_map.insert(target_id, val);
+        } else {
+            next_map.remove(&target_id);
+        }
+        let payload = crate::platform::dpapi::DpapiProtectedNicknames {
+            version: 1,
+            user_id,
+            nicknames: next_map.clone(),
+        };
+        crate::platform::dpapi::save_contact_nicknames(&session_path, &payload).map_err(|_| {
+            AppError::new(
+                "DPAPI_ERROR",
+                "Failed to persist local contact nicknames.",
+            )
+        })?;
+
+        {
+            let mut guard = session_arc.lock().expect("session mutex");
+            if let Some(cur) = guard.as_mut() {
+                if cur.user_id == user_id && !cur.is_locked {
+                    cur.contact_nicknames = next_map.clone();
+                }
+            }
+        }
+
+        let dto: std::collections::HashMap<String, String> = next_map
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        Ok::<_, AppError>(dto)
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Nickname persistence task failed"))??;
+
+    Ok(updated_dto)
+}
+
+#[tauri::command]
+pub async fn contact_nickname_set<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    target_user_id: String,
+    nickname: Option<String>,
+) -> Result<std::collections::HashMap<String, String>, AppError> {
+    let contact_nicknames =
+        contact_nickname_set_core(&state, &target_user_id, nickname).await?;
+    let _ = app.emit(
+        "preferences:contact_nicknames_updated",
+        serde_json::json!({ "contact_nicknames": &contact_nicknames }),
+    );
+    Ok(contact_nicknames)
+}

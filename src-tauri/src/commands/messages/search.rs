@@ -123,7 +123,9 @@ async fn hydrate_conversation_for_search(
                         .attachment
                         .as_ref()
                         .is_some_and(|a| is_executable_filename(&a.file_name)),
-                    extracted_urls: extract_http_urls(text_raw),
+                    extracted_urls: extract_http_urls(&super::super::spoiler::mask_spoilers(
+                        text_raw,
+                    )),
                 });
             }
         }

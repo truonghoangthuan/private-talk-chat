@@ -124,6 +124,25 @@ pub struct DpapiProtectedSession {
     pub timed_mutes: HashMap<Uuid, TimedMuteEntry>,
     #[serde(default)]
     pub local_read_watermarks: HashMap<Uuid, LocalReadWatermark>,
+    #[serde(default)]
+    pub contact_nicknames: HashMap<Uuid, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DpapiProtectedNicknames {
+    pub version: u32,
+    pub user_id: Uuid,
+    pub nicknames: HashMap<Uuid, String>,
+}
+
+impl Drop for DpapiProtectedNicknames {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for val in self.nicknames.values_mut() {
+            val.zeroize();
+        }
+        self.nicknames.clear();
+    }
 }
 
 impl Drop for DpapiProtectedSession {
@@ -186,6 +205,10 @@ impl Drop for DpapiProtectedSession {
         self.archived_conversation_ids.clear();
         self.timed_mutes.clear();
         self.local_read_watermarks.clear();
+        for val in self.contact_nicknames.values_mut() {
+            val.zeroize();
+        }
+        self.contact_nicknames.clear();
     }
 }
 
@@ -348,4 +371,55 @@ pub fn delete_session_at_path(path: &Path) -> Result<(), PlatformError> {
         fs::remove_file(path).map_err(|_| PlatformError::IoError)?;
     }
     Ok(())
+}
+
+pub fn contact_nicknames_path(session_path: &Path, user_id: Uuid) -> PathBuf {
+    session_path.with_file_name(format!("nicknames-{user_id}.dpapi"))
+}
+
+pub fn save_contact_nicknames(
+    session_path: &Path,
+    payload: &DpapiProtectedNicknames,
+) -> Result<(), PlatformError> {
+    let path = contact_nicknames_path(session_path, payload.user_id);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| PlatformError::IoError)?;
+    }
+    let json = Zeroizing::new(serde_json::to_vec(payload).map_err(|_| PlatformError::IoError)?);
+    let protected = dpapi_protect(&json)?;
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("nicknames.dpapi"),
+        Uuid::new_v4()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, &protected).map_err(|_| PlatformError::IoError)?;
+    if let Err(err) = super::atomic_replace_file(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn load_contact_nicknames(
+    session_path: &Path,
+    expected_user_id: Uuid,
+) -> Result<HashMap<Uuid, String>, PlatformError> {
+    let path = contact_nicknames_path(session_path, expected_user_id);
+    if !path.exists() {
+        return Ok(HashMap::new());
+    }
+    let encrypted = fs::read(&path).map_err(|_| PlatformError::IoError)?;
+    if encrypted.is_empty() {
+        return Err(PlatformError::DpapiUnprotectFailed);
+    }
+    let plain = dpapi_unprotect(&encrypted)?;
+    let parsed = serde_json::from_slice::<DpapiProtectedNicknames>(&plain)
+        .map_err(|_| PlatformError::DpapiUnprotectFailed)?;
+    if parsed.version != 1 || parsed.user_id != expected_user_id {
+        return Err(PlatformError::DpapiUnprotectFailed);
+    }
+    Ok(parsed.nicknames.clone())
 }

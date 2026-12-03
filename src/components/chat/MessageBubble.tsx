@@ -4,8 +4,9 @@ import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, File
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto } from "../../lib/types";
 import { formatReactionTooltip, QUICK_REACTION_EMOJIS } from "../../lib/reactions";
+import { resolveUserDisplayName } from "../../lib/conversations";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
-import { messageMentionsAll } from "../../lib/formatting";
+import { maskSpoilersInText, messageMentionsAll } from "../../lib/formatting";
 import {
   formatAttachmentSize,
   formatClockTime,
@@ -59,6 +60,8 @@ interface MessageBubbleProps {
   groupHostId?: string | null;
   onVotePoll?: (messageId: string, optionIndices: number[]) => Promise<void>;
   onClosePoll?: (messageId: string) => Promise<void>;
+  spoilerResetVersion?: number;
+  contactNicknames?: Record<string, string>;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -92,7 +95,14 @@ export const MessageBubble = memo(function MessageBubble({
   groupHostId = null,
   onVotePoll,
   onClosePoll,
+  spoilerResetVersion = 0,
+  contactNicknames,
 }: MessageBubbleProps) {
+  const senderDisplay = resolveUserDisplayName(
+    message.sender_id,
+    message.sender_display_name,
+    contactNicknames
+  );
   const [editing, setEditing] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [draftText, setDraftText] = useState(message.text || "");
@@ -292,7 +302,7 @@ export const MessageBubble = memo(function MessageBubble({
           <span>Verification failed — content blocked</span>
         </div>
         <span className="mt-1 text-xs text-[var(--text-muted)]">
-          {message.sender_display_name} • <span title={fullTimestamp}>{timestampDisplay}</span>
+          {senderDisplay} • <span title={fullTimestamp}>{timestampDisplay}</span>
         </span>
       </div>
     );
@@ -306,7 +316,7 @@ export const MessageBubble = memo(function MessageBubble({
           Message removed
         </div>
         <span className="mt-1 text-xs text-[var(--text-muted)]">
-          {message.sender_display_name} • <span title={fullTimestamp}>{timestampDisplay}</span>
+          {senderDisplay} • <span title={fullTimestamp}>{timestampDisplay}</span>
         </span>
       </div>
     );
@@ -444,7 +454,7 @@ export const MessageBubble = memo(function MessageBubble({
     >
       {!isOwn && !isGroupedWithPrev && (
         <span className="mb-1 ml-9 text-xs font-medium text-[var(--text-muted)]">
-          {message.sender_display_name}
+          {senderDisplay}
         </span>
       )}
 
@@ -473,7 +483,7 @@ export const MessageBubble = memo(function MessageBubble({
                   aria-hidden="true"
                   className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center"
                 >
-                  {message.sender_display_name.slice(0, 2).toUpperCase()}
+                  {senderDisplay.slice(0, 2).toUpperCase()}
                 </div>
               ))}
           </div>
@@ -677,7 +687,11 @@ export const MessageBubble = memo(function MessageBubble({
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="font-semibold truncate">
-                      {message.reply_to.sender_display_name}
+                      {resolveUserDisplayName(
+                        message.reply_to.sender_id,
+                        message.reply_to.sender_display_name,
+                        contactNicknames
+                      )}
                     </span>
                     {message.reply_to.status === "verified" && message.reply_to.is_edited && (
                       <span className="italic opacity-75 shrink-0">Edited</span>
@@ -688,7 +702,7 @@ export const MessageBubble = memo(function MessageBubble({
                       ? "Message removed"
                       : message.reply_to.status === "verification_failed"
                       ? "Unverified message"
-                      : message.reply_to.text ||
+                      : (message.reply_to.text ? maskSpoilersInText(message.reply_to.text) : null) ||
                         (message.reply_to.has_attachment
                           ? "Encrypted attachment"
                           : "Encrypted message")}
@@ -700,6 +714,7 @@ export const MessageBubble = memo(function MessageBubble({
                   text={message.text}
                   searchQuery={searchQuery}
                   isOwn={isOwn}
+                  spoilerResetVersion={spoilerResetVersion}
                   jumbo={
                     message.status === "verified" &&
                     !message.is_removed &&
@@ -802,7 +817,11 @@ export const MessageBubble = memo(function MessageBubble({
                             ? Math.round((opt.vote_count / poll.total_voters) * 100)
                             : 0;
                         const voterNames = opt.voters
-                          .map((v) => (v.user_id === currentUserId ? "You" : v.display_name))
+                          .map((v) =>
+                            v.user_id === currentUserId
+                              ? "You"
+                              : resolveUserDisplayName(v.user_id, v.display_name, contactNicknames)
+                          )
                           .join(", ");
                         return (
                           <div key={opt.index} className="space-y-0.5">
@@ -850,7 +869,11 @@ export const MessageBubble = memo(function MessageBubble({
                       <span>
                         {poll.total_voters} {poll.total_voters === 1 ? "voter" : "voters"}
                         {poll.is_closed && poll.closed_by_display_name
-                          ? ` • Closed by ${poll.closed_by_display_name}`
+                          ? ` • Closed by ${resolveUserDisplayName(
+                              poll.closed_by_id,
+                              poll.closed_by_display_name,
+                              contactNicknames
+                            )}`
                           : ""}
                       </span>
                       {canClose && onClosePoll && (
@@ -1109,7 +1132,11 @@ export const MessageBubble = memo(function MessageBubble({
           className={`mt-1.5 flex flex-wrap items-center gap-1 ${!isOwn ? "ml-9" : ""}`}
         >
           {message.reactions.map((r) => {
-            const reactorText = formatReactionTooltip(r.reactors ?? [], currentUserId);
+            const reactorText = formatReactionTooltip(
+              r.reactors ?? [],
+              currentUserId,
+              contactNicknames
+            );
             return (
               <div key={r.emoji} className="relative group">
                 <button
@@ -1208,16 +1235,17 @@ export const MessageBubble = memo(function MessageBubble({
               title={message.seen_by
                 .map(
                   (s) =>
-                    `Seen by ${s.display_name} • ${formatClockTime(s.seen_at, use24Hour)}`
+                    `Seen by ${resolveUserDisplayName(s.user_id, s.display_name, contactNicknames)} • ${formatClockTime(s.seen_at, use24Hour)}`
                 )
                 .join("\n")}
             >
-              {message.seen_by.slice(0, 5).map((s) =>
-                s.avatar_url && !failedSeenAvatars.has(s.avatar_url) ? (
+              {message.seen_by.slice(0, 5).map((s) => {
+                const seenName = resolveUserDisplayName(s.user_id, s.display_name, contactNicknames);
+                return s.avatar_url && !failedSeenAvatars.has(s.avatar_url) ? (
                   <img
                     key={s.user_id}
                     src={s.avatar_url}
-                    alt={s.display_name}
+                    alt={seenName}
                     onError={() =>
                       setFailedSeenAvatars((prev) => {
                         const url = s.avatar_url!;
@@ -1234,10 +1262,10 @@ export const MessageBubble = memo(function MessageBubble({
                     key={s.user_id}
                     className="w-4 h-4 rounded-full bg-[var(--accent-primary)]/80 text-white text-[10px] font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
                   >
-                    {s.display_name.slice(0, 1).toUpperCase()}
+                    {seenName.slice(0, 1).toUpperCase()}
                   </span>
-                )
-              )}
+                );
+              })}
             </div>
           )}
         </div>

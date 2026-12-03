@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { resolveUserDisplayName } from "../../lib/conversations";
 import type {
   BlockedUserDto,
   DesktopPreferencesDto,
@@ -31,6 +32,7 @@ import {
 interface ProfileModalProps {
   user: UserProfileDto;
   updateStatus: UpdateStatusDto;
+  contactNicknames?: Record<string, string>;
   /** Whether message timestamps render in 24-hour time (issue #108). */
   use24Hour: boolean;
   onToggleClockFormat: () => void;
@@ -64,6 +66,7 @@ interface ProfileModalProps {
 export function ProfileModal({
   user,
   updateStatus,
+  contactNicknames,
   use24Hour,
   onToggleClockFormat,
   appZoom,
@@ -684,7 +687,9 @@ export function ProfileModal({
                   className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-medium truncate">{b.display_name}</div>
+                    <div className="text-xs font-medium truncate">
+                      {resolveUserDisplayName(b.user_id, b.display_name, contactNicknames)}
+                    </div>
                     <div className="text-[11px] text-[var(--text-muted)] truncate">@{b.username}</div>
                   </div>
                   <button

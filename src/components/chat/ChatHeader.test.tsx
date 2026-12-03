@@ -9,7 +9,7 @@ it.each([true, false])("labels the settings button only for group chats (is_grou
         id: "demo", is_group: isGroup, name: "Demo Group", host_id: null,
         current_epoch: 1, needs_rekey: false, channel_fingerprint: null,
         members: [], latest_preview: null, latest_timestamp: null,
-        unread_count: 0, updated_at: "",
+        unread_count: 0, is_self: false, unread_attention_message_ids: [], updated_at: "",
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
@@ -35,7 +35,7 @@ it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (
           user_id: "peer", username: "demo-peer", display_name: "Demo Peer",
           avatar_url: avatarUrl, is_online: false, availability: "offline", status_note: null, is_host: false, joined_at: "",
         }],
-        latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "",
+        latest_preview: null, latest_timestamp: null, unread_count: 0, is_self: false, unread_attention_message_ids: [], updated_at: "",
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
@@ -64,7 +64,7 @@ it("renders essential toolbar actions including Vault Inspector toggle without t
         id: "demo", is_group: false, name: null, host_id: null,
         current_epoch: 1, needs_rekey: false, channel_fingerprint: null,
         members: [], latest_preview: null, latest_timestamp: null,
-        unread_count: 0, updated_at: "",
+        unread_count: 0, is_self: false, unread_attention_message_ids: [], updated_at: "",
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
@@ -91,7 +91,7 @@ it.each([true, false])("never renders channel_fingerprint even when populated (i
         id: "demo", is_group: isGroup, name: "Demo Group", host_id: null,
         current_epoch: 2, needs_rekey: false, channel_fingerprint: fingerprint,
         members: [], latest_preview: null, latest_timestamp: null,
-        unread_count: 0, updated_at: "",
+        unread_count: 0, is_self: false, unread_attention_message_ids: [], updated_at: "",
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set()}
@@ -118,7 +118,7 @@ it("displays peer availability label and status note from presenceByUser", () =>
           user_id: "peer", username: "demo-peer", display_name: "Demo Peer",
           avatar_url: null, is_online: true, availability: "available", status_note: null, is_host: false, joined_at: "",
         }],
-        latest_preview: null, latest_timestamp: null, unread_count: 0, updated_at: "",
+        latest_preview: null, latest_timestamp: null, unread_count: 0, is_self: false, unread_attention_message_ids: [], updated_at: "",
       }}
       currentUserId="demo-user"
       onlineUserIds={new Set(["peer"])}
@@ -166,6 +166,8 @@ it("renders group avatar and decrypted topic in header", () => {
         latest_preview: null,
         latest_timestamp: null,
         unread_count: 0,
+        is_self: false,
+        unread_attention_message_ids: [],
         updated_at: "",
       }}
       currentUserId="u1"
@@ -221,6 +223,8 @@ it("renders relative last_active_at when peer is offline and falls back to Offli
         latest_preview: null,
         latest_timestamp: null,
         unread_count: 0,
+        is_self: false,
+        unread_attention_message_ids: [],
         updated_at: "",
       }}
       currentUserId="me"

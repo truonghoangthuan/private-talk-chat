@@ -702,6 +702,7 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,

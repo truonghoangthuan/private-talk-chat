@@ -278,7 +278,7 @@ impl SearchIndex {
             attachment_mime_type: dto.attachment.as_ref().map(|a| a.mime_type.clone()),
             attachment_size_bytes: dto.attachment.as_ref().map(|a| a.size_bytes),
             attachment_is_executable: dto.attachment.as_ref().is_some_and(|a| a.is_executable),
-            extracted_urls: extract_http_urls(text_raw),
+            extracted_urls: extract_http_urls(&crate::commands::spoiler::mask_spoilers(text_raw)),
         })
     }
 
@@ -522,18 +522,20 @@ fn msg_matches(msg: &IndexedMessage, query_lower: &str) -> bool {
 
 fn build_snippet(
     text: &str,
-    text_lower: &str,
+    _text_lower: &str,
     query_lower: &str,
     matched_file: Option<&str>,
 ) -> String {
-    if text.is_empty() {
+    let masked = crate::commands::spoiler::mask_spoilers(text);
+    if masked.is_empty() {
         return matched_file.map(ToString::to_string).unwrap_or_default();
     }
-    if let Some(byte_idx) = text_lower.find(query_lower) {
+    let masked_lower = masked.to_lowercase();
+    if let Some(byte_idx) = masked_lower.find(query_lower) {
         // Slice safely on char boundaries around the match.
-        let char_idx = text_lower[..byte_idx].chars().count();
+        let char_idx = masked_lower[..byte_idx].chars().count();
         let start_char = char_idx.saturating_sub(32);
-        let chars: Vec<char> = text.chars().collect();
+        let chars: Vec<char> = masked.chars().collect();
         let end_char = (start_char + 120).min(chars.len());
         let mut out: String = chars[start_char..end_char].iter().collect();
         if start_char > 0 {
@@ -544,8 +546,8 @@ fn build_snippet(
         }
         return out;
     }
-    let truncated: String = text.chars().take(120).collect();
-    if text.chars().count() > 120 {
+    let truncated: String = masked.chars().take(120).collect();
+    if masked.chars().count() > 120 {
         format!("{truncated}...")
     } else {
         truncated
