@@ -29,6 +29,8 @@ import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
 import { useRealtimeEvents } from "./hooks/useRealtimeEvents";
 import { upsertMessageWithReplySync } from "./lib/timeline";
+import { mergeConversationUpdate } from "./lib/conversations";
+import { resolveQuickSendEmoji } from "./lib/reactions";
 import {
   computeDocumentTitle,
   formatOfflineDuration,
@@ -200,6 +202,8 @@ export function App() {
   const [archivedConversationIds, setArchivedConversationIds] = useState<string[]>([]);
   const [timedMutes, setTimedMutes] = useState<Record<string, TimedMuteDto>>({});
   const [contactNicknames, setContactNicknames] = useState<Record<string, string>>({});
+  const [quickSendEmojis, setQuickSendEmojis] = useState<Record<string, string>>({});
+  const [quickReactionEmojis, setQuickReactionEmojis] = useState<string[]>([]);
   const [nicknameTarget, setNicknameTarget] = useState<{
     userId: string;
     originalDisplayName: string;
@@ -365,6 +369,8 @@ export function App() {
     setArchivedConversationIds([]);
     setTimedMutes({});
     setContactNicknames({});
+    setQuickSendEmojis({});
+    setQuickReactionEmojis([]);
     setNicknameTarget(null);
     setTypingByConv({});
     setSearchOpen(false);
@@ -428,6 +434,8 @@ export function App() {
         setArchivedConversationIds(dto.archived_conversation_ids ?? []);
         setTimedMutes(dto.timed_mutes ?? {});
         setContactNicknames(dto.contact_nicknames ?? {});
+        setQuickSendEmojis(dto.quick_send_emojis ?? {});
+        setQuickReactionEmojis(dto.quick_reaction_emojis ?? []);
         void tauriClient
           .bookmarkList()
           .then(setSavedBookmarks)
@@ -773,6 +781,8 @@ export function App() {
           setArchivedConversationIds(restored.archived_conversation_ids ?? []);
           setTimedMutes(restored.timed_mutes ?? {});
           setContactNicknames(restored.contact_nicknames ?? {});
+          setQuickSendEmojis(restored.quick_send_emojis ?? {});
+          setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
           void tauriClient
             .bookmarkList()
             .then(setSavedBookmarks)
@@ -813,6 +823,21 @@ export function App() {
       .onContactNicknamesUpdated(({ contact_nicknames }) => {
         if (!active) return;
         setContactNicknames(contact_nicknames);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+      unlisten.then((fn) => fn?.());
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unlisten = tauriClient
+      .onEmojiPreferencesUpdated((prefs) => {
+        if (!active) return;
+        setQuickSendEmojis(prefs.quick_send_emojis ?? {});
+        setQuickReactionEmojis(prefs.quick_reaction_emojis ?? []);
       })
       .catch(() => null);
     return () => {
@@ -919,7 +944,8 @@ export function App() {
     setHistoricalNewCount,
     handleJumpToPresent,
     replyingTo,
-    setReplyingTo,
+    replyQuoteText,
+    handleStartReply,
     highlightedMessageId,
     autoEditMessageId,
     unreadDividerMessageId,
@@ -1140,6 +1166,56 @@ export function App() {
       setTimedMutes(payload.timed_mutes);
       setArchivedConversationIds(payload.archived_conversation_ids);
     },
+    onMessagesExpired: ({ conversation_id, message_ids }) => {
+      const expiredSet = new Set(message_ids);
+      if (expiredSet.size === 0) return;
+      if (conversation_id === selectedConversationIdRef.current) {
+        setMessages((prev) =>
+          prev
+            .filter((m) => !expiredSet.has(m.id))
+            .map((m) =>
+              m.reply_to && expiredSet.has(m.reply_to.message_id)
+                ? {
+                    ...m,
+                    reply_to: {
+                      ...m.reply_to,
+                      status: "expired" as const,
+                      text: null,
+                      quoted_text: null,
+                      has_attachment: false,
+                      attachment_mime: null,
+                      attachment_is_spoiler: false,
+                    },
+                  }
+                : m
+            )
+        );
+        setPinnedMessages((prev) => prev.filter((p) => !expiredSet.has(p.message_id)));
+        setHydratedSharedMedia((prev) => prev.filter((item) => !expiredSet.has(item.message_id)));
+      }
+      setBookmarkedMessageIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of expiredSet) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+      setSavedBookmarks((prev) => prev.filter((b) => !expiredSet.has(b.message_id)));
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversation_id
+            ? {
+                ...c,
+                unread_attention_message_ids: c.unread_attention_message_ids.filter(
+                  (id) => !expiredSet.has(id)
+                ),
+              }
+            : c
+        )
+      );
+      void refreshContactsAndConversations();
+    },
   });
 
   const activeConversation =
@@ -1265,6 +1341,8 @@ export function App() {
                   .authRestoreSession()
                   .then((restored) => {
                     setContactNicknames(restored.contact_nicknames ?? {});
+                    setQuickSendEmojis(restored.quick_send_emojis ?? {});
+                    setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
                     hydrateAlertModes(
                       prof.id,
                       restored.conversation_alert_modes ?? {},
@@ -1287,6 +1365,8 @@ export function App() {
                   .authRestoreSession()
                   .then((restored) => {
                     setContactNicknames(restored.contact_nicknames ?? {});
+                    setQuickSendEmojis(restored.quick_send_emojis ?? {});
+                    setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
                     hydrateAlertModes(
                       prof.id,
                       restored.conversation_alert_modes ?? {},
@@ -1484,6 +1564,22 @@ export function App() {
               onOpenGroupDrawer={() => setActiveModal("group_manage")}
               onOpenLightbox={setLightboxMessageId}
               onSharedMediaLoaded={setHydratedSharedMedia}
+              onSetDisappearingTimer={async (ttlSeconds) => {
+                const updated = await tauriClient.conversationSetDisappearingTimer(
+                  activeConversation.id,
+                  ttlSeconds
+                );
+                setConversations((prev) => mergeConversationUpdate(prev, updated));
+              }}
+              quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
+              onChangeQuickSendEmoji={async (emoji) => {
+                const prefs = await tauriClient.conversationQuickEmojiSet(
+                  activeConversation.id,
+                  emoji
+                );
+                setQuickSendEmojis(prefs.quick_send_emojis);
+                setQuickReactionEmojis(prefs.quick_reaction_emojis);
+              }}
               alertMode={
                 conversationAlertModes[activeConversation.id] ??
                 (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all")
@@ -1607,6 +1703,9 @@ export function App() {
                   <MessageSearchBar
                     conversationId={activeConversation.id}
                     messages={messages}
+                    members={activeConversation.members}
+                    currentUserId={user.id}
+                    contactNicknames={contactNicknames}
                     onJumpToMessage={scrollToMessage}
                     onClose={() => {
                       setSearchOpen(false);
@@ -1631,7 +1730,7 @@ export function App() {
                       onLoadEarlier={handleLoadEarlierMessages}
                       onEditMessage={handleEditMessage}
                       onRemoveMessage={handleRemoveMessage}
-                      onReplyMessage={setReplyingTo}
+                      onReplyMessage={handleStartReply}
                       onTogglePinMessage={handleTogglePinMessage}
                       onToggleReaction={handleToggleReaction}
                       bookmarkedMessageIds={bookmarkedMessageIds}
@@ -1666,6 +1765,8 @@ export function App() {
                       isGroup={activeConversation.is_group}
                       groupHostId={activeConversation.host_id}
                       onOpenLightbox={setLightboxMessageId}
+                      quickReactionEmojis={quickReactionEmojis}
+                      onCustomizeQuickReactions={() => setActiveModal("profile")}
                       onVotePoll={handleVotePoll}
                       onClosePoll={handleClosePoll}
                     />
@@ -1688,6 +1789,16 @@ export function App() {
                       onEditLastMessage={handleEditLastMessage}
                       onDraftChange={handleDraftChangeForActive}
                       replyingTo={replyingTo}
+                      replyQuoteText={replyQuoteText}
+                      quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
+                      onChangeQuickSendEmoji={async (emoji) => {
+                        const prefs = await tauriClient.conversationQuickEmojiSet(
+                          activeConversation.id,
+                          emoji
+                        );
+                        setQuickSendEmojis(prefs.quick_send_emojis);
+                        setQuickReactionEmojis(prefs.quick_reaction_emojis);
+                      }}
                       onCancelReply={handleCancelReply}
                       onSend={handleSendMessage}
                       onTypingChange={handleTypingChangeForActive}
@@ -1732,6 +1843,12 @@ export function App() {
           onCheckUpdate={handleCheckUpdate}
           onInstallUpdate={handleInstallUpdate}
           onLogout={handleSignOut}
+          quickReactionEmojis={quickReactionEmojis}
+          onSetQuickReactions={async (emojis) => {
+            const prefs = await tauriClient.quickReactionsSet(emojis);
+            setQuickSendEmojis(prefs.quick_send_emojis);
+            setQuickReactionEmojis(prefs.quick_reaction_emojis);
+          }}
           onClose={() => setActiveModal(null)}
           onSave={async (dn, avatarPath) => {
             const updated = await tauriClient.profileUpdate(dn, avatarPath);
@@ -1863,6 +1980,7 @@ export function App() {
         <MediaLightbox
           items={galleryItems}
           activeMessageId={lightboxMessageId}
+          spoilerResetVersion={spoilerResetVersion}
           onSelectMessageId={setLightboxMessageId}
         />
       )}

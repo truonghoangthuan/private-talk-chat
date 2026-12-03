@@ -77,6 +77,8 @@ fn install_unlocked_session(
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     });
 }
 
@@ -109,6 +111,9 @@ fn setup_single_user_state() -> (tempfile::TempDir, AppState, TestUser, Uuid) {
                 topic_ciphertext: None,
                 topic_signature: None,
                 topic_updated_at: None,
+                disappearing_ttl_seconds: None,
+                disappearing_updated_by: None,
+                disappearing_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -220,9 +225,13 @@ async fn us2_spoiler_masking_across_previews_replies_bookmarks_search_and_fail_c
         text: Some("||forged||".to_string()),
         attachment: None,
         reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     };
     let payload = encrypt_and_sign_message(
         cid,
@@ -248,6 +257,7 @@ async fn us2_spoiler_masking_across_previews_replies_bookmarks_search_and_fail_c
             edited_at: None,
             is_removed: false,
             removed_at: None,
+            expires_at: None,
             created_at: Utc::now(),
         });
     }
@@ -296,6 +306,9 @@ async fn us3_unread_attention_scan_bounded_and_fail_closed() {
                     topic_ciphertext: None,
                     topic_signature: None,
                     topic_updated_at: None,
+                    disappearing_ttl_seconds: None,
+                    disappearing_updated_by: None,
+                    disappearing_updated_at: None,
                     created_at: Utc::now(),
                     updated_at: Utc::now(),
                 },
@@ -336,9 +349,13 @@ async fn us3_unread_attention_scan_bounded_and_fail_closed() {
             text: Some(text.to_string()),
             attachment: None,
             reply_to_message_id: reply_to,
+            reply_quote_text: None,
+            reply_to_expires_at: None,
             is_forwarded: false,
             poll: None,
             link_preview: None,
+            expires_at: None,
+            system_notice: None,
         };
         let payload = encrypt_and_sign_message(
             conv_id,
@@ -367,6 +384,7 @@ async fn us3_unread_attention_scan_bounded_and_fail_closed() {
             edited_at: None,
             is_removed,
             removed_at: None,
+            expires_at: None,
             created_at: base_time + Duration::seconds(offset_secs),
         });
     };
@@ -468,6 +486,9 @@ async fn us3_load_conversation_dto_populates_unread_attention_and_respects_water
                     topic_ciphertext: None,
                     topic_signature: None,
                     topic_updated_at: None,
+                    disappearing_ttl_seconds: None,
+                    disappearing_updated_by: None,
+                    disappearing_updated_at: None,
                     created_at: now,
                     updated_at: now,
                 },
@@ -507,9 +528,13 @@ async fn us3_load_conversation_dto_populates_unread_attention_and_respects_water
             text: Some(text.to_string()),
             attachment: None,
             reply_to_message_id: reply_to,
+            reply_quote_text: None,
+            reply_to_expires_at: None,
             is_forwarded: false,
             poll: None,
             link_preview: None,
+            expires_at: None,
+            system_notice: None,
         };
         let payload = encrypt_and_sign_message(
             conv_id,
@@ -537,6 +562,7 @@ async fn us3_load_conversation_dto_populates_unread_attention_and_respects_water
             edited_at: None,
             is_removed: false,
             removed_at: None,
+            expires_at: None,
             created_at: base_time + Duration::seconds(offset_secs),
         });
     };
@@ -703,6 +729,9 @@ async fn us4_note_to_self_lifecycle_and_fail_closed() {
         topic_ciphertext: None,
         topic_signature: None,
         topic_updated_at: None,
+        disappearing_ttl_seconds: None,
+        disappearing_updated_by: None,
+        disappearing_updated_at: None,
         created_at: Utc::now(),
         updated_at: Utc::now(),
     };

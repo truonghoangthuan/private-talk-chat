@@ -234,7 +234,16 @@ pub async fn auth_register_core(
             profile.id,
         )
         .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?,
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     };
+    let emoji_prefs = crate::platform::dpapi::load_emoji_prefs(&state.session_path, profile.id)
+        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
+    let mut dpapi_session = dpapi_session;
+    if let Some(ep) = emoji_prefs {
+        dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
+        dpapi_session.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
+    }
 
     let session_path = state.session_path.clone();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
@@ -262,6 +271,7 @@ pub async fn auth_register_core(
     state
         .realtime
         .set_share_last_active(profile.id, share_last);
+    let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
 
     Ok(profile_to_dto(&profile))
 }
@@ -341,7 +351,16 @@ pub async fn auth_login_core(
             profile.id,
         )
         .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?,
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     };
+    let emoji_prefs = crate::platform::dpapi::load_emoji_prefs(&state.session_path, profile.id)
+        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
+    let mut dpapi_session = dpapi_session;
+    if let Some(ep) = emoji_prefs {
+        dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
+        dpapi_session.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
+    }
 
     let session_path = state.session_path.clone();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
@@ -369,6 +388,7 @@ pub async fn auth_login_core(
     state
         .realtime
         .set_share_last_active(profile.id, share_last);
+    let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
 
     Ok(profile_to_dto(&profile))
 }
@@ -418,6 +438,8 @@ fn unauthenticated_restore_dto() -> SessionRestoreDto {
         timed_mutes: HashMap::new(),
         bookmarked_message_ids: Vec::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     }
 }
 
@@ -436,6 +458,8 @@ fn locked_restore_dto(username: String, display_name: String) -> SessionRestoreD
         timed_mutes: HashMap::new(),
         bookmarked_message_ids: Vec::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     }
 }
 
@@ -485,6 +509,12 @@ fn unlocked_restore_dto(
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
+        quick_send_emojis: restored
+            .quick_send_emojis
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+        quick_reaction_emojis: restored.quick_reaction_emojis.clone(),
     }
 }
 
@@ -541,6 +571,16 @@ pub async fn auth_restore_session_state_core(
             val.zeroize();
         }
         restored.contact_nicknames.clear();
+        for val in restored.quick_send_emojis.values_mut() {
+            use zeroize::Zeroize;
+            val.zeroize();
+        }
+        restored.quick_send_emojis.clear();
+        for item in &mut restored.quick_reaction_emojis {
+            use zeroize::Zeroize;
+            item.zeroize();
+        }
+        restored.quick_reaction_emojis.clear();
         let dto = locked_restore_dto(restored.username.clone(), restored.display_name.clone());
         *state.session.lock().expect("session mutex") = Some(restored);
         return Ok(dto);
@@ -551,6 +591,12 @@ pub async fn auth_restore_session_state_core(
             .map_err(|_| {
                 AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
             })?;
+    if let Some(ep) = crate::platform::dpapi::load_emoji_prefs(&state.session_path, restored.user_id)
+        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?
+    {
+        restored.quick_send_emojis = ep.quick_send_emojis.clone();
+        restored.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
+    }
 
     if jwt_is_expiring(&restored.supabase_access_token, 60) {
         if let Err(SupabaseError::AuthRejected(_)) =
@@ -635,6 +681,7 @@ pub async fn auth_restore_session_state_core(
     *state.session.lock().expect("session mutex") = Some(restored);
     let _ = super::reconcile_expired_timed_mutes(state, uid, chrono::Utc::now()).await;
     let _ = super::realtime::reconcile_expired_status(state, uid, chrono::Utc::now()).await;
+    let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
     let share_last = state
         .preferences
         .lock()
@@ -969,6 +1016,14 @@ pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDt
                 val.zeroize();
             }
             cur.contact_nicknames.clear();
+            for val in cur.quick_send_emojis.values_mut() {
+                val.zeroize();
+            }
+            cur.quick_send_emojis.clear();
+            for item in &mut cur.quick_reaction_emojis {
+                item.zeroize();
+            }
+            cur.quick_reaction_emojis.clear();
             cur.is_locked = true;
             cur.clone()
         };
@@ -1027,12 +1082,24 @@ pub async fn auth_unlock_session_core(
             .map_err(|_| {
                 AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
             })?;
+    let loaded_emoji_prefs =
+        crate::platform::dpapi::load_emoji_prefs(&state.session_path, current.user_id)
+            .map_err(|_| {
+                AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences.")
+            })?;
     let mut updated = state
         .mutate_session_for_user(current.user_id, move |cur| {
             cur.x25519_private_key = keys.x25519_private;
             cur.ed25519_private_key = keys.ed25519_private;
             cur.is_locked = false;
             cur.contact_nicknames = loaded_nicknames;
+            if let Some(ep) = loaded_emoji_prefs {
+                cur.quick_send_emojis = ep.quick_send_emojis.clone();
+                cur.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
+            } else {
+                cur.quick_send_emojis.clear();
+                cur.quick_reaction_emojis.clear();
+            }
             for entry in &mut cur.outbox {
                 if entry.status == crate::platform::dpapi::OutboxStatus::Sending {
                     entry.status = crate::platform::dpapi::OutboxStatus::Queued;
@@ -1111,6 +1178,7 @@ pub async fn auth_unlock_session_core(
     let updated_session = state.active_session().unwrap_or(current);
     let _ = super::reconcile_expired_timed_mutes(state, updated_session.user_id, chrono::Utc::now()).await;
     let _ = super::realtime::reconcile_expired_status(state, updated_session.user_id, chrono::Utc::now()).await;
+    let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
     let updated_session = state.active_session().unwrap_or(updated_session);
     let share_last = state
         .preferences

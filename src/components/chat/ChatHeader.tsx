@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Lock, NotebookPen, PanelRight, Search, Settings2, Tag, Users } from "lucide-react";
+import { Lock, NotebookPen, PanelRight, Search, Settings2, Tag, Timer, Users } from "lucide-react";
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
-import { formatLastActiveLabel } from "../../lib/formatting";
+import { formatDisappearingTimerLabel, formatLastActiveLabel } from "../../lib/formatting";
 import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
 
 interface ChatHeaderProps {
@@ -178,6 +178,15 @@ export function ChatHeader({
               <Lock className="w-3 h-3" />
               E2EE
             </span>
+            {formatDisappearingTimerLabel(conversation.disappearing_ttl_seconds) && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/12 text-amber-500 text-xs font-medium"
+                title="Disappearing messages timer enabled"
+              >
+                <Timer className="w-3 h-3" />
+                {formatDisappearingTimerLabel(conversation.disappearing_ttl_seconds)}
+              </span>
+            )}
           </div>
           <p className="text-xs text-[var(--text-muted)]">{subtitle}</p>
         </div>

@@ -7,8 +7,9 @@ use tauri::{AppHandle, Emitter, Runtime, State};
 use uuid::Uuid;
 
 use crate::crypto::aead::{
-    encrypt_and_sign_group_topic, validate_group_topic, verify_and_decrypt_group_topic,
-    verify_and_decrypt_message, DecryptionStatus,
+    encrypt_and_sign_group_topic, encrypt_and_sign_message, is_valid_disappearing_ttl,
+    validate_group_topic, verify_and_decrypt_group_topic, verify_and_decrypt_message,
+    DecryptionStatus, EncryptedMessageEnvelope, SystemNoticeEnvelope,
 };
 use crate::crypto::keys::{
     compute_channel_fingerprint, generate_epoch_key, unwrap_epoch_key_for_recipient,
@@ -237,20 +238,30 @@ async fn build_conversation_dto_with_unread(
                         ct,
                         sig,
                     ) {
-                        Ok(env) => {
+                        Ok(env) if env.expires_at == last.expires_at => {
                             latest_preview = env
                                 .text
                                 .map(|t| super::spoiler::mask_spoilers(&t))
                                 .or_else(|| {
+                                    env.system_notice
+                                        .as_ref()
+                                        .map(super::messages::system_notice_preview)
+                                })
+                                .or_else(|| {
                                     env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
                                 })
                                 .or_else(|| {
-                                    env.attachment
-                                        .as_ref()
-                                        .map(|a| format!("[{}]", a.file_name))
+                                    env.attachment.as_ref().map(|a| {
+                                        if a.is_spoiler {
+                                            super::messages::spoiler_media_label(&a.mime_type)
+                                                .to_string()
+                                        } else {
+                                            format!("[{}]", a.file_name)
+                                        }
+                                    })
                                 });
                         }
-                        Err(DecryptionStatus::VerificationFailed) => {
+                        Ok(_) | Err(DecryptionStatus::VerificationFailed) => {
                             latest_preview = Some("Verification failed — content blocked".to_string());
                         }
                         Err(_) => {}
@@ -350,6 +361,7 @@ async fn build_conversation_dto_with_unread(
         unread_count: effective_unread,
         is_self,
         unread_attention_message_ids,
+        disappearing_ttl_seconds: conv.disappearing_ttl_seconds.and_then(|v| u32::try_from(v).ok()),
         updated_at: conv.updated_at,
     })
 }
@@ -572,20 +584,30 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                             ct,
                             sig,
                         ) {
-                            Ok(env) => {
+                            Ok(env) if env.expires_at == last.expires_at => {
                                 latest_preview = env
                                     .text
                                     .map(|t| super::spoiler::mask_spoilers(&t))
                                     .or_else(|| {
+                                        env.system_notice
+                                            .as_ref()
+                                            .map(super::messages::system_notice_preview)
+                                    })
+                                    .or_else(|| {
                                         env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
                                     })
                                     .or_else(|| {
-                                        env.attachment
-                                            .as_ref()
-                                            .map(|a| format!("[{}]", a.file_name))
+                                        env.attachment.as_ref().map(|a| {
+                                            if a.is_spoiler {
+                                                super::messages::spoiler_media_label(&a.mime_type)
+                                                    .to_string()
+                                            } else {
+                                                format!("[{}]", a.file_name)
+                                            }
+                                        })
                                     });
                             }
-                            Err(DecryptionStatus::VerificationFailed) => {
+                            Ok(_) | Err(DecryptionStatus::VerificationFailed) => {
                                 latest_preview =
                                     Some("Verification failed — content blocked".to_string());
                             }
@@ -670,6 +692,7 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
             unread_count: effective_unread,
             is_self,
             unread_attention_message_ids,
+            disappearing_ttl_seconds: conv.disappearing_ttl_seconds.and_then(|v| u32::try_from(v).ok()),
             updated_at: conv.updated_at,
         });
     }
@@ -785,6 +808,9 @@ async fn scan_unread_attention_message_ids(
                 ) else {
                     continue;
                 };
+                if env.expires_at != row.expires_at || env.system_notice.is_some() {
+                    continue;
+                }
 
                 if super::message_mentions_user_or_all(
                     env.text.as_deref(),
@@ -861,6 +887,9 @@ pub async fn conversation_open_note_to_self_core(
         topic_ciphertext: None,
         topic_signature: None,
         topic_updated_at: None,
+        disappearing_ttl_seconds: None,
+        disappearing_updated_by: None,
+        disappearing_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -972,6 +1001,9 @@ pub async fn conversation_start_direct_core(
         topic_ciphertext: None,
         topic_signature: None,
         topic_updated_at: None,
+        disappearing_ttl_seconds: None,
+        disappearing_updated_by: None,
+        disappearing_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -1158,6 +1190,9 @@ pub async fn conversation_create_group_with_identity_core(
         topic_ciphertext: None,
         topic_signature: None,
         topic_updated_at: None,
+        disappearing_ttl_seconds: None,
+        disappearing_updated_by: None,
+        disappearing_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -1883,4 +1918,108 @@ pub async fn conversation_mark_all_read<R: Runtime>(
     let count = conversation_mark_all_read_core(&state).await?;
     crate::platform::taskbar::update_taskbar_unread_badge(&app, 0);
     Ok(count)
+}
+
+pub async fn conversation_set_disappearing_timer_core(
+    state: &AppState,
+    conversation_id: &str,
+    ttl_seconds: Option<u32>,
+) -> Result<(ConversationDto, super::MessageDto), AppError> {
+    if !is_valid_disappearing_ttl(ttl_seconds) {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Disappearing timer must be Off, 1h, 24h, or 7d.",
+        ));
+    }
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let conv = state
+        .supabase
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await?;
+    let members = state
+        .supabase
+        .list_conversation_members(&sess.supabase_access_token, cid)
+        .await?;
+    if !members.iter().any(|m| m.user_id == sess.user_id) {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "You are not a member of this conversation.",
+        ));
+    }
+    if conv.is_group && conv.host_id != Some(sess.user_id) {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "Only the group host can change disappearing messages.",
+        ));
+    }
+
+    let (active_epoch, epoch_key) =
+        super::messages::ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
+    let notice_msg_id = Uuid::new_v4();
+    let notice_envelope = EncryptedMessageEnvelope {
+        text: None,
+        attachment: None,
+        reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
+        is_forwarded: false,
+        poll: None,
+        link_preview: None,
+        expires_at: None,
+        system_notice: Some(SystemNoticeEnvelope::DisappearingTimerChanged { ttl_seconds }),
+    };
+    let enc = encrypt_and_sign_message(
+        cid,
+        notice_msg_id,
+        active_epoch,
+        &epoch_key,
+        &sess.ed25519_private_key,
+        &notice_envelope,
+    )
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "System notice encryption failed"))?;
+
+    let updated_conv = state
+        .supabase
+        .rpc_set_conversation_disappearing_timer(
+            &sess.supabase_access_token,
+            sess.user_id,
+            cid,
+            ttl_seconds.map(|v| v as i32),
+            notice_msg_id,
+            active_epoch,
+            &enc.nonce,
+            &enc.ciphertext,
+            &enc.signature,
+        )
+        .await?;
+
+    state
+        .recent_sent_ids
+        .lock()
+        .expect("recent_sent_ids")
+        .put(notice_msg_id, std::time::Instant::now());
+
+    let notice_row = state
+        .supabase
+        .get_message(&sess.supabase_access_token, notice_msg_id)
+        .await?;
+    let notice_dto = super::messages::decrypt_message_row(state, notice_row).await?;
+    let conv_dto = build_conversation_dto(state, updated_conv).await?;
+    Ok((conv_dto, notice_dto))
+}
+
+#[tauri::command]
+pub async fn conversation_set_disappearing_timer<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    ttl_seconds: Option<u32>,
+) -> Result<ConversationDto, AppError> {
+    let (conv_dto, notice_dto) =
+        conversation_set_disappearing_timer_core(&state, &conversation_id, ttl_seconds).await?;
+    let _ = app.emit("realtime:conversation_updated", &conv_dto);
+    let _ = app.emit("realtime:message_upsert", &notice_dto);
+    Ok(conv_dto)
 }

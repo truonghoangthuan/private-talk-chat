@@ -12,10 +12,19 @@ import {
   Pin,
   Settings2,
   ShieldCheck,
+  Timer,
   Users,
   X,
 } from "lucide-react";
-import { formatFileSize, formatLastActiveLabel, formatPinnedTimestamp, maskSpoilersInText } from "../../lib/formatting";
+import {
+  formatDisappearingTimerLongLabel,
+  formatFileSize,
+  formatLastActiveLabel,
+  formatPinnedTimestamp,
+  formatSpoilerMediaLabel,
+  maskSpoilersInText,
+} from "../../lib/formatting";
+import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type {
@@ -74,6 +83,9 @@ interface VaultInspectorProps {
   onSetTimedMute?: (durationHours: 1 | 8 | 24 | null) => void;
   onOpenLightbox?: (messageId: string) => void;
   onSharedMediaLoaded?: (media: SharedMediaItemDto[]) => void;
+  onSetDisappearingTimer?: (ttlSeconds: number | null) => Promise<void>;
+  quickSendEmoji?: string;
+  onChangeQuickSendEmoji?: (emoji: string | null) => Promise<void>;
 }
 
 export function VaultInspector({
@@ -98,6 +110,9 @@ export function VaultInspector({
   onSetTimedMute,
   onOpenLightbox,
   onSharedMediaLoaded,
+  onSetDisappearingTimer,
+  quickSendEmoji = "👍",
+  onChangeQuickSendEmoji,
 }: VaultInspectorProps) {
   const [safetyExpanded, setSafetyExpanded] = useState(
     () => conversation.is_group && conversation.needs_rekey
@@ -108,6 +123,10 @@ export function VaultInspector({
   const [savingFileId, setSavingFileId] = useState<string | null>(null);
   const [sharedActionError, setSharedActionError] = useState<string | null>(null);
   const [showAllMedia, setShowAllMedia] = useState(false);
+  const [timerBusy, setTimerBusy] = useState(false);
+  const [timerError, setTimerError] = useState<string | null>(null);
+  const [quickSendPickerOpen, setQuickSendPickerOpen] = useState(false);
+  const [quickSendBusy, setQuickSendBusy] = useState(false);
 
   useEffect(() => {
     setSafetyExpanded(conversation.is_group && conversation.needs_rekey);
@@ -116,6 +135,7 @@ export function VaultInspector({
     setConfirmExecFileId(null);
     setSharedActionError(null);
     setShowAllMedia(false);
+    setTimerError(null);
   }, [conversation.id, conversation.is_group, conversation.needs_rekey]);
 
   useEffect(() => {
@@ -181,6 +201,7 @@ export function VaultInspector({
         mime_type: att.mime_type,
         size_bytes: att.size_bytes,
         kind: att.kind === "video" ? "video" : "image",
+        is_spoiler: Boolean(att.is_spoiler),
         media_url: att.media_url ?? "",
       });
     }
@@ -309,6 +330,128 @@ export function VaultInspector({
           </section>
         )}
 
+        {!conversation.is_self && (
+          <section className="p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+                  <Timer className="w-3.5 h-3.5" />
+                  Disappearing messages
+                </h4>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Applies to newly sent messages only
+                </p>
+              </div>
+              {onSetDisappearingTimer &&
+              (!conversation.is_group || conversation.host_id === currentUserId) ? (
+                <select
+                  aria-label="Disappearing messages timer"
+                  disabled={timerBusy}
+                  value={
+                    conversation.disappearing_ttl_seconds == null
+                      ? "off"
+                      : String(conversation.disappearing_ttl_seconds)
+                  }
+                  onChange={async (e) => {
+                    const raw = e.target.value;
+                    const nextTtl = raw === "off" ? null : Number(raw);
+                    setTimerError(null);
+                    setTimerBusy(true);
+                    try {
+                      await onSetDisappearingTimer(nextTtl);
+                    } catch (err) {
+                      setTimerError(extractErrorMessage(err));
+                    } finally {
+                      setTimerBusy(false);
+                    }
+                  }}
+                  className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)] disabled:opacity-50"
+                >
+                  <option value="off">Off</option>
+                  <option value="3600">1 hour</option>
+                  <option value="86400">24 hours</option>
+                  <option value="604800">7 days</option>
+                </select>
+              ) : (
+                <span className="text-xs font-medium text-[var(--text-primary)]">
+                  {formatDisappearingTimerLongLabel(conversation.disappearing_ttl_seconds)}
+                </span>
+              )}
+            </div>
+            {conversation.is_group && conversation.host_id !== currentUserId && (
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Only the group host can change disappearing messages.
+              </p>
+            )}
+            {timerError && (
+              <p className="text-[11px] text-[#EF4444]" role="alert">
+                {timerError}
+              </p>
+            )}
+          </section>
+        )}
+
+        {onChangeQuickSendEmoji && (
+          <section className="p-4 space-y-2 relative">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Quick-send emoji
+                </h4>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Empty-composer send button for this chat
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={quickSendBusy}
+                  onClick={() => setQuickSendPickerOpen((v) => !v)}
+                  aria-label={`Change quick-send emoji (${quickSendEmoji})`}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                >
+                  {quickSendEmoji}
+                </button>
+                {quickSendEmoji !== "👍" && (
+                  <button
+                    type="button"
+                    disabled={quickSendBusy}
+                    onClick={async () => {
+                      setQuickSendPickerOpen(false);
+                      setQuickSendBusy(true);
+                      try {
+                        await onChangeQuickSendEmoji(null);
+                      } finally {
+                        setQuickSendBusy(false);
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  >
+                    Reset to 👍
+                  </button>
+                )}
+              </div>
+            </div>
+            {quickSendPickerOpen && (
+              <div className="relative z-20 pt-1">
+                <EmojiPickerPopover
+                  onSelect={async (emoji) => {
+                    setQuickSendPickerOpen(false);
+                    setQuickSendBusy(true);
+                    try {
+                      await onChangeQuickSendEmoji(emoji);
+                    } finally {
+                      setQuickSendBusy(false);
+                    }
+                  }}
+                  onClose={() => setQuickSendPickerOpen(false)}
+                  align="right"
+                />
+              </div>
+            )}
+          </section>
+        )}
+
         {onChangeAlertMode && !conversation.is_self && (
           <section className="p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -428,6 +571,7 @@ export function VaultInspector({
               <div className="grid grid-cols-3 gap-1.5">
                 {displayedMedia.map((item) => {
                   const isVideo = item.kind === "video";
+                  const isSpoiler = Boolean(item.is_spoiler);
                   return (
                     <button
                       key={item.message_id}
@@ -439,22 +583,35 @@ export function VaultInspector({
                           onJumpToMessage(item.message_id);
                         }
                       }}
-                      title={item.file_name}
+                      title={isSpoiler ? formatSpoilerMediaLabel(item.kind) : item.file_name}
                       className="relative aspect-square rounded-lg overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] hover:border-[var(--accent-primary)] transition-colors group"
                     >
                       {isVideo ? (
-                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-[var(--text-muted)]">
+                        <div
+                          className={`w-full h-full flex flex-col items-center justify-center gap-1 text-[var(--text-muted)] ${
+                            isSpoiler ? "blur-md brightness-50" : ""
+                          }`}
+                        >
                           <Film className="w-5 h-5 text-[var(--accent-text)]" />
                           <span className="text-[10px] px-1 truncate max-w-full">
-                            {item.file_name}
+                            {isSpoiler ? formatSpoilerMediaLabel(item.kind) : item.file_name}
                           </span>
                         </div>
                       ) : (
                         <img
                           src={item.media_url}
-                          alt={item.file_name}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          alt={isSpoiler ? formatSpoilerMediaLabel(item.kind) : item.file_name}
+                          className={`w-full h-full object-cover transition-transform ${
+                            isSpoiler
+                              ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
+                              : "group-hover:scale-105"
+                          }`}
                         />
+                      )}
+                      {isSpoiler && (
+                        <span className="absolute inset-0 flex items-center justify-center text-[10px] font-semibold text-white bg-black/30">
+                          Spoiler
+                        </span>
                       )}
                     </button>
                   );

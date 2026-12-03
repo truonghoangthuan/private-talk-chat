@@ -128,6 +128,12 @@ struct RemoteConversationDto {
     topic_signature: Option<String>,
     #[serde(default)]
     topic_updated_at: Option<chrono::DateTime<Utc>>,
+    #[serde(default)]
+    disappearing_ttl_seconds: Option<i32>,
+    #[serde(default)]
+    disappearing_updated_by: Option<Uuid>,
+    #[serde(default)]
+    disappearing_updated_at: Option<chrono::DateTime<Utc>>,
     created_at: chrono::DateTime<Utc>,
     updated_at: chrono::DateTime<Utc>,
 }
@@ -151,6 +157,9 @@ impl TryFrom<RemoteConversationDto> for ConversationRow {
             topic_ciphertext: v.topic_ciphertext.as_deref().map(pg_bytea_to_vec).transpose()?,
             topic_signature: v.topic_signature.as_deref().map(pg_bytea_to_vec).transpose()?,
             topic_updated_at: v.topic_updated_at,
+            disappearing_ttl_seconds: v.disappearing_ttl_seconds,
+            disappearing_updated_by: v.disappearing_updated_by,
+            disappearing_updated_at: v.disappearing_updated_at,
             created_at: v.created_at,
             updated_at: v.updated_at,
         })
@@ -190,6 +199,8 @@ struct RemoteMessageDto {
     edited_at: Option<chrono::DateTime<Utc>>,
     is_removed: bool,
     removed_at: Option<chrono::DateTime<Utc>>,
+    #[serde(default)]
+    expires_at: Option<chrono::DateTime<Utc>>,
     created_at: chrono::DateTime<Utc>,
 }
 
@@ -210,6 +221,7 @@ impl TryFrom<RemoteMessageDto> for MessageRow {
             edited_at: v.edited_at,
             is_removed: v.is_removed,
             removed_at: v.removed_at,
+            expires_at: v.expires_at,
             created_at: v.created_at,
         })
     }

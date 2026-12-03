@@ -71,6 +71,9 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, IdentityKeyPa
                 topic_ciphertext: None,
                 topic_signature: None,
                 topic_updated_at: None,
+                disappearing_ttl_seconds: None,
+                disappearing_updated_by: None,
+                disappearing_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -109,6 +112,8 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, IdentityKeyPa
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     });
 
     let ek = *epoch_key;
@@ -189,6 +194,8 @@ fn link_preview_tampered_or_mismatched_fails_closed() {
         text: Some("Check https://good.example/".to_string()),
         attachment: None,
         reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: None,
         link_preview: Some(LinkPreviewMetadata {
@@ -197,6 +204,8 @@ fn link_preview_tampered_or_mismatched_fails_closed() {
             description: None,
             site_name: None,
         }),
+        expires_at: None,
+        system_notice: None,
     };
     let enc = encrypt_and_sign_message(cid, mid, 1, &ek, &id.ed25519_private, &env_mismatch)
         .expect("encrypt");
@@ -217,6 +226,8 @@ fn link_preview_tampered_or_mismatched_fails_closed() {
         text: Some("javascript:alert(1)".to_string()),
         attachment: None,
         reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: None,
         link_preview: Some(LinkPreviewMetadata {
@@ -225,6 +236,8 @@ fn link_preview_tampered_or_mismatched_fails_closed() {
             description: None,
             site_name: None,
         }),
+        expires_at: None,
+        system_notice: None,
     };
     let enc_js = encrypt_and_sign_message(cid, mid, 1, &ek, &id.ed25519_private, &env_js)
         .expect("encrypt");
@@ -428,6 +441,8 @@ async fn group_avatar_and_topic_enforce_membership_rekey_and_storage_rls() {
             timed_mutes: HashMap::new(),
             local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+            quick_send_emojis: HashMap::new(),
+            quick_reaction_emojis: Vec::new(),
         });
     }
 

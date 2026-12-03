@@ -4,6 +4,7 @@ import { MessageBubble } from "./MessageBubble";
 import { MessageTimeline } from "./MessageTimeline";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { formatClockTime } from "../../lib/formatting";
+import { upsertMessageWithReplySync } from "../../lib/timeline";
 import type { MessageDto } from "../../lib/types";
 
 function makeMessage(overrides: Partial<MessageDto> = {}): MessageDto {
@@ -187,6 +188,76 @@ describe("MessageBubble timeline polish", () => {
     expect(failedHtml).not.toContain("Example Post");
     expect(failedHtml).toContain("Verification failed — content blocked");
   });
+
+  it("renders signed DisappearingTimerChanged system notice pill, expiry indicator, and Expired message reply preview", () => {
+    const noticeHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          text: null,
+          system_notice: { kind: "disappearing_timer_changed", ttl_seconds: 3600 },
+        })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(noticeHtml).toContain("Alice set disappearing messages to 1 hour");
+
+    const expiringHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          reply_to: {
+            message_id: "parent-exp",
+            sender_id: "u2",
+            sender_display_name: "Bob",
+            status: "expired",
+            text: null,
+            quoted_text: null,
+            has_attachment: false,
+            attachment_mime: null,
+            attachment_is_spoiler: false,
+            is_edited: false,
+          },
+        })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(expiringHtml).toContain("Expired message");
+    expect(expiringHtml).toContain("Expires in");
+
+    const quotedReplyHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          reply_to: {
+            message_id: "parent-quoted",
+            sender_id: "u2",
+            sender_display_name: "Bob",
+            status: "verified",
+            text: "First sentence. Focused phrase here. Last sentence.",
+            quoted_text: "Focused phrase here.",
+            has_attachment: false,
+            attachment_mime: null,
+            attachment_is_spoiler: false,
+            is_edited: false,
+          },
+        })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(quotedReplyHtml).toContain("Focused phrase here.");
+    expect(quotedReplyHtml).not.toContain("Last sentence.");
+  });
 });
 
 describe("MessageTimeline historical jump-to-present banner", () => {
@@ -316,5 +387,38 @@ describe("MessageTimeline poll card rendering", () => {
     expect(html).toContain("grid-cols-8");
     expect(html).not.toContain("w-max");
     expect(html).not.toContain("overflow-x-auto");
+  });
+
+  it("clears quoted_text and attachment_is_spoiler when parent is removed via upsertMessageWithReplySync", () => {
+    const parent = makeMessage({
+      id: "parent-1",
+      text: "Secret parent sentence.",
+    });
+    const child = makeMessage({
+      id: "child-1",
+      reply_to: {
+        message_id: "parent-1",
+        sender_id: "u1",
+        sender_display_name: "Alice",
+        status: "verified",
+        text: "Secret parent sentence.",
+        quoted_text: "parent sentence",
+        has_attachment: true,
+        attachment_mime: "image/png",
+        attachment_is_spoiler: true,
+        is_edited: false,
+      },
+    });
+    const synced = upsertMessageWithReplySync([parent, child], {
+      ...parent,
+      is_removed: true,
+      status: "removed",
+      text: null,
+    });
+    const updatedChild = synced.find((m) => m.id === "child-1")!;
+    expect(updatedChild.reply_to?.status).toBe("removed");
+    expect(updatedChild.reply_to?.text).toBeNull();
+    expect(updatedChild.reply_to?.quoted_text).toBeNull();
+    expect(updatedChild.reply_to?.attachment_is_spoiler).toBe(false);
   });
 });

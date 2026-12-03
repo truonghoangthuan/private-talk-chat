@@ -6,6 +6,8 @@ use tauri::{AppHandle, Runtime, State};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub use crate::crypto::aead::is_inline_media_mime;
+
 use crate::crypto::aead::{
     decrypt_media_attachment, verify_and_decrypt_message,
     AttachmentMetadata,
@@ -47,13 +49,6 @@ pub(crate) fn detect_pasted_image_mime(bytes: &[u8]) -> Option<&'static str> {
         return Some("image/gif");
     }
     None
-}
-
-pub fn is_inline_media_mime(mime: &str) -> bool {
-    matches!(
-        mime,
-        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "video/mp4" | "video/webm"
-    )
 }
 
 pub fn classify_attachment_kind(mime: &str) -> AttachmentKind {
@@ -144,6 +139,7 @@ pub fn build_attachment_dto(
         size_bytes: att_meta.size_bytes,
         kind,
         is_executable: is_executable_filename(&att_meta.file_name),
+        is_spoiler: att_meta.is_spoiler,
         media_url,
     }
 }
@@ -156,13 +152,23 @@ pub async fn load_verified_media_bytes(
     let sess = state.ensure_active_session().await?;
 
     let desc = match state.media_descriptor_cache.get(conversation_id, message_id) {
-        Some(d) => d,
+        Some(d) => {
+            if d.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+                state.media_cache.remove(conversation_id, message_id);
+                state.media_descriptor_cache.remove(conversation_id, message_id);
+                return Err(AppError::new("NOT_FOUND", "Attachment expired."));
+            }
+            d
+        }
         None => {
             let row = state
                 .supabase
                 .get_message(&sess.supabase_access_token, message_id)
                 .await?;
-            if row.conversation_id != conversation_id || row.is_removed {
+            if row.conversation_id != conversation_id
+                || row.is_removed
+                || row.expires_at.is_some_and(|exp| exp <= chrono::Utc::now())
+            {
                 return Err(AppError::new("NOT_FOUND", "Attachment not available."));
             }
             let (Some(n), Some(c), Some(s), Some(obj_path)) = (
@@ -187,6 +193,9 @@ pub async fn load_verified_media_bytes(
                 s,
             )
             .map_err(|_| AppError::new("VERIFICATION_FAILED", "Attachment message failed verification."))?;
+            if envelope.expires_at != row.expires_at {
+                return Err(AppError::new("VERIFICATION_FAILED", "Attachment message failed verification."));
+            }
             let att_meta = envelope
                 .attachment
                 .ok_or_else(|| AppError::new("NOT_FOUND", "Message has no attachment."))?;
@@ -194,6 +203,7 @@ pub async fn load_verified_media_bytes(
                 epoch: row.epoch,
                 media_object_path: obj_path.clone(),
                 attachment: att_meta,
+                expires_at: envelope.expires_at,
             };
             state
                 .media_descriptor_cache
@@ -203,6 +213,11 @@ pub async fn load_verified_media_bytes(
     };
 
     if let Some(entry) = state.media_cache.get(conversation_id, message_id) {
+        if entry.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+            state.media_cache.remove(conversation_id, message_id);
+            state.media_descriptor_cache.remove(conversation_id, message_id);
+            return Err(AppError::new("NOT_FOUND", "Attachment expired."));
+        }
         return Ok((entry, desc.attachment.file_name));
     }
 
@@ -235,17 +250,19 @@ pub async fn load_verified_media_bytes(
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "Media decryption task failed"))??;
 
-    state.media_cache.insert(
+    state.media_cache.insert_with_expiry(
         conversation_id,
         message_id,
         desc.attachment.mime_type.clone(),
         plain_media.clone(),
+        desc.expires_at,
     );
 
     Ok((
         MediaCacheEntry {
             mime_type: desc.attachment.mime_type,
             bytes: plain_media,
+            expires_at: desc.expires_at,
         },
         desc.attachment.file_name,
     ))

@@ -4,20 +4,73 @@ import type { ReactionReactorDto } from "./types";
 
 export const CURATED_REACTION_EMOJIS = OFFLINE_EMOJI_CATALOG.map((e) => e.emoji);
 
-export const QUICK_REACTION_EMOJIS = [
+export const DEFAULT_QUICK_REACTION_EMOJIS = [
   "👍",
   "❤️",
   "😂",
   "😮",
   "😢",
-  "🎉",
   "🔥",
 ] as const;
+
+export const QUICK_REACTION_EMOJIS = DEFAULT_QUICK_REACTION_EMOJIS;
 
 const CATALOG_SET = new Set<string>(CURATED_REACTION_EMOJIS);
 
 export function isCuratedReactionEmoji(emoji: string): boolean {
   return CATALOG_SET.has(emoji);
+}
+
+export function resolveQuickReactionEmojis(
+  emojis: readonly string[] | null | undefined
+): string[] {
+  if (!emojis || emojis.length !== 6) {
+    return [...DEFAULT_QUICK_REACTION_EMOJIS];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of emojis) {
+    const trimmed = item.trim();
+    if (!isCuratedReactionEmoji(trimmed) || seen.has(trimmed)) {
+      return [...DEFAULT_QUICK_REACTION_EMOJIS];
+    }
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function updateQuickReactionSlot(
+  current: readonly string[],
+  slotIndex: number,
+  emoji: string
+): string[] {
+  const base = resolveQuickReactionEmojis(current);
+  const nextEmoji = emoji.trim();
+  if (
+    slotIndex < 0 ||
+    slotIndex >= base.length ||
+    !isCuratedReactionEmoji(nextEmoji)
+  ) {
+    return base;
+  }
+  const existingIdx = base.indexOf(nextEmoji);
+  if (existingIdx === slotIndex) return base;
+  const next = [...base];
+  if (existingIdx !== -1) {
+    next[existingIdx] = next[slotIndex];
+  }
+  next[slotIndex] = nextEmoji;
+  return next;
+}
+
+export function resolveQuickSendEmoji(
+  map: Record<string, string> | null | undefined,
+  conversationId: string | null | undefined
+): string {
+  if (!map || !conversationId) return "👍";
+  const candidate = map[conversationId]?.trim();
+  return candidate && isCuratedReactionEmoji(candidate) ? candidate : "👍";
 }
 
 export function formatReactionTooltip(

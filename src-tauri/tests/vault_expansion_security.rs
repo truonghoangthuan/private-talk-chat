@@ -66,6 +66,9 @@ fn setup_loopback_chat_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, [u8;
                 topic_ciphertext: None,
                 topic_signature: None,
                 topic_updated_at: None,
+                disappearing_ttl_seconds: None,
+                disappearing_updated_by: None,
+                disappearing_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -104,6 +107,8 @@ fn setup_loopback_chat_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, [u8;
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     });
 
     (dir, state, uid, cid, *epoch_key, id_keys)
@@ -211,11 +216,16 @@ async fn us1_general_files_encrypt_flag_executables_and_reject_invalid_sizes_and
                 &base64::engine::general_purpose::STANDARD,
                 enc_media.media_sha256,
             ),
+            is_spoiler: false,
         }),
         reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -242,6 +252,7 @@ async fn us1_general_files_encrypt_flag_executables_and_reject_invalid_sizes_and
             edited_at: None,
             is_removed: false,
             removed_at: None,
+            expires_at: None,
             created_at: Utc::now(),
         });
     }
@@ -369,6 +380,8 @@ async fn us3_contact_requests_reconciliation_cancel_and_blocking_fail_closed() {
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     };
     *state_a.session.lock().unwrap() = Some(make_sess(uid_a, "alice", &keys_a));
     *state_b.session.lock().unwrap() = Some(make_sess(uid_b, "bob", &keys_b));
@@ -470,6 +483,8 @@ async fn us4_encrypted_search_index_skips_removed_unverified_purges_and_benchmar
         reactions: Vec::new(),
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     };
     state.search_index.upsert_dto(&base_dto(
         verified_id,
@@ -523,9 +538,13 @@ async fn us4_encrypted_search_index_skips_removed_unverified_purges_and_benchmar
                 text: Some(text),
                 attachment: None,
                 reply_to_message_id: None,
+                reply_quote_text: None,
+                reply_to_expires_at: None,
                 is_forwarded: false,
                 poll: None,
                 link_preview: None,
+                expires_at: None,
+                system_notice: None,
             };
             let enc = encrypt_and_sign_message(cid, mid, 1, &epoch_key, &id_keys.ed25519_private, &env)
                 .expect("enc");
@@ -542,6 +561,7 @@ async fn us4_encrypted_search_index_skips_removed_unverified_purges_and_benchmar
                 edited_at: None,
                 is_removed: false,
                 removed_at: None,
+                expires_at: None,
                 created_at: base_ts + chrono::Duration::seconds(i),
             });
         }
@@ -707,6 +727,9 @@ async fn us6_forwarding_reencrypts_with_is_forwarded_and_aborts_fail_closed() {
                 topic_ciphertext: None,
                 topic_signature: None,
                 topic_updated_at: None,
+                disappearing_ttl_seconds: None,
+                disappearing_updated_by: None,
+                disappearing_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -889,6 +912,9 @@ async fn us7_password_change_and_offline_recovery_key_preserve_history_and_fail_
                 topic_ciphertext: None,
                 topic_signature: None,
                 topic_updated_at: None,
+                disappearing_ttl_seconds: None,
+                disappearing_updated_by: None,
+                disappearing_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -1047,6 +1073,9 @@ async fn us8_compute_total_unread_excludes_only_muted() {
                     topic_ciphertext: None,
                     topic_signature: None,
                     topic_updated_at: None,
+                    disappearing_ttl_seconds: None,
+                    disappearing_updated_by: None,
+                    disappearing_updated_at: None,
                     created_at: Utc::now(),
                     updated_at: Utc::now(),
                 },
@@ -1072,6 +1101,7 @@ async fn us8_compute_total_unread_excludes_only_muted() {
                 edited_at: None,
                 is_removed: false,
                 removed_at: None,
+                expires_at: None,
                 created_at: Utc::now(),
             });
         }

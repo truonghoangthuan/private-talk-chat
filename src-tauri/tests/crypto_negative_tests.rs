@@ -29,9 +29,13 @@ fn tampered_ciphertext_nonce_signature_and_wrong_epoch_fail_closed() {
         text: Some("Confidential roadmap update".to_string()),
         attachment: None,
         reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     };
 
     let enc = encrypt_and_sign_message(
@@ -154,6 +158,7 @@ fn corrupted_media_hash_and_ciphertext_fail_closed() {
         size_bytes: media_bytes.len() as u64,
         media_nonce: B64.encode(enc.media_nonce),
         media_sha256: B64.encode(enc.media_sha256),
+        is_spoiler: false,
     };
 
     let dec = decrypt_media_attachment(conv_id, msg_id, 1, &epoch_key, &meta, &enc.ciphertext)
@@ -240,9 +245,13 @@ fn reply_envelope_roundtrip_backward_compat_and_tamper_fail_closed() {
         text: Some("Replying with verified parent".to_string()),
         attachment: None,
         reply_to_message_id: Some(parent_id),
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     };
     let enc = encrypt_and_sign_message(
         conv_id,

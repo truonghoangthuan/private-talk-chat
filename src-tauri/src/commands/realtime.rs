@@ -15,6 +15,108 @@ use super::{
     should_notify_for_message, AppError, AppState, PresenceInfoDto,
 };
 
+async fn prune_bookmarks_for_messages(state: &AppState, user_id: Uuid, expired_ids: &[(Uuid, Uuid)]) {
+    if expired_ids.is_empty() {
+        return;
+    }
+    let id_set: std::collections::HashSet<Uuid> = expired_ids.iter().map(|(_, mid)| *mid).collect();
+    let _ = state
+        .mutate_session_for_user(user_id, move |cur| {
+            cur.saved_bookmarks.retain(|b| !id_set.contains(&b.message_id));
+        })
+        .await;
+}
+
+pub async fn evict_local_expired_caches(
+    state: &AppState,
+    user_id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<(Uuid, Uuid)> {
+    let mut pairs = state.media_cache.evict_expired(now);
+    for pair in state.media_descriptor_cache.evict_expired(now) {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    for pair in state.search_index.evict_expired(now) {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    let expired_bm_ids: Vec<(Uuid, Uuid)> = state
+        .active_session()
+        .map(|s| {
+            s.saved_bookmarks
+                .iter()
+                .filter(|b| b.expires_at.is_some_and(|exp| exp <= now))
+                .map(|b| (b.conversation_id, b.message_id))
+                .collect()
+        })
+        .unwrap_or_default();
+    for pair in expired_bm_ids {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    prune_bookmarks_for_messages(state, user_id, &pairs).await;
+    pairs
+}
+
+pub async fn reconcile_expired_messages_core(
+    state: &AppState,
+    conversation_id: Option<Uuid>,
+) -> Result<Vec<(Uuid, Vec<Uuid>)>, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let now = chrono::Utc::now();
+    let mut all_pairs = evict_local_expired_caches(state, sess.user_id, now).await;
+
+    let purged = state
+        .supabase
+        .rpc_purge_expired_messages(&sess.supabase_access_token, sess.user_id, conversation_id)
+        .await?;
+
+    let purged_pairs: Vec<(Uuid, Uuid)> = purged.iter().map(|(mid, cid, _)| (*cid, *mid)).collect();
+    for (mid, cid, media_object_path) in &purged {
+        state.media_cache.remove(*cid, *mid);
+        state.media_descriptor_cache.remove(*cid, *mid);
+        state.search_index.remove_message(*cid, *mid);
+        if let Some(ref obj_path) = media_object_path {
+            let _ = state
+                .supabase
+                .delete_storage_object(&sess.supabase_access_token, "chat-media", obj_path)
+                .await;
+        }
+        if !all_pairs.contains(&(*cid, *mid)) {
+            all_pairs.push((*cid, *mid));
+        }
+    }
+    prune_bookmarks_for_messages(state, sess.user_id, &purged_pairs).await;
+
+    let mut grouped: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (cid, mid) in all_pairs {
+        if conversation_id.is_none_or(|filter_cid| filter_cid == cid) {
+            grouped.entry(cid).or_default().push(mid);
+        }
+    }
+    Ok(grouped.into_iter().collect())
+}
+
+pub fn emit_messages_expired<R: Runtime>(app: &AppHandle<R>, grouped: &[(Uuid, Vec<Uuid>)]) {
+    for (cid, message_ids) in grouped {
+        if message_ids.is_empty() {
+            continue;
+        }
+        let ids: Vec<String> = message_ids.iter().map(ToString::to_string).collect();
+        let _ = app.emit(
+            "realtime:messages_expired",
+            serde_json::json!({
+                "conversation_id": cid.to_string(),
+                "message_ids": ids,
+            }),
+        );
+    }
+}
+
 pub fn emit_presence_changed<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
     let ids = state.realtime.online_user_ids();
     let presence_by_user = state.realtime.presence_map();
@@ -259,22 +361,52 @@ pub fn connect_realtime_for_session<R: Runtime>(
                     let app_clone = app_handle.clone();
                     match table {
                         "messages" => {
-                            let is_insert = val
+                            let change_type = val
                                 .pointer("/payload/data/type")
                                 .and_then(|v| v.as_str())
-                                == Some("INSERT");
-                            let conv_id_opt = val
-                                .pointer("/payload/data/record/conversation_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
+                                .unwrap_or("");
+                            let is_insert = change_type == "INSERT";
+                            let is_delete = change_type == "DELETE";
+                            let conv_id_opt = if is_delete {
+                                val.pointer("/payload/data/old_record/conversation_id")
+                            } else {
+                                val.pointer("/payload/data/record/conversation_id")
+                            }
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| Uuid::parse_str(s).ok());
                             let sender_opt = val
                                 .pointer("/payload/data/record/sender_id")
                                 .and_then(|v| v.as_str())
                                 .and_then(|s| Uuid::parse_str(s).ok());
-                            let msg_id_opt = val
-                                .pointer("/payload/data/record/id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
+                            let msg_id_opt = if is_delete {
+                                val.pointer("/payload/data/old_record/id")
+                            } else {
+                                val.pointer("/payload/data/record/id")
+                            }
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| Uuid::parse_str(s).ok());
+
+                            if is_delete {
+                                tauri::async_runtime::spawn(async move {
+                                    let st = app_clone.state::<AppState>();
+                                    if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
+                                        st.media_cache.remove(cid, mid);
+                                        st.media_descriptor_cache.remove(cid, mid);
+                                        st.search_index.remove_message(cid, mid);
+                                        prune_bookmarks_for_messages(&st, current_user, &[(cid, mid)]).await;
+                                        emit_messages_expired(&app_clone, &[(cid, vec![mid])]);
+                                        let _ = app_clone.emit(
+                                            "realtime:pins_changed",
+                                            serde_json::json!({ "conversation_id": cid.to_string() }),
+                                        );
+                                        if let Ok(conv) = conversations::load_conversation_dto(&st, cid).await {
+                                            let _ = app_clone.emit("realtime:conversation_updated", &conv);
+                                        }
+                                    }
+                                    schedule_taskbar_badge_refresh(app_clone.clone());
+                                });
+                                return;
+                            }
 
                             if is_insert && sender_opt == Some(current_user) {
                                 if let Some(mid) = msg_id_opt {
@@ -468,9 +600,15 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                         .text
                                                         .as_deref()
                                                         .map(super::spoiler::mask_spoilers);
+                                                    let attachment_fallback = dto
+                                                        .attachment
+                                                        .as_ref()
+                                                        .filter(|a| a.is_spoiler)
+                                                        .map(|a| messages::spoiler_media_label(&a.mime_type))
+                                                        .unwrap_or("Sent an encrypted attachment");
                                                     let preview = masked_preview
                                                         .as_deref()
-                                                        .unwrap_or("Sent an encrypted attachment");
+                                                        .unwrap_or(attachment_fallback);
                                                     let sender_display = st
                                                         .session
                                                         .lock()

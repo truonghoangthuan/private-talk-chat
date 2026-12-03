@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
+use chrono::{DateTime, Utc};
 use lru::LruCache;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -15,6 +16,7 @@ const MAX_DESCRIPTOR_ENTRIES: usize = 512;
 pub struct MediaCacheEntry {
     pub mime_type: String,
     pub bytes: Zeroizing<Vec<u8>>,
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone)]
@@ -22,6 +24,7 @@ pub struct MediaDescriptor {
     pub epoch: i32,
     pub media_object_path: String,
     pub attachment: AttachmentMetadata,
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// Bounded LRU cache storing verified attachment descriptors for lazy on-demand decryption.
@@ -79,6 +82,28 @@ impl MediaDescriptorCache {
         let mut guard = self.inner.lock().expect("media descriptor cache mutex");
         guard.clear();
     }
+
+    pub fn evict_expired(&self, now: DateTime<Utc>) -> Vec<(Uuid, Uuid)> {
+        let mut guard = self.inner.lock().expect("media descriptor cache mutex");
+        let expired: Vec<String> = guard
+            .iter()
+            .filter(|(_, d)| d.expires_at.is_some_and(|exp| exp <= now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = Vec::with_capacity(expired.len());
+        for k in expired {
+            guard.pop(&k);
+            if let Some((c, m)) = parse_cache_key(&k) {
+                out.push((c, m));
+            }
+        }
+        out
+    }
+}
+
+fn parse_cache_key(key: &str) -> Option<(Uuid, Uuid)> {
+    let (c, m) = key.split_once('/')?;
+    Some((Uuid::parse_str(c).ok()?, Uuid::parse_str(m).ok()?))
 }
 
 struct InnerCache {
@@ -119,6 +144,17 @@ impl DecryptedMediaCache {
         mime_type: String,
         bytes: Zeroizing<Vec<u8>>,
     ) {
+        self.insert_with_expiry(conversation_id, message_id, mime_type, bytes, None);
+    }
+
+    pub fn insert_with_expiry(
+        &self,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        mime_type: String,
+        bytes: Zeroizing<Vec<u8>>,
+        expires_at: Option<DateTime<Utc>>,
+    ) {
         let key = Self::cache_key(conversation_id, message_id);
         let entry_size = bytes.len();
         if entry_size > MAX_CACHE_BYTES {
@@ -138,7 +174,14 @@ impl DecryptedMediaCache {
             }
         }
 
-        if let Some((_, evicted)) = guard.lru.push(key, MediaCacheEntry { mime_type, bytes }) {
+        if let Some((_, evicted)) = guard.lru.push(
+            key,
+            MediaCacheEntry {
+                mime_type,
+                bytes,
+                expires_at,
+            },
+        ) {
             guard.total_bytes = guard.total_bytes.saturating_sub(evicted.bytes.len());
         }
         guard.total_bytes += entry_size;
@@ -183,5 +226,25 @@ impl DecryptedMediaCache {
     pub fn total_bytes(&self) -> usize {
         let guard = self.inner.lock().expect("media cache mutex");
         guard.total_bytes
+    }
+
+    pub fn evict_expired(&self, now: DateTime<Utc>) -> Vec<(Uuid, Uuid)> {
+        let mut guard = self.inner.lock().expect("media cache mutex");
+        let expired: Vec<String> = guard
+            .lru
+            .iter()
+            .filter(|(_, entry)| entry.expires_at.is_some_and(|exp| exp <= now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = Vec::with_capacity(expired.len());
+        for k in expired {
+            if let Some(removed) = guard.lru.pop(&k) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
+            }
+            if let Some((c, m)) = parse_cache_key(&k) {
+                out.push((c, m));
+            }
+        }
+        out
     }
 }

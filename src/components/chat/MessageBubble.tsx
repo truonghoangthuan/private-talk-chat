@@ -1,12 +1,13 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Reply, ShieldAlert, SmilePlus, Trash2, X } from "lucide-react";
+import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, X } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto } from "../../lib/types";
-import { formatReactionTooltip, QUICK_REACTION_EMOJIS } from "../../lib/reactions";
+import { extractSelectedMessageQuote } from "../../lib/composer";
+import { formatReactionTooltip, resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
-import { maskSpoilersInText, messageMentionsAll } from "../../lib/formatting";
+import { formatDisappearingTimerLongLabel, formatRemainingExpiryLabel, formatSpoilerMediaLabel, maskSpoilersInText, messageMentionsAll } from "../../lib/formatting";
 import {
   formatAttachmentSize,
   formatClockTime,
@@ -40,7 +41,7 @@ interface MessageBubbleProps {
   use24Hour?: boolean;
   onEdit: (messageId: string, newText: string) => Promise<void>;
   onRemove: (messageId: string) => Promise<void>;
-  onReply: (message: MessageDto) => void;
+  onReply: (message: MessageDto, quotedText?: string | null) => void;
   onTogglePin: (message: MessageDto) => Promise<void>;
   onToggleReaction?: (messageId: string, emoji: string) => Promise<void>;
   isBookmarked?: boolean;
@@ -58,6 +59,8 @@ interface MessageBubbleProps {
   onForwardMessage?: (message: MessageDto) => void;
   onOpenLightbox?: (messageId: string) => void;
   groupHostId?: string | null;
+  quickReactionEmojis?: string[];
+  onCustomizeQuickReactions?: () => void;
   onVotePoll?: (messageId: string, optionIndices: number[]) => Promise<void>;
   onClosePoll?: (messageId: string) => Promise<void>;
   spoilerResetVersion?: number;
@@ -93,6 +96,8 @@ export const MessageBubble = memo(function MessageBubble({
   onForwardMessage,
   onOpenLightbox,
   groupHostId = null,
+  quickReactionEmojis,
+  onCustomizeQuickReactions,
   onVotePoll,
   onClosePoll,
   spoilerResetVersion = 0,
@@ -117,6 +122,8 @@ export const MessageBubble = memo(function MessageBubble({
   const [savingFile, setSavingFile] = useState(false);
   const [confirmExecSave, setConfirmExecSave] = useState(false);
   const [fileSaveError, setFileSaveError] = useState<string | null>(null);
+  const [selectedQuote, setSelectedQuote] = useState<string | null>(null);
+  const [expiryNowMs, setExpiryNowMs] = useState(() => Date.now());
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const reactionPickerRef = useRef<HTMLDivElement | null>(null);
   const reactionTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -202,6 +209,21 @@ export const MessageBubble = memo(function MessageBubble({
   useEffect(() => {
     if (editing) resizeEditTextarea();
   }, [editing]);
+
+  useEffect(() => {
+    if (!message.expires_at) return;
+    setExpiryNowMs(Date.now());
+    const id = window.setInterval(() => setExpiryNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [message.expires_at]);
+
+  const expiryLabel = useMemo(
+    () =>
+      message.expires_at
+        ? formatRemainingExpiryLabel(message.expires_at, new Date(expiryNowMs))
+        : null,
+    [message.expires_at, expiryNowMs]
+  );
 
   const handleCopy = async () => {
     if (!copyText) return;
@@ -322,6 +344,25 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
+  if (message.system_notice?.kind === "disappearing_timer_changed") {
+    const ttl = message.system_notice.ttl_seconds;
+    const noticeText =
+      ttl == null
+        ? `${senderDisplay} turned off disappearing messages`
+        : `${senderDisplay} set disappearing messages to ${formatDisappearingTimerLongLabel(ttl)}`;
+    return (
+      <div id={`msg-${message.id}`} className="my-3 flex flex-col items-center text-center">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 text-[11px] text-[var(--text-muted)]">
+          <Timer className="w-3 h-3 shrink-0 text-amber-500" />
+          <span>{noticeText}</span>
+        </div>
+        <span className="mt-1 text-[10px] text-[var(--text-muted)]" title={fullTimestamp}>
+          {timestampDisplay}
+        </span>
+      </div>
+    );
+  }
+
   const menuItems: ContextMenuItem[] = [
     ...(onToggleReaction
       ? [
@@ -342,6 +383,22 @@ export const MessageBubble = memo(function MessageBubble({
       icon: <Reply className="w-3.5 h-3.5" />,
       onSelect: () => onReply(message),
     },
+    ...(selectedQuote
+      ? [
+          {
+            id: "quote_reply",
+            label: "Quote & Reply",
+            icon: <Quote className="w-3.5 h-3.5" />,
+            onSelect: () => {
+              onReply(message, selectedQuote);
+              setSelectedQuote(null);
+              if (typeof window !== "undefined") {
+                window.getSelection()?.removeAllRanges();
+              }
+            },
+          },
+        ]
+      : []),
     ...(copyText
       ? [
           {
@@ -440,18 +497,61 @@ export const MessageBubble = memo(function MessageBubble({
     }
   };
 
+  const refreshSelectionQuote = () => {
+    if (
+      typeof window === "undefined" ||
+      editing ||
+      message.pending ||
+      isOutbox ||
+      message.status !== "verified" ||
+      message.is_removed ||
+      Boolean(message.system_notice)
+    ) {
+      setSelectedQuote(null);
+      return;
+    }
+    const q = extractSelectedMessageQuote(window.getSelection(), message.id);
+    setSelectedQuote(q);
+  };
+
   return (
     <div
       id={`msg-${message.id}`}
       tabIndex={0}
       onKeyDown={handleBubbleKeyDown}
+      onMouseUp={refreshSelectionQuote}
+      onKeyUp={refreshSelectionQuote}
       onContextMenu={(e) => {
         if (editing || message.pending || isOutbox) return;
         e.preventDefault();
+        refreshSelectionQuote();
         setMenuPos({ x: e.clientX, y: e.clientY });
       }}
       className={`relative ${spacingClass} timeline-message-row animate-message-in group flex flex-col focus:outline-none ${isOwn ? "items-end" : "items-start"}`}
     >
+      {selectedQuote && (
+        <div
+          data-no-dblclick-reply="true"
+          className={`mb-1 flex ${isOwn ? "justify-end" : "justify-start ml-9"}`}
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onReply(message, selectedQuote);
+              setSelectedQuote(null);
+              if (typeof window !== "undefined") {
+                window.getSelection()?.removeAllRanges();
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-hairline)] shadow-md text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <Quote className="w-3 h-3" />
+            <span>Quote &amp; Reply</span>
+          </button>
+        </div>
+      )}
       {!isOwn && !isGroupedWithPrev && (
         <span className="mb-1 ml-9 text-xs font-medium text-[var(--text-muted)]">
           {senderDisplay}
@@ -700,28 +800,36 @@ export const MessageBubble = memo(function MessageBubble({
                   <div className="truncate opacity-80">
                     {message.reply_to.status === "removed"
                       ? "Message removed"
+                      : message.reply_to.status === "expired"
+                      ? "Expired message"
                       : message.reply_to.status === "verification_failed"
                       ? "Unverified message"
+                      : message.reply_to.quoted_text
+                      ? `“${maskSpoilersInText(message.reply_to.quoted_text)}”`
                       : (message.reply_to.text ? maskSpoilersInText(message.reply_to.text) : null) ||
                         (message.reply_to.has_attachment
-                          ? "Encrypted attachment"
+                          ? message.reply_to.attachment_is_spoiler
+                            ? formatSpoilerMediaLabel(message.reply_to.attachment_mime)
+                            : "Encrypted attachment"
                           : "Encrypted message")}
                   </div>
                 </button>
               )}
               {message.text && (
-                <FormattedMessageText
-                  text={message.text}
-                  searchQuery={searchQuery}
-                  isOwn={isOwn}
-                  spoilerResetVersion={spoilerResetVersion}
-                  jumbo={
-                    message.status === "verified" &&
-                    !message.is_removed &&
-                    !message.attachment &&
-                    !message.poll
-                  }
-                />
+                <div data-message-quote-root={message.id}>
+                  <FormattedMessageText
+                    text={message.text}
+                    searchQuery={searchQuery}
+                    isOwn={isOwn}
+                    spoilerResetVersion={spoilerResetVersion}
+                    jumbo={
+                      message.status === "verified" &&
+                      !message.is_removed &&
+                      !message.attachment &&
+                      !message.poll
+                    }
+                  />
+                </div>
               )}
               {message.status === "verified" &&
                 !message.is_removed &&
@@ -1005,6 +1113,7 @@ export const MessageBubble = memo(function MessageBubble({
                     messageId={message.id}
                     attachment={message.attachment}
                     isOwn={isOwn}
+                    spoilerResetVersion={spoilerResetVersion}
                     onOpenLightbox={onOpenLightbox}
                   />
                 ))}
@@ -1098,7 +1207,7 @@ export const MessageBubble = memo(function MessageBubble({
               />
             ) : (
               <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs">
-                {QUICK_REACTION_EMOJIS.map((emoji) => (
+                {resolveQuickReactionEmojis(quickReactionEmojis).map((emoji) => (
                   <button
                     key={emoji}
                     type="button"
@@ -1120,6 +1229,20 @@ export const MessageBubble = memo(function MessageBubble({
                 >
                   More
                 </button>
+                {onCustomizeQuickReactions && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReactionPickerOpen(false);
+                      onCustomizeQuickReactions();
+                    }}
+                    aria-label="Customize quick reactions"
+                    title="Customize quick reactions"
+                    className="px-1.5 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    Edit
+                  </button>
+                )}
               </div>
             )}
           </div>,
@@ -1171,6 +1294,7 @@ export const MessageBubble = memo(function MessageBubble({
       {(!isGroupedWithNext ||
         message.is_edited ||
         message.is_pinned ||
+        expiryLabel !== null ||
         mentionsMe ||
         deliveryState !== null ||
         message.seen_by.length > 0 ||
@@ -1178,6 +1302,15 @@ export const MessageBubble = memo(function MessageBubble({
         message.outboxStatus) && (
         <div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
           {!isGroupedWithNext && <span title={fullTimestamp}>{timestampDisplay}</span>}
+          {expiryLabel && (
+            <span
+              className="inline-flex items-center gap-1 text-amber-500"
+              title={`Expires at ${message.expires_at}`}
+            >
+              <Timer className="w-3 h-3" />
+              <span>{expiryLabel === "Expiring..." ? expiryLabel : `Expires in ${expiryLabel}`}</span>
+            </span>
+          )}
           {deliveryState === "sent" && (
             <span
               className="inline-flex items-center gap-0.5 text-[var(--text-muted)] opacity-85"

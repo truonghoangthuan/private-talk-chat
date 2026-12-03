@@ -3,6 +3,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     ChaCha20Poly1305, Nonce,
 };
+use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
@@ -32,6 +33,30 @@ pub enum DecryptionStatus {
     Verified,
     VerificationFailed,
     Removed,
+    Expired,
+}
+
+pub fn is_inline_media_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "video/mp4" | "video/webm"
+    )
+}
+
+pub fn is_valid_disappearing_ttl(ttl: Option<u32>) -> bool {
+    matches!(ttl, None | Some(3600) | Some(86400) | Some(604800))
+}
+
+pub fn is_valid_reply_quote_text(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() != s.len() {
+        return false;
+    }
+    if s.chars().any(|c| c.is_control() && c != '\n') {
+        return false;
+    }
+    let count = s.chars().count();
+    (1..=300).contains(&count)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -41,6 +66,14 @@ pub struct AttachmentMetadata {
     pub size_bytes: u64,
     pub media_nonce: String,
     pub media_sha256: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_spoiler: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SystemNoticeEnvelope {
+    DisappearingTimerChanged { ttl_seconds: Option<u32> },
 }
 
 fn is_false(v: &bool) -> bool {
@@ -290,12 +323,20 @@ pub struct EncryptedMessageEnvelope {
     pub attachment: Option<AttachmentMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_message_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_quote_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_expires_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_forwarded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<PollDefinitionEnvelope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_preview: Option<LinkPreviewMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_notice: Option<SystemNoticeEnvelope>,
 }
 
 #[derive(Debug, Clone)]
@@ -441,6 +482,46 @@ pub fn verify_and_decrypt_message(
 
     let envelope = serde_json::from_slice::<EncryptedMessageEnvelope>(&plain)
         .map_err(|_| DecryptionStatus::VerificationFailed)?;
+    if let Some(att) = &envelope.attachment {
+        if att.is_spoiler && !is_inline_media_mime(&att.mime_type) {
+            return Err(DecryptionStatus::VerificationFailed);
+        }
+    }
+    if let Some(q) = &envelope.reply_quote_text {
+        if envelope.reply_to_message_id.is_none() || !is_valid_reply_quote_text(q) {
+            return Err(DecryptionStatus::VerificationFailed);
+        }
+    }
+    if let Some(r_exp) = envelope.reply_to_expires_at {
+        if envelope.reply_to_message_id.is_none() || r_exp.timestamp_subsec_nanos() != 0 {
+            return Err(DecryptionStatus::VerificationFailed);
+        }
+    }
+    if let Some(exp) = envelope.expires_at {
+        if exp.timestamp_subsec_nanos() != 0 {
+            return Err(DecryptionStatus::VerificationFailed);
+        }
+    }
+    if let Some(notice) = &envelope.system_notice {
+        let valid_ttl = match notice {
+            SystemNoticeEnvelope::DisappearingTimerChanged { ttl_seconds } => {
+                is_valid_disappearing_ttl(*ttl_seconds)
+            }
+        };
+        if !valid_ttl
+            || envelope.text.is_some()
+            || envelope.attachment.is_some()
+            || envelope.poll.is_some()
+            || envelope.link_preview.is_some()
+            || envelope.reply_to_message_id.is_some()
+            || envelope.reply_quote_text.is_some()
+            || envelope.reply_to_expires_at.is_some()
+            || envelope.expires_at.is_some()
+            || envelope.is_forwarded
+        {
+            return Err(DecryptionStatus::VerificationFailed);
+        }
+    }
     if let Some(poll) = &envelope.poll {
         if envelope.attachment.is_some() || !validate_poll_definition(poll) {
             return Err(DecryptionStatus::VerificationFailed);

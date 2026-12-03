@@ -10,9 +10,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::crypto::aead::{
-    encrypt_and_sign_message,
-    encrypt_media_attachment, verify_and_decrypt_message,
-    AttachmentMetadata, DecryptionStatus, EncryptedMessageEnvelope,
+    encrypt_and_sign_message, encrypt_media_attachment, verify_and_decrypt_message,
+    AttachmentMetadata, DecryptionStatus, EncryptedMessageEnvelope, SystemNoticeEnvelope,
 };
 use crate::crypto::keys::{generate_epoch_key, wrap_epoch_key_for_recipient};
 use crate::platform::clipboard::sanitize_download_filename;
@@ -26,9 +25,8 @@ use crate::supabase::{
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached, get_profiles_cached, refresh_taskbar_badge, resolve_avatar_url,
-    AppError, AppState, InitialConversationLoadDto, LinkPreviewDto,
-    MessageDto, MessageReplyPreviewDto, PinnedMessageDto,
-    SeenReceiptDto,
+    AppError, AppState, InitialConversationLoadDto, LinkPreviewDto, MessageDto,
+    MessageReplyPreviewDto, PinnedMessageDto, SeenReceiptDto, SystemNoticeDto,
 };
 
 pub mod bookmarks;
@@ -51,6 +49,102 @@ pub(super) fn to_fixed_32(bytes: &[u8]) -> Result<[u8; 32], AppError> {
     bytes
         .try_into()
         .map_err(|_| AppError::new("CRYPTO_ERROR", "Invalid 32-byte key"))
+}
+
+pub(crate) fn spoiler_media_label(mime_type: &str) -> &'static str {
+    match mime_type {
+        "video/mp4" | "video/webm" => "[Spoiler video]",
+        _ => "[Spoiler photo]",
+    }
+}
+
+pub(crate) fn compute_message_expires_at(
+    ttl_seconds: Option<i32>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let ttl = ttl_seconds?;
+    if ttl <= 0 {
+        return None;
+    }
+    DateTime::from_timestamp(now.timestamp() + i64::from(ttl), 0)
+}
+
+pub(crate) fn system_notice_to_dto(notice: &SystemNoticeEnvelope) -> SystemNoticeDto {
+    match notice {
+        SystemNoticeEnvelope::DisappearingTimerChanged { ttl_seconds } => {
+            SystemNoticeDto::DisappearingTimerChanged {
+                ttl_seconds: *ttl_seconds,
+            }
+        }
+    }
+}
+
+pub(crate) fn system_notice_preview(notice: &SystemNoticeEnvelope) -> String {
+    match notice {
+        SystemNoticeEnvelope::DisappearingTimerChanged { ttl_seconds: None } => {
+            "Disappearing messages turned off".to_string()
+        }
+        SystemNoticeEnvelope::DisappearingTimerChanged {
+            ttl_seconds: Some(3600),
+        } => "Disappearing messages set to 1h".to_string(),
+        SystemNoticeEnvelope::DisappearingTimerChanged {
+            ttl_seconds: Some(86400),
+        } => "Disappearing messages set to 24h".to_string(),
+        SystemNoticeEnvelope::DisappearingTimerChanged {
+            ttl_seconds: Some(604800),
+        } => "Disappearing messages set to 7d".to_string(),
+        SystemNoticeEnvelope::DisappearingTimerChanged {
+            ttl_seconds: Some(secs),
+        } => format!("Disappearing messages set to {secs}s"),
+    }
+}
+
+pub(crate) fn sanitize_and_validate_reply_quote(
+    raw: Option<String>,
+    has_reply: bool,
+) -> Result<Option<String>, AppError> {
+    let Some(raw_text) = raw else {
+        return Ok(None);
+    };
+    if !has_reply {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Quoted excerpt requires a reply target message.",
+        ));
+    }
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Quoted excerpt cannot be empty.",
+        ));
+    }
+    if trimmed.chars().count() > 300 || !crate::crypto::aead::is_valid_reply_quote_text(trimmed) {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Quoted excerpt must be 1 to 300 characters without invalid control characters.",
+        ));
+    }
+    let masked = super::spoiler::mask_spoilers(trimmed);
+    let final_masked = if masked.chars().count() > 300 {
+        let truncated: String = masked.chars().take(299).collect();
+        format!("{truncated}…")
+    } else {
+        masked
+    };
+    if !crate::crypto::aead::is_valid_reply_quote_text(&final_masked) {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Quoted excerpt contains invalid content.",
+        ));
+    }
+    Ok(Some(final_masked))
+}
+
+fn verified_reply_quote(raw_quote: Option<&str>) -> Option<String> {
+    raw_quote
+        .map(super::spoiler::mask_spoilers)
+        .filter(|q| crate::crypto::aead::is_valid_reply_quote_text(q))
 }
 
 /// Atomically rotates the group epoch key if a prior voluntary leave flagged `needs_rekey`.
@@ -154,6 +248,8 @@ async fn resolve_reply_preview(
     state: &AppState,
     row: &MessageRow,
     parent_id: Uuid,
+    reply_quote_text: Option<&str>,
+    reply_to_expires_at: Option<DateTime<Utc>>,
 ) -> Result<MessageReplyPreviewDto, ()> {
     if parent_id == row.id {
         return Err(());
@@ -164,14 +260,21 @@ async fn resolve_reply_preview(
         .get_message(&sess.supabase_access_token, parent_id)
         .await
     else {
+        let missing_status = if reply_to_expires_at.is_some_and(|exp| exp <= Utc::now()) {
+            DecryptionStatus::Expired
+        } else {
+            DecryptionStatus::VerificationFailed
+        };
         return Ok(MessageReplyPreviewDto {
             message_id: parent_id.to_string(),
             sender_id: String::new(),
             sender_display_name: "Unknown".to_string(),
-            status: DecryptionStatus::VerificationFailed,
+            status: missing_status,
             text: None,
+            quoted_text: None,
             has_attachment: false,
             attachment_mime: None,
+            attachment_is_spoiler: false,
             is_edited: false,
         });
     };
@@ -192,8 +295,10 @@ async fn resolve_reply_preview(
             sender_display_name,
             status: DecryptionStatus::Removed,
             text: None,
+            quoted_text: None,
             has_attachment: false,
             attachment_mime: None,
+            attachment_is_spoiler: false,
             is_edited: parent_row.is_edited,
         });
     }
@@ -204,8 +309,10 @@ async fn resolve_reply_preview(
         sender_display_name: sender_display_name.clone(),
         status: DecryptionStatus::VerificationFailed,
         text: None,
+        quoted_text: None,
         has_attachment: false,
         attachment_mime: None,
+        attachment_is_spoiler: false,
         is_edited: parent_row.is_edited,
     };
 
@@ -236,19 +343,40 @@ async fn resolve_reply_preview(
         c,
         s,
     ) {
-        Ok(env) => Ok(MessageReplyPreviewDto {
-            message_id: parent_id.to_string(),
-            sender_id: parent_row.sender_id.to_string(),
-            sender_display_name,
-            status: DecryptionStatus::Verified,
-            text: env
-                .text
-                .map(|t| super::spoiler::mask_spoilers(&t))
-                .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
-            has_attachment: env.attachment.is_some(),
-            attachment_mime: env.attachment.map(|a| a.mime_type),
-            is_edited: parent_row.is_edited,
-        }),
+        Ok(env) => {
+            if env.expires_at != parent_row.expires_at {
+                return Ok(failed_preview);
+            }
+            if parent_row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
+                return Ok(MessageReplyPreviewDto {
+                    message_id: parent_id.to_string(),
+                    sender_id: parent_row.sender_id.to_string(),
+                    sender_display_name,
+                    status: DecryptionStatus::Expired,
+                    text: None,
+                    quoted_text: None,
+                    has_attachment: false,
+                    attachment_mime: None,
+                    attachment_is_spoiler: false,
+                    is_edited: parent_row.is_edited,
+                });
+            }
+            Ok(MessageReplyPreviewDto {
+                message_id: parent_id.to_string(),
+                sender_id: parent_row.sender_id.to_string(),
+                sender_display_name,
+                status: DecryptionStatus::Verified,
+                text: env
+                    .text
+                    .map(|t| super::spoiler::mask_spoilers(&t))
+                    .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
+                quoted_text: verified_reply_quote(reply_quote_text),
+                has_attachment: env.attachment.is_some(),
+                attachment_is_spoiler: env.attachment.as_ref().is_some_and(|a| a.is_spoiler),
+                attachment_mime: env.attachment.map(|a| a.mime_type),
+                is_edited: parent_row.is_edited,
+            })
+        }
         Err(_) => Ok(failed_preview),
     }
 }
@@ -348,6 +476,8 @@ async fn decrypt_message_row_with_context(
             reactions: Vec::new(),
             poll: None,
             link_preview: None,
+            expires_at: None,
+            system_notice: None,
         });
     }
 
@@ -375,8 +505,8 @@ async fn decrypt_message_row_with_context(
         ciphertext,
         signature,
     ) {
-        Ok(env) => env,
-        Err(_) => {
+        Ok(env) if env.expires_at == row.expires_at => env,
+        _ => {
             return Ok(failed_message_dto(
                 row,
                 sender.username,
@@ -388,7 +518,15 @@ async fn decrypt_message_row_with_context(
     };
 
     let reply_to = if let Some(parent_id) = envelope.reply_to_message_id {
-        match resolve_reply_preview(state, &row, parent_id).await {
+        match resolve_reply_preview(
+            state,
+            &row,
+            parent_id,
+            envelope.reply_quote_text.as_deref(),
+            envelope.reply_to_expires_at,
+        )
+        .await
+        {
             Ok(preview) => Some(preview),
             Err(()) => {
                 return Ok(failed_message_dto(
@@ -423,6 +561,7 @@ async fn decrypt_message_row_with_context(
                 epoch: row.epoch,
                 media_object_path: obj_path.clone(),
                 attachment: att_meta.clone(),
+                expires_at: envelope.expires_at,
             },
         );
 
@@ -496,6 +635,8 @@ async fn decrypt_message_row_with_context(
         reactions: Vec::new(),
         poll: poll_dto,
         link_preview: envelope.link_preview.map(to_link_preview_dto),
+        expires_at: envelope.expires_at,
+        system_notice: envelope.system_notice.as_ref().map(system_notice_to_dto),
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)
@@ -533,6 +674,8 @@ fn failed_message_dto(
         reactions: Vec::new(),
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     }
 }
 
@@ -655,11 +798,14 @@ pub(super) fn decrypt_envelope_in_memory(
         signature,
     )
     .ok()
+    .filter(|env| env.expires_at == row.expires_at)
 }
 
 fn build_reply_preview_from_parent(
     parent_row: &MessageRow,
     parent_env: Option<&EncryptedMessageEnvelope>,
+    reply_quote_text: Option<&str>,
+    reply_to_expires_at: Option<DateTime<Utc>>,
     profiles: &HashMap<Uuid, crate::supabase::ProfileRow>,
 ) -> MessageReplyPreviewDto {
     let sender_display_name = profiles
@@ -673,34 +819,60 @@ fn build_reply_preview_from_parent(
             sender_display_name,
             status: DecryptionStatus::Removed,
             text: None,
+            quoted_text: None,
             has_attachment: false,
             attachment_mime: None,
+            attachment_is_spoiler: false,
             is_edited: parent_row.is_edited,
         };
     }
     match parent_env {
-        Some(env) => MessageReplyPreviewDto {
-            message_id: parent_row.id.to_string(),
-            sender_id: parent_row.sender_id.to_string(),
-            sender_display_name,
-            status: DecryptionStatus::Verified,
-            text: env
-                .text
-                .as_deref()
-                .map(super::spoiler::mask_spoilers)
-                .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
-            has_attachment: env.attachment.is_some(),
-            attachment_mime: env.attachment.as_ref().map(|a| a.mime_type.clone()),
-            is_edited: parent_row.is_edited,
-        },
-        None => MessageReplyPreviewDto {
+        Some(env)
+            if env.expires_at == parent_row.expires_at
+                && (reply_to_expires_at.is_none() || parent_row.expires_at == reply_to_expires_at) =>
+        {
+            if parent_row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
+                MessageReplyPreviewDto {
+                    message_id: parent_row.id.to_string(),
+                    sender_id: parent_row.sender_id.to_string(),
+                    sender_display_name,
+                    status: DecryptionStatus::Expired,
+                    text: None,
+                    quoted_text: None,
+                    has_attachment: false,
+                    attachment_mime: None,
+                    attachment_is_spoiler: false,
+                    is_edited: parent_row.is_edited,
+                }
+            } else {
+                MessageReplyPreviewDto {
+                    message_id: parent_row.id.to_string(),
+                    sender_id: parent_row.sender_id.to_string(),
+                    sender_display_name,
+                    status: DecryptionStatus::Verified,
+                    text: env
+                        .text
+                        .as_deref()
+                        .map(super::spoiler::mask_spoilers)
+                        .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
+                    quoted_text: verified_reply_quote(reply_quote_text),
+                    has_attachment: env.attachment.is_some(),
+                    attachment_mime: env.attachment.as_ref().map(|a| a.mime_type.clone()),
+                    attachment_is_spoiler: env.attachment.as_ref().is_some_and(|a| a.is_spoiler),
+                    is_edited: parent_row.is_edited,
+                }
+            }
+        }
+        _ => MessageReplyPreviewDto {
             message_id: parent_row.id.to_string(),
             sender_id: parent_row.sender_id.to_string(),
             sender_display_name,
             status: DecryptionStatus::VerificationFailed,
             text: None,
+            quoted_text: None,
             has_attachment: false,
             attachment_mime: None,
+            attachment_is_spoiler: false,
             is_edited: parent_row.is_edited,
         },
     }
@@ -932,6 +1104,8 @@ pub(super) async fn hydrate_messages_batched(
                 reactions: Vec::new(),
                 poll: None,
                 link_preview: None,
+                expires_at: None,
+                system_notice: None,
             });
             continue;
         }
@@ -971,18 +1145,30 @@ pub(super) async fn hydrate_messages_batched(
                     Some(build_reply_preview_from_parent(
                         p_row,
                         p_env.as_ref(),
+                        envelope.reply_quote_text.as_deref(),
+                        envelope.reply_to_expires_at,
                         &profiles,
                     ))
                 }
             } else {
+                let missing_status = if envelope
+                    .reply_to_expires_at
+                    .is_some_and(|exp| exp <= Utc::now())
+                {
+                    DecryptionStatus::Expired
+                } else {
+                    DecryptionStatus::VerificationFailed
+                };
                 Some(MessageReplyPreviewDto {
                     message_id: parent_id.to_string(),
                     sender_id: String::new(),
                     sender_display_name: "Unknown".to_string(),
-                    status: DecryptionStatus::VerificationFailed,
+                    status: missing_status,
                     text: None,
+                    quoted_text: None,
                     has_attachment: false,
                     attachment_mime: None,
+                    attachment_is_spoiler: false,
                     is_edited: false,
                 })
             }
@@ -1013,6 +1199,7 @@ pub(super) async fn hydrate_messages_batched(
                     epoch: row.epoch,
                     media_object_path: obj_path.clone(),
                     attachment: att_meta.clone(),
+                    expires_at: envelope.expires_at,
                 },
             );
             attachment_dto = Some(build_attachment_dto(row.conversation_id, row.id, att_meta));
@@ -1048,6 +1235,8 @@ pub(super) async fn hydrate_messages_batched(
             reactions: reactions_map.remove(&row.id).unwrap_or_default(),
             poll: polls_map.remove(&row.id),
             link_preview: envelope.link_preview.map(to_link_preview_dto),
+            expires_at: envelope.expires_at,
+            system_notice: envelope.system_notice.as_ref().map(system_notice_to_dto),
         });
     }
 
@@ -1304,6 +1493,32 @@ pub async fn message_send_with_preview_core(
     pasted_attachment: Option<PastedAttachmentInput>,
     link_preview: Option<LinkPreviewDto>,
 ) -> Result<MessageDto, AppError> {
+    message_send_with_options_core(
+        state,
+        conversation_id,
+        text,
+        attachment_path,
+        reply_to_message_id,
+        pasted_attachment,
+        link_preview,
+        None,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn message_send_with_options_core(
+    state: &AppState,
+    conversation_id: &str,
+    text: Option<String>,
+    attachment_path: Option<String>,
+    reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
+    reply_quote_text: Option<String>,
+    attachment_is_spoiler: bool,
+) -> Result<MessageDto, AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
@@ -1315,6 +1530,14 @@ pub async fn message_send_with_preview_core(
         ),
         _ => None,
     };
+    let sanitized_reply_quote = sanitize_and_validate_reply_quote(reply_quote_text, reply_uuid.is_some())?;
+
+    if attachment_is_spoiler && attachment_path.is_none() && pasted_attachment.is_none() {
+        return Err(AppError::new(
+            "VALIDATION_ERROR",
+            "Spoiler flag requires a photo or video attachment.",
+        ));
+    }
 
     if attachment_path.is_some() && pasted_attachment.is_some() {
         return Err(AppError::new(
@@ -1342,6 +1565,8 @@ pub async fn message_send_with_preview_core(
         ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
 
     let msg_id = Uuid::new_v4();
+    let msg_expires_at = compute_message_expires_at(conv.disappearing_ttl_seconds, Utc::now());
+    let mut reply_to_expires_at = None;
 
     let reply_preview = if let Some(parent_id) = reply_uuid {
         if parent_id == msg_id {
@@ -1364,6 +1589,12 @@ pub async fn message_send_with_preview_core(
             return Err(AppError::new(
                 "MESSAGE_REMOVED",
                 "Cannot reply to a removed message.",
+            ));
+        }
+        if parent_row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
+            return Err(AppError::new(
+                "MESSAGE_EXPIRED",
+                "Cannot reply to an expired message.",
             ));
         }
         let (Some(n), Some(c), Some(s)) = (
@@ -1400,13 +1631,28 @@ pub async fn message_send_with_preview_core(
                 "Cannot reply to an unverified message.",
             )
         })?;
+        if parent_env.expires_at != parent_row.expires_at {
+            return Err(AppError::new(
+                "VERIFICATION_FAILED",
+                "Cannot reply to an unverified message.",
+            ));
+        }
+        if parent_env.system_notice.is_some() {
+            return Err(AppError::new(
+                "INVALID_STATE",
+                "Cannot reply to a system notice.",
+            ));
+        }
+        reply_to_expires_at = parent_row.expires_at;
         Some(MessageReplyPreviewDto {
             message_id: parent_id.to_string(),
             sender_id: parent_row.sender_id.to_string(),
             sender_display_name: parent_sender.display_name,
             status: DecryptionStatus::Verified,
             text: parent_env.text.as_deref().map(super::spoiler::mask_spoilers),
+            quoted_text: sanitized_reply_quote.clone(),
             has_attachment: parent_env.attachment.is_some(),
+            attachment_is_spoiler: parent_env.attachment.as_ref().is_some_and(|a| a.is_spoiler),
             attachment_mime: parent_env.attachment.map(|a| a.mime_type),
             is_edited: parent_row.is_edited,
         })
@@ -1529,6 +1775,12 @@ pub async fn message_send_with_preview_core(
     };
 
     if let Some((mime_type, file_name, size_bytes, raw_bytes, enc_media)) = prepared_media {
+        if attachment_is_spoiler && !is_inline_media_mime(&mime_type) {
+            return Err(AppError::new(
+                "VALIDATION_ERROR",
+                "Only photos and videos can be marked as spoilers.",
+            ));
+        }
         let obj_path = format!("{cid}/{msg_id}.enc");
         state
             .supabase
@@ -1543,7 +1795,7 @@ pub async fn message_send_with_preview_core(
 
         state
             .media_cache
-            .insert(cid, msg_id, mime_type.to_string(), raw_bytes);
+            .insert_with_expiry(cid, msg_id, mime_type.to_string(), raw_bytes, msg_expires_at);
 
         attachment_meta = Some(AttachmentMetadata {
             mime_type: mime_type.to_string(),
@@ -1551,6 +1803,7 @@ pub async fn message_send_with_preview_core(
             size_bytes,
             media_nonce: B64.encode(enc_media.media_nonce),
             media_sha256: B64.encode(enc_media.media_sha256),
+            is_spoiler: attachment_is_spoiler,
         });
         media_object_path = Some(obj_path);
     }
@@ -1563,9 +1816,13 @@ pub async fn message_send_with_preview_core(
         text: trimmed_text.clone(),
         attachment: attachment_meta.clone(),
         reply_to_message_id: reply_uuid,
+        reply_quote_text: sanitized_reply_quote,
+        reply_to_expires_at,
         is_forwarded: false,
         poll: None,
         link_preview: validated_preview.clone(),
+        expires_at: msg_expires_at,
+        system_notice: None,
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -1590,6 +1847,7 @@ pub async fn message_send_with_preview_core(
         edited_at: None,
         is_removed: false,
         removed_at: None,
+        expires_at: envelope.expires_at,
         created_at: Utc::now(),
     };
 
@@ -1614,6 +1872,7 @@ pub async fn message_send_with_preview_core(
                 epoch: active_epoch,
                 media_object_path: obj_path,
                 attachment: att_meta.clone(),
+                expires_at: msg_expires_at,
             },
         );
         Some(build_attachment_dto(cid, msg_id, &att_meta))
@@ -1657,6 +1916,8 @@ pub async fn message_send_with_preview_core(
         reactions: Vec::new(),
         poll: None,
         link_preview: envelope.link_preview.map(to_link_preview_dto),
+        expires_at: envelope.expires_at,
+        system_notice: envelope.system_notice.as_ref().map(system_notice_to_dto),
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)
@@ -1724,6 +1985,24 @@ pub async fn message_edit_core(
         )
     })?;
 
+    if existing_envelope.expires_at != existing.expires_at {
+        return Err(AppError::new(
+            "VERIFICATION_FAILED",
+            "Cannot edit a message that fails integrity verification.",
+        ));
+    }
+    if existing.expires_at.is_some_and(|exp| exp <= Utc::now()) {
+        return Err(AppError::new(
+            "MESSAGE_EXPIRED",
+            "Expired messages cannot be edited.",
+        ));
+    }
+    if existing_envelope.system_notice.is_some() {
+        return Err(AppError::new(
+            "INVALID_STATE",
+            "System notices cannot be edited.",
+        ));
+    }
     if existing_envelope.poll.is_some() {
         return Err(AppError::new("INVALID_STATE", "Polls cannot be edited."));
     }
@@ -1756,9 +2035,13 @@ pub async fn message_edit_core(
         text: Some(trimmed),
         attachment: existing_envelope.attachment,
         reply_to_message_id: existing_envelope.reply_to_message_id,
+        reply_quote_text: existing_envelope.reply_quote_text,
+        reply_to_expires_at: existing_envelope.reply_to_expires_at,
         is_forwarded: existing_envelope.is_forwarded,
         poll: None,
         link_preview: next_link_preview,
+        expires_at: existing_envelope.expires_at,
+        system_notice: None,
     };
     let enc = encrypt_and_sign_message(
         existing.conversation_id,
@@ -1865,6 +2148,8 @@ pub async fn message_remove_core(
         reactions: Vec::new(),
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     })
 }
 
@@ -2168,6 +2453,24 @@ pub async fn message_forward_core(
             )
         })?;
 
+        if env.expires_at != row.expires_at {
+            return Err(AppError::new(
+                "VERIFICATION_FAILED",
+                "Cannot forward a message that fails integrity verification.",
+            ));
+        }
+        if row.expires_at.is_some_and(|exp| exp <= Utc::now()) {
+            return Err(AppError::new(
+                "MESSAGE_EXPIRED",
+                "Expired messages cannot be forwarded.",
+            ));
+        }
+        if env.system_notice.is_some() {
+            return Err(AppError::new(
+                "INVALID_STATE",
+                "System notices cannot be forwarded.",
+            ));
+        }
         if env.poll.is_some() {
             return Err(AppError::new("INVALID_STATE", "Polls cannot be forwarded."));
         }
@@ -2203,6 +2506,8 @@ pub async fn message_forward_core(
     let mut out_dtos = Vec::with_capacity(verified_items.len());
     for item in verified_items {
         let new_mid = Uuid::new_v4();
+        let fwd_expires_at =
+            compute_message_expires_at(target_conv.disappearing_ttl_seconds, Utc::now());
         let mut new_att_meta: Option<AttachmentMetadata> = None;
         let mut new_media_path: Option<String> = None;
 
@@ -2226,11 +2531,12 @@ pub async fn message_forward_core(
                     enc_media.ciphertext,
                 )
                 .await?;
-            state.media_cache.insert(
+            state.media_cache.insert_with_expiry(
                 target_cid,
                 new_mid,
                 orig_meta.mime_type.clone(),
                 raw_bytes,
+                fwd_expires_at,
             );
             new_att_meta = Some(AttachmentMetadata {
                 mime_type: orig_meta.mime_type,
@@ -2238,6 +2544,7 @@ pub async fn message_forward_core(
                 size_bytes: orig_meta.size_bytes,
                 media_nonce: B64.encode(enc_media.media_nonce),
                 media_sha256: B64.encode(enc_media.media_sha256),
+                is_spoiler: orig_meta.is_spoiler,
             });
             new_media_path = Some(obj_path);
         }
@@ -2246,9 +2553,13 @@ pub async fn message_forward_core(
             text: item.text.clone(),
             attachment: new_att_meta.clone(),
             reply_to_message_id: None,
+            reply_quote_text: None,
+            reply_to_expires_at: None,
             is_forwarded: true,
             poll: None,
             link_preview: None,
+            expires_at: fwd_expires_at,
+            system_notice: None,
         };
         let enc_msg = encrypt_and_sign_message(
             target_cid,
@@ -2273,6 +2584,7 @@ pub async fn message_forward_core(
             edited_at: None,
             is_removed: false,
             removed_at: None,
+            expires_at: env.expires_at,
             created_at: Utc::now(),
         };
         let inserted = state
@@ -2293,6 +2605,7 @@ pub async fn message_forward_core(
                     epoch: target_epoch,
                     media_object_path: obj_path,
                     attachment: att_meta.clone(),
+                    expires_at: fwd_expires_at,
                 },
             );
             Some(build_attachment_dto(target_cid, new_mid, &att_meta))
@@ -2325,6 +2638,8 @@ pub async fn message_forward_core(
             reactions: Vec::new(),
             poll: None,
             link_preview: None,
+            expires_at: fwd_expires_at,
+            system_notice: None,
         };
         state.search_index.upsert_dto(&dto);
         out_dtos.push(dto);
@@ -2359,8 +2674,10 @@ pub async fn message_send<R: Runtime>(
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
     link_preview: Option<LinkPreviewDto>,
+    reply_quote_text: Option<String>,
+    attachment_is_spoiler: Option<bool>,
 ) -> Result<MessageDto, AppError> {
-    let dto = message_send_with_preview_core(
+    let dto = message_send_with_options_core(
         &state,
         &conversation_id,
         text,
@@ -2368,6 +2685,8 @@ pub async fn message_send<R: Runtime>(
         reply_to_message_id,
         pasted_attachment,
         link_preview,
+        reply_quote_text,
+        attachment_is_spoiler.unwrap_or(false),
     )
     .await?;
     let _ = app.emit("realtime:message_upsert", &dto);

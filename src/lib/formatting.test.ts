@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatDisappearingTimerLabel,
   formatLastActiveLabel,
+  formatRemainingExpiryLabel,
   isJumboEmojiMessage,
   maskSpoilersInText,
   messageMentionsAll,
@@ -146,5 +148,23 @@ describe("inline spoiler grammar", () => {
       { type: "text", text: "`||literal||` " },
       { type: "spoiler", text: "hidden" },
     ]);
+  });
+});
+
+describe("disappearing timer formatting helpers", () => {
+  it("formats disappearing timer TTL badges and remaining message expiry labels", () => {
+    expect(formatDisappearingTimerLabel(null)).toBeNull();
+    expect(formatDisappearingTimerLabel(undefined)).toBeNull();
+    expect(formatDisappearingTimerLabel(3600)).toBe("1h");
+    expect(formatDisappearingTimerLabel(86400)).toBe("24h");
+    expect(formatDisappearingTimerLabel(604800)).toBe("7d");
+
+    const now = new Date("2026-12-03T12:00:00Z");
+    expect(formatRemainingExpiryLabel(null, now)).toBeNull();
+    expect(formatRemainingExpiryLabel("2026-12-03T11:59:59Z", now)).toBe("Expiring...");
+    expect(formatRemainingExpiryLabel("2026-12-03T12:00:45Z", now)).toBe("45s left");
+    expect(formatRemainingExpiryLabel("2026-12-03T12:42:00Z", now)).toBe("42m left");
+    expect(formatRemainingExpiryLabel("2026-12-03T15:30:00Z", now)).toBe("3h 30m left");
+    expect(formatRemainingExpiryLabel("2026-12-06T12:00:00Z", now)).toBe("3d left");
   });
 });

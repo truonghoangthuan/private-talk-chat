@@ -525,6 +525,7 @@ async fn us3_composite_cursor_pagination_handles_same_millisecond_messages_witho
                 edited_at: None,
                 is_removed: true,
                 removed_at: Some(same_ts),
+                expires_at: None,
                 created_at: same_ts,
             });
         }
@@ -656,7 +657,10 @@ fn us4_search_index_with_limits_evicts_oldest_and_respects_byte_cap() {
             message_id: mid,
             conversation_id: cid,
             sender_id: sid,
+            sender_username: "alice".into(),
+            sender_username_lower: "alice".into(),
             sender_display_name: "Alice".into(),
+            sender_display_name_lower: "alice".into(),
             created_at: Utc::now(),
             text_lower: Zeroizing::new(text.to_lowercase()),
             text: Zeroizing::new(text),
@@ -666,6 +670,8 @@ fn us4_search_index_with_limits_evicts_oldest_and_respects_byte_cap() {
             attachment_mime_type: None,
             attachment_size_bytes: None,
             attachment_is_executable: false,
+            attachment_is_spoiler: false,
+            expires_at: None,
             extracted_urls: Vec::new(),
         });
     }
@@ -736,9 +742,13 @@ async fn us4_global_search_caps_at_200_and_message_remove_returns_wiped_dto() {
                 text: Some(text),
                 attachment: None,
                 reply_to_message_id: None,
+                reply_quote_text: None,
+                reply_to_expires_at: None,
                 is_forwarded: false,
                 poll: None,
                 link_preview: None,
+                expires_at: None,
+                system_notice: None,
             };
             let enc = encrypt_and_sign_message(
                 cid,
@@ -762,6 +772,7 @@ async fn us4_global_search_caps_at_200_and_message_remove_returns_wiped_dto() {
                 edited_at: None,
                 is_removed: false,
                 removed_at: None,
+                expires_at: None,
                 created_at: base_ts + Duration::seconds(i as i64),
             });
         }

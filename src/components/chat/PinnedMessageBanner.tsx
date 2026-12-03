@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Pin } from "lucide-react";
 import type { PinnedMessageDto } from "../../lib/types";
-import { maskSpoilersInText } from "../../lib/formatting";
+import { formatSpoilerMediaLabel, maskSpoilersInText } from "../../lib/formatting";
 import { resolveUserDisplayName } from "../../lib/conversations";
 
 interface PinnedMessageBannerProps {
@@ -21,7 +21,9 @@ function formatPinPreview(pin: PinnedMessageDto): string {
     return `Poll: ${message.poll.question}`;
   }
   if (message.attachment) {
-    return `[${message.attachment.file_name}]`;
+    return message.attachment.is_spoiler
+      ? formatSpoilerMediaLabel(message.attachment.mime_type)
+      : `[${message.attachment.file_name}]`;
   }
   return "Encrypted message";
 }

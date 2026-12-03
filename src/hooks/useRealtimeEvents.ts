@@ -56,6 +56,10 @@ interface UseRealtimeEventsOptions {
     timed_mutes: Record<string, TimedMuteDto>;
     archived_conversation_ids: string[];
   }) => void;
+  onMessagesExpired?: (payload: {
+    conversation_id: string;
+    message_ids: string[];
+  }) => void;
 }
 
 const MAX_COUNTED_UNREAD_IDS = 500;
@@ -85,6 +89,7 @@ export function useRealtimeEvents({
   isViewingHistoricalRef,
   onHistoricalNewMessage,
   onConversationOrganizationUpdated,
+  onMessagesExpired,
 }: UseRealtimeEventsOptions) {
   const countedUnreadIdsRef = useRef<Set<string>>(new Set());
 
@@ -251,6 +256,9 @@ export function useRealtimeEvents({
       }),
       tauriClient.onConversationOrganizationUpdated((payload) => {
         onConversationOrganizationUpdated?.(payload);
+      }),
+      tauriClient.onMessagesExpired((payload) => {
+        onMessagesExpired?.(payload);
       }),
     ]);
 

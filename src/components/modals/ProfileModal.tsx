@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import { resolveUserDisplayName } from "../../lib/conversations";
+import { resolveQuickReactionEmojis, updateQuickReactionSlot } from "../../lib/reactions";
+import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import type {
   BlockedUserDto,
   DesktopPreferencesDto,
@@ -59,6 +61,8 @@ interface ProfileModalProps {
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
   onLogout?: () => void;
+  quickReactionEmojis?: string[];
+  onSetQuickReactions?: (emojis: string[] | null) => Promise<void>;
   onClose: () => void;
   onSave: (displayName?: string, avatarFilePath?: string) => Promise<void>;
 }
@@ -80,6 +84,8 @@ export function ProfileModal({
   onCheckUpdate,
   onInstallUpdate,
   onLogout,
+  quickReactionEmojis,
+  onSetQuickReactions,
   onClose,
   onSave,
 }: ProfileModalProps) {
@@ -101,6 +107,9 @@ export function ProfileModal({
   const [recBusy, setRecBusy] = useState(false);
   const [recMsg, setRecMsg] = useState<string | null>(null);
   const [confirmRegenerate, setConfirmRegenerate] = useState(false);
+  const [editingReactionSlot, setEditingReactionSlot] = useState<number | null>(null);
+  const [reactionPrefsBusy, setReactionPrefsBusy] = useState(false);
+  const [reactionPrefsError, setReactionPrefsError] = useState<string | null>(null);
 
   useEffect(() => {
     tauriClient
@@ -364,6 +373,89 @@ export function ProfileModal({
               </button>
             </div>
           </div>
+
+          {onSetQuickReactions && (
+            <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2 relative">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold">Quick Reactions</h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Customize the 6 hover reaction shortcuts (stored locally in DPAPI)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={reactionPrefsBusy}
+                  onClick={async () => {
+                    setEditingReactionSlot(null);
+                    setReactionPrefsError(null);
+                    setReactionPrefsBusy(true);
+                    try {
+                      await onSetQuickReactions(null);
+                    } catch (err) {
+                      setReactionPrefsError(extractErrorMessage(err));
+                    } finally {
+                      setReactionPrefsBusy(false);
+                    }
+                  }}
+                  className="px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                >
+                  Reset to defaults
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {resolveQuickReactionEmojis(quickReactionEmojis).map((emoji, slotIdx) => (
+                  <button
+                    key={slotIdx}
+                    type="button"
+                    disabled={reactionPrefsBusy}
+                    onClick={() =>
+                      setEditingReactionSlot((cur) => (cur === slotIdx ? null : slotIdx))
+                    }
+                    aria-label={`Quick reaction slot ${slotIdx + 1}: ${emoji}`}
+                    aria-pressed={editingReactionSlot === slotIdx}
+                    className={`w-9 h-9 rounded-xl border text-base flex items-center justify-center transition-colors ${
+                      editingReactionSlot === slotIdx
+                        ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/15"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              {editingReactionSlot !== null && (
+                <div className="relative z-20 pt-1">
+                  <EmojiPickerPopover
+                    onSelect={async (emoji) => {
+                      const next = updateQuickReactionSlot(
+                        resolveQuickReactionEmojis(quickReactionEmojis),
+                        editingReactionSlot,
+                        emoji
+                      );
+                      setEditingReactionSlot(null);
+                      setReactionPrefsError(null);
+                      setReactionPrefsBusy(true);
+                      try {
+                        await onSetQuickReactions(next);
+                      } catch (err) {
+                        setReactionPrefsError(extractErrorMessage(err));
+                      } finally {
+                        setReactionPrefsBusy(false);
+                      }
+                    }}
+                    onClose={() => setEditingReactionSlot(null)}
+                    align="left"
+                  />
+                </div>
+              )}
+              {reactionPrefsError && (
+                <p className="text-[11px] text-[#EF4444]" role="alert">
+                  {reactionPrefsError}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         {desktopPreferences && onUpdateDesktopPreferences && (

@@ -357,13 +357,18 @@ pub async fn poll_create_core(
     let (active_epoch, epoch_key) = ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
 
     let msg_id = Uuid::new_v4();
+    let msg_expires_at = super::compute_message_expires_at(conv.disappearing_ttl_seconds, Utc::now());
     let envelope = EncryptedMessageEnvelope {
         text: None,
         attachment: None,
         reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: Some(poll_def.clone()),
         link_preview: None,
+        expires_at: msg_expires_at,
+        system_notice: None,
     };
     let enc_msg = encrypt_and_sign_message(
         cid,
@@ -392,6 +397,7 @@ pub async fn poll_create_core(
                 edited_at: None,
                 is_removed: false,
                 removed_at: None,
+                expires_at: msg_expires_at,
                 created_at: Utc::now(),
             },
         )
@@ -429,6 +435,8 @@ pub async fn poll_create_core(
         reactions: Vec::new(),
         poll: Some(build_empty_poll_state(&poll_def)),
         link_preview: None,
+        expires_at: msg_expires_at,
+        system_notice: None,
     };
     state.search_index.upsert_dto(&dto);
     Ok(dto)

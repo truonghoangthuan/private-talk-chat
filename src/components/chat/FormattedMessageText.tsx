@@ -176,6 +176,8 @@ export function SpoilerSpan({
     <button
       type="button"
       data-no-dblclick-reply="true"
+      data-spoiler-masked={revealed ? undefined : "true"}
+      data-spoiler-revealed={revealed ? "true" : undefined}
       aria-pressed={revealed}
       aria-label={revealed ? "Hide spoiler" : "Reveal spoiler"}
       onClick={(e) => {

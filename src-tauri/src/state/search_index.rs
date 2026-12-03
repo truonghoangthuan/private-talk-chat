@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, Utc};
 use lru::LruCache;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -89,7 +89,10 @@ pub struct IndexedMessage {
     pub message_id: Uuid,
     pub conversation_id: Uuid,
     pub sender_id: Uuid,
+    pub sender_username: String,
+    pub sender_username_lower: String,
     pub sender_display_name: String,
+    pub sender_display_name_lower: String,
     pub created_at: DateTime<Utc>,
     pub text: Zeroizing<String>,
     pub text_lower: Zeroizing<String>,
@@ -99,6 +102,8 @@ pub struct IndexedMessage {
     pub attachment_mime_type: Option<String>,
     pub attachment_size_bytes: Option<u64>,
     pub attachment_is_executable: bool,
+    pub attachment_is_spoiler: bool,
+    pub expires_at: Option<DateTime<Utc>>,
     pub extracted_urls: Vec<Zeroizing<String>>,
 }
 
@@ -110,9 +115,146 @@ impl IndexedMessage {
             + self.file_name_lower.as_ref().map_or(0, |s| s.len())
             + self.attachment_mime_type.as_ref().map_or(0, |s| s.len())
             + self.extracted_urls.iter().map(|u| u.len()).sum::<usize>()
+            + self.sender_username.len()
+            + self.sender_username_lower.len()
             + self.sender_display_name.len()
+            + self.sender_display_name_lower.len()
             + 128
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedSearchQuery {
+    pub free_text: String,
+    pub from_filters: Vec<String>,
+    pub has_file: bool,
+    pub has_media: bool,
+    pub has_link: bool,
+    pub on_date: Option<NaiveDate>,
+    pub after_date: Option<NaiveDate>,
+    pub before_date: Option<NaiveDate>,
+    pub invalid_filters: Vec<String>,
+}
+
+impl ParsedSearchQuery {
+    pub fn has_any_valid_filter(&self) -> bool {
+        !self.from_filters.is_empty()
+            || self.has_file
+            || self.has_media
+            || self.has_link
+            || self.on_date.is_some()
+            || self.after_date.is_some()
+            || self.before_date.is_some()
+    }
+}
+
+fn tokenize_search_input(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+
+    for ch in raw.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            current.push(ch);
+            continue;
+        }
+        if ch.is_whitespace() && !in_quotes {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn strip_outer_quotes(s: &str) -> &str {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        &trimmed[1..trimmed.len() - 1]
+    } else if let Some(rest) = trimmed.strip_prefix('"') {
+        rest
+    } else {
+        trimmed
+    }
+}
+
+fn parse_strict_ymd(raw: &str) -> Option<NaiveDate> {
+    let val = strip_outer_quotes(raw).trim();
+    if val.len() != 10 {
+        return None;
+    }
+    NaiveDate::parse_from_str(val, "%Y-%m-%d").ok()
+}
+
+pub fn parse_search_query(query: &str) -> ParsedSearchQuery {
+    let mut parsed = ParsedSearchQuery::default();
+    let mut free_tokens: Vec<String> = Vec::new();
+
+    for token in tokenize_search_input(query) {
+        if let Some((raw_key, raw_val)) = token.split_once(':') {
+            let key = raw_key.to_ascii_lowercase();
+            match key.as_str() {
+                "from" => {
+                    let val = strip_outer_quotes(raw_val)
+                        .trim()
+                        .trim_start_matches('@')
+                        .trim()
+                        .to_lowercase();
+                    if val.is_empty() {
+                        parsed.invalid_filters.push(token);
+                    } else {
+                        parsed.from_filters.push(val);
+                    }
+                    continue;
+                }
+                "has" => {
+                    let val = strip_outer_quotes(raw_val).trim().to_ascii_lowercase();
+                    match val.as_str() {
+                        "file" => parsed.has_file = true,
+                        "media" => parsed.has_media = true,
+                        "link" => parsed.has_link = true,
+                        _ => parsed.invalid_filters.push(token),
+                    }
+                    continue;
+                }
+                "on" => {
+                    match parse_strict_ymd(raw_val) {
+                        Some(d) => parsed.on_date = Some(d),
+                        None => parsed.invalid_filters.push(token),
+                    }
+                    continue;
+                }
+                "after" => {
+                    match parse_strict_ymd(raw_val) {
+                        Some(d) => parsed.after_date = Some(d),
+                        None => parsed.invalid_filters.push(token),
+                    }
+                    continue;
+                }
+                "before" => {
+                    match parse_strict_ymd(raw_val) {
+                        Some(d) => parsed.before_date = Some(d),
+                        None => parsed.invalid_filters.push(token),
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let clean = strip_outer_quotes(&token).trim().to_lowercase();
+        if !clean.is_empty() {
+            free_tokens.push(clean);
+        }
+    }
+
+    parsed.free_text = free_tokens.join(" ");
+    parsed
 }
 
 struct SearchIndexInner {
@@ -244,7 +386,10 @@ impl SearchIndex {
             let Ok(mid) = Uuid::parse_str(&dto.id) else {
                 continue;
             };
-            if dto.status != DecryptionStatus::Verified || dto.is_removed {
+            if dto.status != DecryptionStatus::Verified
+                || dto.is_removed
+                || dto.expires_at.is_some_and(|exp| exp <= Utc::now())
+            {
                 guard.remove_entry(cid, mid);
                 continue;
             }
@@ -268,7 +413,10 @@ impl SearchIndex {
             message_id: mid,
             conversation_id: cid,
             sender_id: sid,
+            sender_username: dto.sender_username.clone(),
+            sender_username_lower: dto.sender_username.to_lowercase(),
             sender_display_name: dto.sender_display_name.clone(),
+            sender_display_name_lower: dto.sender_display_name.to_lowercase(),
             created_at: dto.created_at,
             text: Zeroizing::new(text_raw.to_string()),
             text_lower: Zeroizing::new(text_raw.to_lowercase()),
@@ -278,16 +426,22 @@ impl SearchIndex {
             attachment_mime_type: dto.attachment.as_ref().map(|a| a.mime_type.clone()),
             attachment_size_bytes: dto.attachment.as_ref().map(|a| a.size_bytes),
             attachment_is_executable: dto.attachment.as_ref().is_some_and(|a| a.is_executable),
+            attachment_is_spoiler: dto.attachment.as_ref().is_some_and(|a| a.is_spoiler),
+            expires_at: dto.expires_at,
             extracted_urls: extract_http_urls(&crate::commands::spoiler::mask_spoilers(text_raw)),
         })
     }
 
     pub fn list_shared_items(&self, conversation_id: Uuid) -> ConversationSharedItemsDto {
+        let now = Utc::now();
         let guard = self.inner.lock().expect("search index mutex");
         let mut entries: Vec<&IndexedMessage> = Vec::new();
         if let Some(mids) = guard.by_conv.get(&conversation_id) {
             for mid in mids {
                 if let Some(msg) = guard.entries.peek(&(conversation_id, *mid)) {
+                    if msg.expires_at.is_some_and(|exp| exp <= now) {
+                        continue;
+                    }
                     entries.push(msg);
                 }
             }
@@ -320,6 +474,7 @@ impl SearchIndex {
                             mime_type: mime_type.clone(),
                             size_bytes,
                             kind,
+                            is_spoiler: msg.attachment_is_spoiler,
                             media_url: media_protocol_url(&format!(
                                 "/{}/{}",
                                 msg.conversation_id, msg.message_id
@@ -430,16 +585,62 @@ impl SearchIndex {
         }
     }
 
+    pub fn evict_expired(&self, now: DateTime<Utc>) -> Vec<(Uuid, Uuid)> {
+        let mut guard = self.inner.lock().expect("search index mutex");
+        let expired_keys: Vec<(Uuid, Uuid)> = guard
+            .entries
+            .iter()
+            .filter_map(|(k, msg)| {
+                msg.expires_at
+                    .is_some_and(|exp| exp <= now)
+                    .then_some(*k)
+            })
+            .collect();
+        for &(cid, mid) in &expired_keys {
+            guard.remove_entry(cid, mid);
+        }
+        expired_keys
+    }
+
     pub fn search(
         &self,
         query: &str,
         conversation_id: Option<Uuid>,
         limit: usize,
     ) -> (Vec<SearchHitDto>, usize) {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return (Vec::new(), 0);
+        let empty_nicknames = HashMap::new();
+        let (hits, total, _) = self.search_with_filters(
+            query,
+            conversation_id,
+            limit,
+            Uuid::nil(),
+            &empty_nicknames,
+            Utc::now(),
+            None,
+        );
+        (hits, total)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_with_filters(
+        &self,
+        query: &str,
+        conversation_id: Option<Uuid>,
+        limit: usize,
+        current_user_id: Uuid,
+        contact_nicknames: &HashMap<Uuid, String>,
+        now: DateTime<Utc>,
+        local_offset_seconds: Option<i32>,
+    ) -> (Vec<SearchHitDto>, usize, Vec<String>) {
+        let parsed = parse_search_query(query);
+        if parsed.free_text.is_empty() && !parsed.has_any_valid_filter() {
+            return (Vec::new(), 0, parsed.invalid_filters);
         }
+
+        let nicknames_lower: HashMap<Uuid, String> = contact_nicknames
+            .iter()
+            .map(|(uid, nick)| (*uid, nick.trim().to_lowercase()))
+            .collect();
 
         let guard = self.inner.lock().expect("search index mutex");
         let mut matches: Vec<&IndexedMessage> = Vec::new();
@@ -448,7 +649,14 @@ impl SearchIndex {
                 if let Some(mids) = guard.by_conv.get(&cid) {
                     for mid in mids {
                         if let Some(msg) = guard.entries.peek(&(cid, *mid)) {
-                            if msg_matches(msg, &q) {
+                            if msg_matches_filters(
+                                msg,
+                                &parsed,
+                                current_user_id,
+                                &nicknames_lower,
+                                now,
+                                local_offset_seconds,
+                            ) {
                                 matches.push(msg);
                             }
                         }
@@ -457,7 +665,14 @@ impl SearchIndex {
             }
             None => {
                 for (_, msg) in guard.entries.iter() {
-                    if msg_matches(msg, &q) {
+                    if msg_matches_filters(
+                        msg,
+                        &parsed,
+                        current_user_id,
+                        &nicknames_lower,
+                        now,
+                        local_offset_seconds,
+                    ) {
                         matches.push(msg);
                     }
                 }
@@ -474,18 +689,35 @@ impl SearchIndex {
             .into_iter()
             .take(limit)
             .map(|msg| {
-                let matched_file_name = msg
-                    .file_name
-                    .as_ref()
-                    .zip(msg.file_name_lower.as_ref())
-                    .and_then(|(orig, low)| {
-                        if low.contains(&q) {
-                            Some(orig.to_string())
-                        } else {
-                            None
-                        }
-                    });
-                let snippet = build_snippet(&msg.text, &msg.text_lower, &q, matched_file_name.as_deref());
+                let matched_file_name = if msg.attachment_is_spoiler {
+                    None
+                } else {
+                    msg.file_name
+                        .as_ref()
+                        .zip(msg.file_name_lower.as_ref())
+                        .and_then(|(orig, low)| {
+                            if !parsed.free_text.is_empty() && low.contains(&parsed.free_text) {
+                                Some(orig.to_string())
+                            } else if parsed.free_text.is_empty() && parsed.has_file {
+                                Some(orig.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                };
+                let snippet = if msg.attachment_is_spoiler && msg.text.is_empty() {
+                    match msg.attachment_kind {
+                        Some(AttachmentKind::Video) => "[Spoiler video]".to_string(),
+                        _ => "[Spoiler photo]".to_string(),
+                    }
+                } else {
+                    build_snippet(
+                        &msg.text,
+                        &msg.text_lower,
+                        &parsed.free_text,
+                        matched_file_name.as_deref(),
+                    )
+                };
                 SearchHitDto {
                     conversation_id: msg.conversation_id.to_string(),
                     message_id: msg.message_id.to_string(),
@@ -498,7 +730,7 @@ impl SearchIndex {
             })
             .collect();
 
-        (hits, total_matches)
+        (hits, total_matches, parsed.invalid_filters)
     }
 
     pub fn clear(&self) {
@@ -512,12 +744,85 @@ impl SearchIndex {
     }
 }
 
-fn msg_matches(msg: &IndexedMessage, query_lower: &str) -> bool {
-    msg.text_lower.contains(query_lower)
-        || msg
-            .file_name_lower
-            .as_ref()
-            .is_some_and(|f| f.contains(query_lower))
+fn local_calendar_date(created_at: DateTime<Utc>, offset_seconds: Option<i32>) -> NaiveDate {
+    match offset_seconds.and_then(FixedOffset::east_opt) {
+        Some(offset) => created_at.with_timezone(&offset).date_naive(),
+        None => created_at.with_timezone(&Local).date_naive(),
+    }
+}
+
+fn msg_matches_filters(
+    msg: &IndexedMessage,
+    parsed: &ParsedSearchQuery,
+    current_user_id: Uuid,
+    nicknames_lower: &HashMap<Uuid, String>,
+    now: DateTime<Utc>,
+    local_offset_seconds: Option<i32>,
+) -> bool {
+    if msg.expires_at.is_some_and(|exp| exp <= now) {
+        return false;
+    }
+
+    if !parsed.from_filters.is_empty() {
+        let nick_lower = nicknames_lower.get(&msg.sender_id).map(String::as_str);
+        let matched_from = parsed.from_filters.iter().any(|f| {
+            (f == "me" && msg.sender_id == current_user_id)
+                || msg.sender_username_lower.contains(f)
+                || msg.sender_display_name_lower.contains(f)
+                || nick_lower.is_some_and(|n| n.contains(f))
+        });
+        if !matched_from {
+            return false;
+        }
+    }
+
+    if parsed.has_file && msg.attachment_kind != Some(AttachmentKind::File) {
+        return false;
+    }
+    if parsed.has_media
+        && !matches!(
+            msg.attachment_kind,
+            Some(AttachmentKind::Image | AttachmentKind::Video)
+        )
+    {
+        return false;
+    }
+    if parsed.has_link && msg.extracted_urls.is_empty() {
+        return false;
+    }
+
+    if parsed.on_date.is_some() || parsed.after_date.is_some() || parsed.before_date.is_some() {
+        let msg_date = local_calendar_date(msg.created_at, local_offset_seconds);
+        if let Some(on) = parsed.on_date {
+            if msg_date != on {
+                return false;
+            }
+        }
+        if let Some(after) = parsed.after_date {
+            if msg_date < after {
+                return false;
+            }
+        }
+        if let Some(before) = parsed.before_date {
+            if msg_date > before {
+                return false;
+            }
+        }
+    }
+
+    if !parsed.free_text.is_empty() {
+        let text_hit = msg.text_lower.contains(&parsed.free_text);
+        let file_hit = !msg.attachment_is_spoiler
+            && msg
+                .file_name_lower
+                .as_ref()
+                .is_some_and(|f| f.contains(&parsed.free_text));
+        if !text_hit && !file_hit {
+            return false;
+        }
+    }
+
+    true
 }
 
 fn build_snippet(
@@ -531,20 +836,22 @@ fn build_snippet(
         return matched_file.map(ToString::to_string).unwrap_or_default();
     }
     let masked_lower = masked.to_lowercase();
-    if let Some(byte_idx) = masked_lower.find(query_lower) {
-        // Slice safely on char boundaries around the match.
-        let char_idx = masked_lower[..byte_idx].chars().count();
-        let start_char = char_idx.saturating_sub(32);
-        let chars: Vec<char> = masked.chars().collect();
-        let end_char = (start_char + 120).min(chars.len());
-        let mut out: String = chars[start_char..end_char].iter().collect();
-        if start_char > 0 {
-            out.insert_str(0, "...");
+    if !query_lower.is_empty() {
+        if let Some(byte_idx) = masked_lower.find(query_lower) {
+            // Slice safely on char boundaries around the match.
+            let char_idx = masked_lower[..byte_idx].chars().count();
+            let start_char = char_idx.saturating_sub(32);
+            let chars: Vec<char> = masked.chars().collect();
+            let end_char = (start_char + 120).min(chars.len());
+            let mut out: String = chars[start_char..end_char].iter().collect();
+            if start_char > 0 {
+                out.insert_str(0, "...");
+            }
+            if end_char < chars.len() {
+                out.push_str("...");
+            }
+            return out;
         }
-        if end_char < chars.len() {
-            out.push_str("...");
-        }
-        return out;
     }
     let truncated: String = masked.chars().take(120).collect();
     if masked.chars().count() > 120 {

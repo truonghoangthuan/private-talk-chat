@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Copy, Download, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
 import { tauriClient, extractErrorMessage } from "../../lib/tauri-client";
+import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import type { MediaAttachmentDto } from "../../lib/types";
 import {
   type ConversationMediaGalleryItem,
@@ -19,6 +20,7 @@ interface MediaViewerProps {
   messageId: string;
   attachment: MediaAttachmentDto;
   isOwn?: boolean;
+  spoilerResetVersion?: number;
   onOpenLightbox?: (messageId: string) => void;
 }
 
@@ -27,6 +29,7 @@ export function MediaViewer({
   messageId,
   attachment,
   isOwn = false,
+  spoilerResetVersion = 0,
   onOpenLightbox,
 }: MediaViewerProps) {
   const isVideo = attachment.mime_type.startsWith("video/");
@@ -37,6 +40,25 @@ export function MediaViewer({
   const [copyingImage, setCopyingImage] = useState(false);
   const [imageCopied, setImageCopied] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [spoilerRevealed, setSpoilerRevealed] = useState(false);
+  const [prevSpoilerResetVersion, setPrevSpoilerResetVersion] = useState(spoilerResetVersion);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  if (prevSpoilerResetVersion !== spoilerResetVersion) {
+    setPrevSpoilerResetVersion(spoilerResetVersion);
+    if (spoilerRevealed) {
+      setSpoilerRevealed(false);
+    }
+  }
+
+  const isSpoiler = Boolean(attachment.is_spoiler);
+  const isSpoilerBlurred = isSpoiler && !spoilerRevealed;
+
+  useEffect(() => {
+    if (isSpoilerBlurred) {
+      videoRef.current?.pause();
+    }
+  }, [isSpoilerBlurred]);
 
   useEffect(() => {
     if (!actionError) return;
@@ -77,7 +99,10 @@ export function MediaViewer({
   // Always reopen the lightbox at the normal fit size (issue #117) rather
   // than remembering the zoom level from a previous viewing.
   useEffect(() => {
-    if (!lightboxOpen) setZoom(MIN_LIGHTBOX_ZOOM);
+    if (!lightboxOpen) {
+      setZoom(MIN_LIGHTBOX_ZOOM);
+      setSpoilerRevealed(false);
+    }
   }, [lightboxOpen]);
 
   useEffect(() => {
@@ -145,20 +170,60 @@ export function MediaViewer({
       >
         <X className="w-5 h-5" />
       </button>
-      <img
-        src={attachment.media_url ?? undefined}
-        alt={attachment.file_name}
+      <div
+        className="relative flex items-center justify-center max-w-full max-h-full overflow-hidden rounded-lg"
         onClick={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => {
-          e.stopPropagation();
-          setZoom((z) => toggleDoubleClickZoom(z));
-        }}
-        style={{ transform: `scale(${zoom})` }}
-        title="Double-click to zoom"
-        className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
-          zoom > MIN_LIGHTBOX_ZOOM ? "cursor-zoom-out" : "cursor-zoom-in"
-        }`}
-      />
+      >
+        <img
+          src={attachment.media_url ?? undefined}
+          alt={isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
+          onDoubleClick={(e) => {
+            if (isSpoilerBlurred) return;
+            e.stopPropagation();
+            setZoom((z) => toggleDoubleClickZoom(z));
+          }}
+          style={isSpoilerBlurred ? undefined : { transform: `scale(${zoom})` }}
+          title={isSpoilerBlurred ? undefined : "Double-click to zoom"}
+          className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
+            isSpoilerBlurred
+              ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
+              : zoom > MIN_LIGHTBOX_ZOOM
+              ? "cursor-zoom-out"
+              : "cursor-zoom-in"
+          }`}
+        />
+        {isSpoilerBlurred ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSpoilerRevealed(true);
+            }}
+            aria-label="Spoiler · Click to view"
+            className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 border border-white/25 shadow-lg">
+              <EyeOff className="w-4 h-4" />
+              Spoiler · Click to view
+            </span>
+          </button>
+        ) : (
+          isSpoiler && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSpoilerRevealed(false);
+              }}
+              aria-label="Hide spoiler attachment"
+              className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Hide
+            </button>
+          )
+        )}
+      </div>
       <div
         className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
         onClick={(e) => e.stopPropagation()}
@@ -203,54 +268,140 @@ export function MediaViewer({
       }`}
     >
       {isVideo ? (
-        <div className="relative group">
+        <div className="relative group overflow-hidden">
           <video
+            ref={videoRef}
             src={attachment.media_url ?? undefined}
-            controls
+            controls={!isSpoilerBlurred}
             preload="metadata"
-            className="w-full max-h-72 object-contain bg-black"
+            className={`w-full max-h-72 object-contain bg-black transition-[filter,transform] duration-150 ${
+              isSpoilerBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
+            }`}
           />
-          {onOpenLightbox && (
+          {isSpoilerBlurred ? (
             <button
               type="button"
-              onClick={() => onOpenLightbox(messageId)}
-              className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/55 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-black/75 transition-opacity"
-              title="Open in gallery"
-              aria-label={`View full-size video: ${attachment.file_name}`}
+              data-no-dblclick-reply="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSpoilerRevealed(true);
+              }}
+              aria-label="Spoiler · Click to view"
+              className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-xs font-semibold cursor-pointer hover:bg-black/45 transition-colors"
             >
-              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 border border-white/20 shadow-md">
+                <EyeOff className="w-3.5 h-3.5" />
+                Spoiler · Click to view
+              </span>
             </button>
+          ) : (
+            <>
+              {isSpoiler && (
+                <button
+                  type="button"
+                  data-no-dblclick-reply="true"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    videoRef.current?.pause();
+                    setSpoilerRevealed(false);
+                  }}
+                  aria-label="Hide spoiler attachment"
+                  className="absolute top-2 left-2 px-2 py-1 rounded-lg bg-black/60 text-white text-[11px] font-medium hover:bg-black/80 inline-flex items-center gap-1"
+                >
+                  <Eye className="w-3 h-3" />
+                  Hide
+                </button>
+              )}
+              {onOpenLightbox && (
+                <button
+                  type="button"
+                  onClick={() => onOpenLightbox(messageId)}
+                  className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/55 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-black/75 transition-opacity"
+                  title="Open in gallery"
+                  aria-label={`View full-size video: ${attachment.file_name}`}
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </>
           )}
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={() => {
-            if (!isExpandable) return;
-            if (onOpenLightbox) {
-              onOpenLightbox(messageId);
-            } else {
-              setLightboxOpen(true);
-            }
-          }}
-          className={`block w-full ${isExpandable ? "cursor-zoom-in" : ""}`}
-          title={isExpandable ? "Click to view full size" : undefined}
-          aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
-        >
-          <img
-            src={attachment.media_url ?? undefined}
-            alt={attachment.file_name}
-            className="w-full max-h-72 object-cover"
-            loading="lazy"
-          />
-        </button>
+        <div className="relative overflow-hidden">
+          {isSpoilerBlurred ? (
+            <>
+              <img
+                src={attachment.media_url ?? undefined}
+                alt={formatSpoilerMediaLabel(attachment.mime_type)}
+                className="w-full max-h-72 object-cover blur-2xl scale-110 brightness-50 pointer-events-none select-none"
+                loading="lazy"
+              />
+              <button
+                type="button"
+                data-no-dblclick-reply="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSpoilerRevealed(true);
+                }}
+                aria-label="Spoiler · Click to view"
+                className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-xs font-semibold cursor-pointer hover:bg-black/45 transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/75 border border-white/20 shadow-md">
+                  <EyeOff className="w-3.5 h-3.5" />
+                  Spoiler · Click to view
+                </span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isExpandable) return;
+                  if (onOpenLightbox) {
+                    onOpenLightbox(messageId);
+                  } else {
+                    setLightboxOpen(true);
+                  }
+                }}
+                className={`block w-full ${isExpandable ? "cursor-zoom-in" : ""}`}
+                title={isExpandable ? "Click to view full size" : undefined}
+                aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
+              >
+                <img
+                  src={attachment.media_url ?? undefined}
+                  alt={attachment.file_name}
+                  className="w-full max-h-72 object-cover"
+                  loading="lazy"
+                />
+              </button>
+              {isSpoiler && (
+                <button
+                  type="button"
+                  data-no-dblclick-reply="true"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSpoilerRevealed(false);
+                  }}
+                  aria-label="Hide spoiler attachment"
+                  className="absolute top-2 left-2 px-2 py-1 rounded-lg bg-black/60 text-white text-[11px] font-medium hover:bg-black/80 inline-flex items-center gap-1"
+                >
+                  <Eye className="w-3 h-3" />
+                  Hide
+                </button>
+              )}
+            </>
+          )}
+        </div>
       )}
       <div
         className={`px-2.5 py-1 text-xs flex items-center justify-between gap-2 ${
           isOwn ? "text-white/90" : "text-[var(--text-muted)]"
         }`}
       >
-        <span className="truncate">{attachment.file_name}</span>
+        <span className="truncate">
+          {isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
+        </span>
         <span className="flex items-center gap-1.5 shrink-0">
           <span>{(attachment.size_bytes / 1024).toFixed(0)} KB</span>
           {!isVideo && (
@@ -307,12 +458,14 @@ export function MediaViewer({
 export interface MediaLightboxProps {
   items: ConversationMediaGalleryItem[];
   activeMessageId: string | null;
+  spoilerResetVersion?: number;
   onSelectMessageId: (messageId: string | null) => void;
 }
 
 export function MediaLightbox({
   items,
   activeMessageId,
+  spoilerResetVersion = 0,
   onSelectMessageId,
 }: MediaLightboxProps) {
   const activeIndex = activeMessageId
@@ -325,6 +478,30 @@ export function MediaLightbox({
   const [copyingImage, setCopyingImage] = useState(false);
   const [imageCopied, setImageCopied] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [spoilerRevealed, setSpoilerRevealed] = useState(false);
+  const [prevResetVersion, setPrevResetVersion] = useState(spoilerResetVersion);
+  const [prevActiveMessageId, setPrevActiveMessageId] = useState<string | null>(
+    activeItem?.messageId ?? null
+  );
+  const lightboxVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const curItemMsgId = activeItem?.messageId ?? null;
+  if (prevResetVersion !== spoilerResetVersion || prevActiveMessageId !== curItemMsgId) {
+    setPrevResetVersion(spoilerResetVersion);
+    setPrevActiveMessageId(curItemMsgId);
+    if (spoilerRevealed) {
+      setSpoilerRevealed(false);
+    }
+  }
+
+  const isActiveSpoiler = Boolean(activeItem?.isSpoiler);
+  const isLightboxBlurred = isActiveSpoiler && !spoilerRevealed;
+
+  useEffect(() => {
+    if (isLightboxBlurred) {
+      lightboxVideoRef.current?.pause();
+    }
+  }, [isLightboxBlurred]);
 
   useEffect(() => {
     setZoom(MIN_LIGHTBOX_ZOOM);
@@ -415,7 +592,7 @@ export function MediaLightbox({
       className="animate-fade-in fixed inset-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
       onClick={() => onSelectMessageId(null)}
       onWheel={(e) => {
-        if (isVideo) return;
+        if (isVideo || isLightboxBlurred) return;
         e.preventDefault();
         setZoom((z) => zoomFromWheelDelta(z, e.deltaY));
       }}
@@ -427,7 +604,9 @@ export function MediaLightbox({
         <span className="tabular-nums font-semibold">
           {activeIndex + 1} / {items.length}
         </span>
-        <span className="truncate max-w-[220px] text-white/80">{activeItem.fileName}</span>
+        <span className="truncate max-w-[220px] text-white/80">
+          {isLightboxBlurred ? formatSpoilerMediaLabel(activeItem.mimeType) : activeItem.fileName}
+        </span>
       </div>
 
       {!isVideo && (
@@ -484,30 +663,109 @@ export function MediaLightbox({
       </button>
 
       {isVideo ? (
-        <video
-          key={activeItem.messageId}
-          src={activeItem.mediaUrl}
-          controls
-          preload="metadata"
+        <div
+          className="relative flex items-center justify-center max-w-full max-h-[82vh] overflow-hidden rounded-lg"
           onClick={(e) => e.stopPropagation()}
-          className="max-w-full max-h-[82vh] rounded-lg bg-black shadow-2xl"
-        />
+        >
+          <video
+            ref={lightboxVideoRef}
+            key={activeItem.messageId}
+            src={activeItem.mediaUrl}
+            controls={!isLightboxBlurred}
+            preload="metadata"
+            className={`max-w-full max-h-[82vh] rounded-lg bg-black shadow-2xl ${
+              isLightboxBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
+            }`}
+          />
+          {isLightboxBlurred ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSpoilerRevealed(true);
+              }}
+              aria-label="Spoiler · Click to view"
+              className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 border border-white/25 shadow-lg">
+                <EyeOff className="w-4 h-4" />
+                Spoiler · Click to view
+              </span>
+            </button>
+          ) : (
+            isActiveSpoiler && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  lightboxVideoRef.current?.pause();
+                  setSpoilerRevealed(false);
+                }}
+                aria-label="Hide spoiler attachment"
+                className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Hide
+              </button>
+            )
+          )}
+        </div>
       ) : (
-        <img
-          key={activeItem.messageId}
-          src={activeItem.mediaUrl}
-          alt={activeItem.fileName}
+        <div
+          className="relative flex items-center justify-center max-w-full max-h-full overflow-hidden rounded-lg"
           onClick={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            setZoom((z) => toggleDoubleClickZoom(z));
-          }}
-          style={{ transform: `scale(${zoom})` }}
-          title="Double-click to zoom"
-          className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
-            zoom > MIN_LIGHTBOX_ZOOM ? "cursor-zoom-out" : "cursor-zoom-in"
-          }`}
-        />
+        >
+          <img
+            key={activeItem.messageId}
+            src={activeItem.mediaUrl}
+            alt={isLightboxBlurred ? formatSpoilerMediaLabel(activeItem.mimeType) : activeItem.fileName}
+            onDoubleClick={(e) => {
+              if (isLightboxBlurred) return;
+              e.stopPropagation();
+              setZoom((z) => toggleDoubleClickZoom(z));
+            }}
+            style={isLightboxBlurred ? undefined : { transform: `scale(${zoom})` }}
+            title={isLightboxBlurred ? undefined : "Double-click to zoom"}
+            className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
+              isLightboxBlurred
+                ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
+                : zoom > MIN_LIGHTBOX_ZOOM
+                ? "cursor-zoom-out"
+                : "cursor-zoom-in"
+            }`}
+          />
+          {isLightboxBlurred ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSpoilerRevealed(true);
+              }}
+              aria-label="Spoiler · Click to view"
+              className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 border border-white/25 shadow-lg">
+                <EyeOff className="w-4 h-4" />
+                Spoiler · Click to view
+              </span>
+            </button>
+          ) : (
+            isActiveSpoiler && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSpoilerRevealed(false);
+                }}
+                aria-label="Hide spoiler attachment"
+                className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Hide
+              </button>
+            )
+          )}
+        </div>
       )}
 
       <button

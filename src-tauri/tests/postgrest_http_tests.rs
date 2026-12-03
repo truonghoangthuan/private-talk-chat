@@ -234,9 +234,13 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         text: Some("Parent note".to_string()),
         attachment: None,
         reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
         is_forwarded: false,
         poll: None,
         link_preview: None,
+        expires_at: None,
+        system_notice: None,
     };
     let parent_enc = encrypt_and_sign_message(
         cid,
@@ -358,6 +362,8 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         timed_mutes: Default::default(),
         local_read_watermarks: Default::default(),
         contact_nicknames: Default::default(),
+        quick_send_emojis: Default::default(),
+        quick_reaction_emojis: Default::default(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,
@@ -537,6 +543,8 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
         timed_mutes: Default::default(),
         local_read_watermarks: Default::default(),
         contact_nicknames: Default::default(),
+        quick_send_emojis: Default::default(),
+        quick_reaction_emojis: Default::default(),
     });
 
     // Pass 1: RPC returns 1 -> returns Ok(true) with 0 message downloads
@@ -733,6 +741,8 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
         timed_mutes: Default::default(),
         local_read_watermarks: Default::default(),
         contact_nicknames: Default::default(),
+        quick_send_emojis: Default::default(),
+        quick_reaction_emojis: Default::default(),
     });
 
     let list = conversation_list_core(&state).await.expect("conversation_list_core");

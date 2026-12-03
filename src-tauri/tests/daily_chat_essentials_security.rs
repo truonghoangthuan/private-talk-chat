@@ -63,6 +63,9 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid) {
                 topic_ciphertext: None,
                 topic_signature: None,
                 topic_updated_at: None,
+                disappearing_ttl_seconds: None,
+                disappearing_updated_by: None,
+                disappearing_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -101,6 +104,8 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid) {
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
         contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
     });
 
     (dir, state, uid, cid)
@@ -198,6 +203,8 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
             reply_to_message_id: None,
             pasted_attachment: None,
             link_preview: None,
+            reply_quote_text: None,
+            attachment_is_spoiler: false,
         })
         .collect();
     let over_err = outbox_enqueue_batch_core(&state, &cid_str, too_many)
@@ -218,6 +225,8 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
                 bytes_base64: forty_mb_b64.clone(),
             }),
             link_preview: None,
+            reply_quote_text: None,
+            attachment_is_spoiler: false,
         })
         .collect();
     let ram_err = outbox_enqueue_batch_core(&state, &cid_str, over_ram)
@@ -246,6 +255,8 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
             reply_to_message_id: None,
             pasted_attachment: None,
             link_preview: None,
+            reply_quote_text: None,
+            attachment_is_spoiler: false,
         })
         .collect();
 
@@ -665,6 +676,8 @@ async fn us5_bookmarks_dpapi_verification_edit_refresh_pruning_and_lock_logout()
                     sender_display_name: "Alice".to_string(),
                     text_preview: Some("x".to_string()),
                     attachment_file_name: None,
+                    attachment_is_spoiler: false,
+                    expires_at: None,
                     message_created_at: Utc::now(),
                     saved_at: Utc::now(),
                 });
@@ -860,9 +873,13 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
             text: Some("hello".to_string()),
             attachment: None,
             reply_to_message_id: None,
+            reply_quote_text: None,
+            reply_to_expires_at: None,
             is_forwarded: false,
             poll: None,
             link_preview: None,
+            expires_at: None,
+            system_notice: None,
         },
     )
     .unwrap();
@@ -897,6 +914,7 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
             edited_at: None,
             is_removed: false,
             removed_at: None,
+            expires_at: None,
             created_at: Utc::now(),
         });
     }
@@ -927,9 +945,13 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
             text: Some("second".to_string()),
             attachment: None,
             reply_to_message_id: None,
+            reply_quote_text: None,
+            reply_to_expires_at: None,
             is_forwarded: false,
             poll: None,
             link_preview: None,
+            expires_at: None,
+            system_notice: None,
         },
     )
     .unwrap();
@@ -948,6 +970,7 @@ async fn us8_read_receipt_privacy_local_watermark_and_group_at_all() {
             edited_at: None,
             is_removed: false,
             removed_at: None,
+            expires_at: None,
             created_at: Utc::now() + chrono::Duration::seconds(1),
         });
     }
@@ -1056,6 +1079,9 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
                 topic_ciphertext: None,
                 topic_signature: None,
                 topic_updated_at: None,
+                disappearing_ttl_seconds: None,
+                disappearing_updated_by: None,
+                disappearing_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -1291,6 +1317,8 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
             text: None,
             attachment: None,
             reply_to_message_id: None,
+            reply_quote_text: None,
+            reply_to_expires_at: None,
             is_forwarded: false,
             poll: Some(PollDefinitionEnvelope {
                 question: "DM poll?".to_string(),
@@ -1298,6 +1326,8 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
                 allow_multiple: false,
             }),
             link_preview: None,
+            expires_at: None,
+            system_notice: None,
         },
     )
     .unwrap();
@@ -1316,6 +1346,7 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
             edited_at: None,
             is_removed: false,
             removed_at: None,
+            expires_at: None,
             created_at: Utc::now(),
         });
     }

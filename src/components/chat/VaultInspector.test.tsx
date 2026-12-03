@@ -193,4 +193,73 @@ describe("VaultInspector", () => {
     expect(html).toContain("Links (1)");
     expect(html).not.toContain("https://hidden-secret.example/token");
   });
+
+  it("gates disappearing timer editing to group host while allowing DM members", () => {
+    const hostHtml = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={{ ...baseConv, is_group: true, host_id: "u1", disappearing_ttl_seconds: 3600 }}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+        onSetDisappearingTimer={async () => {}}
+      />
+    );
+    expect(hostHtml).toContain("Disappearing messages");
+    expect(hostHtml).toContain("<select");
+
+    const memberHtml = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={{ ...baseConv, is_group: true, host_id: "u99", disappearing_ttl_seconds: 86400 }}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+        onSetDisappearingTimer={async () => {}}
+      />
+    );
+    expect(memberHtml).toContain("24 hours");
+    expect(memberHtml).toContain("Only the group host can change");
+    expect(memberHtml).not.toContain('aria-label="Disappearing messages timer"');
+  });
+
+  it("renders live timeline spoiler media blurred with masked title in Shared Media grid", () => {
+    const baseMedia = makeMediaMsg(9);
+    const spoilerMsg: MessageDto = {
+      ...baseMedia,
+      id: "m-spoiler-live",
+      attachment: {
+        ...baseMedia.attachment!,
+        file_name: "private-passport.png",
+        is_spoiler: true,
+      },
+    };
+    const html = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={baseConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[spoilerMsg]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(html).toContain("blur-2xl");
+    expect(html).toContain("[Spoiler photo]");
+    expect(html).not.toContain("private-passport.png");
+  });
 });

@@ -547,3 +547,51 @@ export function formatLastActiveLabel(
   }
   return `Active ${month} ${day}, ${d.getFullYear()}`;
 }
+
+export function formatDisappearingTimerLabel(
+  ttlSeconds: number | null | undefined
+): string | null {
+  if (ttlSeconds === 3600) return "1h";
+  if (ttlSeconds === 86400) return "24h";
+  if (ttlSeconds === 604800) return "7d";
+  return null;
+}
+
+export function formatDisappearingTimerLongLabel(
+  ttlSeconds: number | null | undefined
+): string {
+  if (ttlSeconds === 3600) return "1 hour";
+  if (ttlSeconds === 86400) return "24 hours";
+  if (ttlSeconds === 604800) return "7 days";
+  return "Off";
+}
+
+export function formatRemainingExpiryLabel(
+  expiresAt: string | null | undefined,
+  now: Date = new Date()
+): string | null {
+  if (!expiresAt) return null;
+  const targetMs = Date.parse(expiresAt);
+  if (Number.isNaN(targetMs)) return null;
+  const diffSec = Math.floor((targetMs - now.getTime()) / 1000);
+  if (diffSec <= 0) return "Expiring...";
+  if (diffSec < 60) return `${diffSec}s left`;
+  const totalMin = Math.floor(diffSec / 60);
+  if (totalMin < 60) return `${totalMin}m left`;
+  const totalHours = Math.floor(totalMin / 60);
+  if (totalHours < 24) {
+    const mins = totalMin % 60;
+    return mins > 0 ? `${totalHours}h ${mins}m left` : `${totalHours}h left`;
+  }
+  const days = Math.floor(totalHours / 24);
+  return `${days}d left`;
+}
+
+export function formatSpoilerMediaLabel(
+  kindOrMime: string | null | undefined
+): "[Spoiler photo]" | "[Spoiler video]" {
+  if (kindOrMime === "video" || kindOrMime?.toLowerCase().startsWith("video/")) {
+    return "[Spoiler video]";
+  }
+  return "[Spoiler photo]";
+}

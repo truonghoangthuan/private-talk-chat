@@ -103,6 +103,11 @@ pub fn resolve_media_protocol_sync(state: &AppState, uri_path: &str) -> MediaPro
 
     match state.media_cache.get(conv_id, msg_id) {
         Some(entry) => {
+            if entry.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+                state.media_cache.remove(conv_id, msg_id);
+                state.media_descriptor_cache.remove(conv_id, msg_id);
+                return MediaProtocolSync::Ready(empty_status_response(StatusCode::NOT_FOUND));
+            }
             if !commands::messages::is_inline_media_mime(&entry.mime_type) {
                 return MediaProtocolSync::Ready(empty_status_response(
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -179,6 +184,9 @@ pub fn run() {
                 let mut last_active_touch = std::time::Instant::now()
                     .checked_sub(std::time::Duration::from_secs(90))
                     .unwrap_or_else(std::time::Instant::now);
+                let mut last_expiry_sweep = std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(30))
+                    .unwrap_or_else(std::time::Instant::now);
                 loop {
                     interval.tick().await;
                     let st = idle_app.state::<AppState>();
@@ -208,6 +216,21 @@ pub fn run() {
                             Ok(true)
                         ) {
                             commands::realtime::emit_presence_changed(&idle_app, &st);
+                        }
+                        let local_expired =
+                            commands::realtime::evict_local_expired_caches(&st, uid, now).await;
+                        if !local_expired.is_empty()
+                            || last_expiry_sweep.elapsed() >= std::time::Duration::from_secs(30)
+                        {
+                            last_expiry_sweep = std::time::Instant::now();
+                            if let Ok(grouped) =
+                                commands::realtime::reconcile_expired_messages_core(&st, None).await
+                            {
+                                if !grouped.is_empty() {
+                                    commands::realtime::emit_messages_expired(&idle_app, &grouped);
+                                    commands::refresh_taskbar_badge(&idle_app, &st).await;
+                                }
+                            }
                         }
                         let share_last = st
                             .preferences
@@ -340,6 +363,8 @@ pub fn run() {
             commands::auth::profile_update,
             commands::preferences_get,
             commands::preferences_update,
+            commands::conversation_quick_emoji_set,
+            commands::quick_reactions_set,
             commands::window_set_theme,
             commands::contacts::contact_add_by_username,
             commands::contacts::contact_list,
@@ -361,6 +386,7 @@ pub fn run() {
             commands::conversations::conversation_remove_group_member,
             commands::conversations::conversation_leave_group,
             commands::conversations::conversation_mark_all_read,
+            commands::conversations::conversation_set_disappearing_timer,
             commands::messages::message_load_initial,
             commands::messages::message_list,
             commands::messages::message_list_around,

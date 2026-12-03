@@ -5,6 +5,7 @@ import type { ConversationDto, SearchHitDto } from "../../lib/types";
 import { maskSpoilersInText } from "../../lib/formatting";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
+import { SearchFilterChips } from "../chat/SearchFilterChips";
 
 interface QuickSwitcherModalProps {
   conversations: ConversationDto[];
@@ -42,8 +43,14 @@ export function QuickSwitcherModal({
   const [activeIndex, setActiveIndex] = useState(0);
   const [messageHits, setMessageHits] = useState<SearchHitDto[]>([]);
   const [searchingMessages, setSearchingMessages] = useState(false);
+  const [invalidFilters, setInvalidFilters] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const allMembers = useMemo(
+    () => conversations.flatMap((c) => c.members),
+    [conversations]
+  );
 
   const results = useMemo(
     () =>
@@ -62,6 +69,7 @@ export function QuickSwitcherModal({
     const trimmed = query.trim();
     if (!trimmed) {
       setMessageHits([]);
+      setInvalidFilters([]);
       setSearchingMessages(false);
       return;
     }
@@ -71,10 +79,16 @@ export function QuickSwitcherModal({
       tauriClient
         .searchMessages(trimmed, undefined, 40)
         .then((res) => {
-          if (!cancelled) setMessageHits(res.hits);
+          if (!cancelled) {
+            setMessageHits(res.hits);
+            setInvalidFilters(res.invalid_filters ?? []);
+          }
         })
         .catch(() => {
-          if (!cancelled) setMessageHits([]);
+          if (!cancelled) {
+            setMessageHits([]);
+            setInvalidFilters([]);
+          }
         })
         .finally(() => {
           if (!cancelled) setSearchingMessages(false);
@@ -230,6 +244,22 @@ export function QuickSwitcherModal({
               <MessageSquare className="w-3 h-3" />
               Messages
             </button>
+          </div>
+        )}
+
+        {mode === "messages" && (
+          <div className="px-3 py-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/30">
+            <SearchFilterChips
+              query={query}
+              onChangeQuery={(next) => {
+                setQuery(next);
+                setActiveIndex(0);
+              }}
+              members={allMembers}
+              currentUserId={currentUserId}
+              contactNicknames={contactNicknames}
+              invalidFilters={invalidFilters}
+            />
           </div>
         )}
 

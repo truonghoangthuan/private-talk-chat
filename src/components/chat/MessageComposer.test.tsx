@@ -341,3 +341,57 @@ it("extracts first http(s) URL cleanly for link previews", async () => {
   expect(extractFirstHttpUrl("No links here")).toBeNull();
   expect(extractFirstHttpUrl("ftp://example.com/file")).toBeNull();
 });
+
+it("renders Spoiler toggle button only on staged media items (images/videos), not general files", () => {
+  initialState.mockImplementationOnce((v) => v);
+  initialState.mockReturnValueOnce([
+    {
+      id: "att-img",
+      source: "path",
+      filePath: "C:/tmp/shot.png",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      sizeBytes: 1200,
+      kind: "image",
+      previewUrl: "data:image/png;base64,AA==",
+      isExecutable: false,
+      isSpoiler: true,
+    },
+    {
+      id: "att-pdf",
+      source: "path",
+      filePath: "C:/tmp/notes.pdf",
+      fileName: "notes.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 2400,
+      kind: "file",
+      previewUrl: null,
+      isExecutable: false,
+    },
+  ]);
+
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+  expect(markup).toContain('aria-label="Unmark shot.png as spoiler"');
+  expect(markup).not.toContain('notes.pdf as spoiler');
+});
+
+it("renders custom quickSendEmoji button when configured for the active chat", () => {
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+      quickSendEmoji="❤️"
+    />,
+  );
+  expect(markup).toContain('aria-label="Send quick ❤️ reaction"');
+  expect(markup).toContain(">❤️</button>");
+});

@@ -139,6 +139,12 @@ pub struct ConversationRow {
     pub topic_signature: Option<Vec<u8>>,
     #[serde(default)]
     pub topic_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub disappearing_ttl_seconds: Option<i32>,
+    #[serde(default)]
+    pub disappearing_updated_by: Option<Uuid>,
+    #[serde(default)]
+    pub disappearing_updated_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -178,6 +184,8 @@ pub struct MessageRow {
     pub edited_at: Option<DateTime<Utc>>,
     pub is_removed: bool,
     pub removed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -265,6 +273,24 @@ pub struct LocalLoopbackStore {
     pub poll_closures: Vec<PollClosureRow>,
     pub avatars: HashMap<String, Vec<u8>>,
     pub chat_media: HashMap<String, Vec<u8>>,
+}
+
+impl LocalLoopbackStore {
+    pub fn try_update_expires_at(
+        &mut self,
+        message_id: Uuid,
+        new_expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(), SupabaseError> {
+        let msg = self
+            .messages
+            .iter()
+            .find(|m| m.id == message_id)
+            .ok_or(SupabaseError::NotFound("message"))?;
+        if msg.expires_at != new_expires_at {
+            return Err(SupabaseError::Forbidden("EXPIRES_AT_IMMUTABLE"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

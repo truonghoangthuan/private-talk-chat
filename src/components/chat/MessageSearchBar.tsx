@@ -1,15 +1,20 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, CircleX, Search, X } from "lucide-react";
 import { tauriClient } from "../../lib/tauri-client";
-import type { MessageDto } from "../../lib/types";
+import type { ConversationMemberDto, MessageDto } from "../../lib/types";
 import { findMessageSearchMatches } from "../../lib/ui-polish";
+import { extractFreeTextForHighlight } from "../../lib/search-filters";
+import { SearchFilterChips } from "./SearchFilterChips";
 
 interface MessageSearchBarProps {
   conversationId?: string;
   messages: MessageDto[];
+  members?: ConversationMemberDto[];
+  currentUserId?: string;
+  contactNicknames?: Record<string, string>;
   onJumpToMessage: (messageId: string) => void;
   onClose: () => void;
-  /** Reports the live query text (issue #65) so the timeline can `<mark>`-highlight matches inline. */
+  /** Reports the live free-text query (issue #65) so the timeline can `<mark>`-highlight matches inline. */
   onQueryChange?: (query: string) => void;
 }
 
@@ -25,6 +30,9 @@ const buttonClassName =
 export function MessageSearchBar({
   conversationId,
   messages,
+  members,
+  currentUserId,
+  contactNicknames,
   onJumpToMessage,
   onClose,
   onQueryChange,
@@ -33,6 +41,7 @@ export function MessageSearchBar({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [remoteMatches, setRemoteMatches] = useState<string[] | null>(null);
+  const [invalidFilters, setInvalidFilters] = useState<string[]>([]);
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<number | null>(null);
@@ -55,13 +64,14 @@ export function MessageSearchBar({
     }
     if (value === "") {
       setDebouncedQuery("");
+      setInvalidFilters([]);
       onQueryChange?.("");
       return;
     }
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
       setDebouncedQuery(value);
-      onQueryChange?.(value);
+      onQueryChange?.(extractFreeTextForHighlight(value));
     }, 150);
   };
 
@@ -69,6 +79,7 @@ export function MessageSearchBar({
     const trimmed = debouncedQuery.trim();
     if (!trimmed || !conversationId) {
       setRemoteMatches(null);
+      setInvalidFilters([]);
       setSearching(false);
       return;
     }
@@ -79,10 +90,14 @@ export function MessageSearchBar({
       .then((res) => {
         if (!cancelled) {
           setRemoteMatches(res.hits.map((h) => h.message_id));
+          setInvalidFilters(res.invalid_filters ?? []);
         }
       })
       .catch(() => {
-        if (!cancelled) setRemoteMatches(null);
+        if (!cancelled) {
+          setRemoteMatches(null);
+          setInvalidFilters([]);
+        }
       })
       .finally(() => {
         if (!cancelled) setSearching(false);
@@ -93,7 +108,7 @@ export function MessageSearchBar({
   }, [debouncedQuery, conversationId]);
 
   const localMatches = useMemo(
-    () => findMessageSearchMatches(messages, debouncedQuery),
+    () => findMessageSearchMatches(messages, extractFreeTextForHighlight(debouncedQuery)),
     [messages, debouncedQuery]
   );
   const matches = remoteMatches ?? localMatches;
@@ -214,6 +229,16 @@ export function MessageSearchBar({
       >
         <X className="w-3.5 h-3.5" />
       </button>
+      {conversationId && (
+        <SearchFilterChips
+          query={query}
+          onChangeQuery={updateQuery}
+          members={members}
+          currentUserId={currentUserId}
+          contactNicknames={contactNicknames}
+          invalidFilters={invalidFilters}
+        />
+      )}
       <p id={scopeId} className="basis-full text-xs text-[var(--text-muted)]">
         {conversationId
           ? "Searches full encrypted conversation history locally in RAM."
