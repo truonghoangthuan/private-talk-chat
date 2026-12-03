@@ -14,10 +14,13 @@ import type {
 } from "../lib/types";
 import {
   appendMessageToast,
+  applyAttentionUpsertToConversations,
   applyMessageUpsertToConversations,
   buildMessageNotificationPreview,
   getConversationTitle,
+  mergeConversationUpdate,
   type MessageNotificationToast,
+  resolveUserDisplayName,
   shouldShowMessageNotificationToast,
   syncPinnedMessage,
   upsertMessageWithReplySync,
@@ -33,6 +36,7 @@ interface UseRealtimeEventsOptions {
   myAvailabilityRef?: React.MutableRefObject<AvailabilityStatus>;
   notificationSoundEnabledRef?: React.MutableRefObject<boolean>;
   isWindowFocusedRef?: React.MutableRefObject<boolean>;
+  contactNicknamesRef?: React.MutableRefObject<Record<string, string>>;
   setOnlineUserIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setPresenceByUser?: React.Dispatch<React.SetStateAction<Record<string, PresenceInfoDto>>>;
   onLastActiveMap?: (lastActiveByUser: Record<string, string | null>) => void;
@@ -66,6 +70,7 @@ export function useRealtimeEvents({
   myAvailabilityRef,
   notificationSoundEnabledRef,
   isWindowFocusedRef,
+  contactNicknamesRef,
   setOnlineUserIds,
   setPresenceByUser,
   onLastActiveMap,
@@ -150,16 +155,21 @@ export function useRealtimeEvents({
               playNotificationChime();
             }
             if (conv) {
+              const nicks = contactNicknamesRef?.current;
               setMessageToasts((prev) =>
                 appendMessageToast(prev, {
                   id: msg.id,
                   conversationId: msg.conversation_id,
-                  conversationTitle: getConversationTitle(conv, currentUser.id),
-                senderDisplayName: msg.sender_display_name,
-                preview: buildMessageNotificationPreview(msg),
-              })
-            );
-          }
+                  conversationTitle: getConversationTitle(conv, currentUser.id, nicks),
+                  senderDisplayName: resolveUserDisplayName(
+                    msg.sender_id,
+                    msg.sender_display_name,
+                    nicks
+                  ),
+                  preview: buildMessageNotificationPreview(msg),
+                })
+              );
+            }
         }
         }
 
@@ -186,7 +196,13 @@ export function useRealtimeEvents({
             }
             set.add(msg.id);
           }
-          return res.next;
+          return applyAttentionUpsertToConversations(
+            res.next,
+            msg,
+            currentUser.id,
+            currentUser.username,
+            false
+          );
         });
       }),
       tauriClient.onMessageSeen(({ conversation_id, message_id, seen_by }) => {
@@ -197,13 +213,7 @@ export function useRealtimeEvents({
         }
       }),
       tauriClient.onConversationUpdated((conv) => {
-        setConversations((prev) => {
-          const exists = prev.some((c) => c.id === conv.id);
-          const next = exists
-            ? prev.map((c) => (c.id === conv.id ? conv : c))
-            : [conv, ...prev];
-          return [...next].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-        });
+        setConversations((prev) => mergeConversationUpdate(prev, conv));
       }),
       tauriClient.onContactAdded(() => {
         onRefreshContactsAndConversations();

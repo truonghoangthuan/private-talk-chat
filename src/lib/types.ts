@@ -85,6 +85,8 @@ export interface ConversationDto {
   latest_preview: string | null;
   latest_timestamp: string | null;
   unread_count: number;
+  is_self: boolean;
+  unread_attention_message_ids: string[];
   updated_at: string;
 }
 
@@ -159,6 +161,7 @@ export interface SessionRestoreDto {
   archived_conversation_ids: string[];
   timed_mutes: Record<string, TimedMuteDto>;
   bookmarked_message_ids: string[];
+  contact_nicknames: Record<string, string>;
 }
 
 export type NotificationPrivacyMode = "sealed" | "sender_only" | "full_preview";

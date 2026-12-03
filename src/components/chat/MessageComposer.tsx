@@ -4,6 +4,7 @@ import {
   Bold,
   Code,
   CornerDownLeft,
+  EyeOff,
   Film,
   Image as ImageIcon,
   Italic,
@@ -18,6 +19,9 @@ import {
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
+import { searchEmojiShortcodes, type EmojiCatalogEntry } from "../../lib/emoji-catalog";
+import { resolveUserDisplayName } from "../../lib/conversations";
+import { maskSpoilersInText } from "../../lib/formatting";
 import type {
   ConversationMemberDto,
   LinkPreviewDto,
@@ -26,12 +30,15 @@ import type {
 } from "../../lib/types";
 import {
   applyComposerFormatting,
+  applyEmojiShortcodeSelection,
   applyMentionSelection,
   type ComposerFormatStyle,
   computeComposerCharacterState,
+  detectEmojiShortcodeQuery,
   detectMentionQuery,
   disambiguateAttachmentFileName,
   encodeBytesToBase64,
+  type EmojiShortcodeTriggerState,
   extractFirstHttpUrl,
   extractPastedImageFiles,
   filterMentionCandidates,
@@ -39,11 +46,14 @@ import {
   INLINE_FORMAT_MARKERS,
   insertTextAtCursor,
   loadComposerSendShortcutPreference,
+  loadRecentEmojis,
   MAX_ATTACHMENT_BYTES,
   MAX_STAGED_ATTACHMENTS,
+  recordRecentEmoji,
   resolveComposerEscapeAction,
   resolveComposerFormatShortcut,
   saveComposerSendShortcutPreference,
+  saveRecentEmojis,
   shouldSubmitComposerOnEnterKeyPress,
   shouldTriggerEditLastMessage,
   stageAttachmentBatch,
@@ -75,6 +85,7 @@ interface MessageComposerProps {
   isGroup?: boolean;
   generateLinkPreviews?: boolean;
   onOpenPollCreator?: () => void;
+  contactNicknames?: Record<string, string>;
 }
 
 export function MessageComposer({
@@ -89,6 +100,7 @@ export function MessageComposer({
   isGroup = false,
   generateLinkPreviews = true,
   onOpenPollCreator,
+  contactNicknames,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
@@ -106,11 +118,16 @@ export function MessageComposer({
     null
   );
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
+  const [emojiShortcodeState, setEmojiShortcodeState] =
+    useState<EmojiShortcodeTriggerState | null>(null);
+  const [emojiShortcodeActiveIndex, setEmojiShortcodeActiveIndex] = useState(0);
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
   const lastTypingPingRef = useRef<number>(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const emojiPickerRef = useRef<HTMLDivElement | null>(null);
   const emojiButtonRef = useRef<HTMLButtonElement | null>(null);
   const mentionListRef = useRef<HTMLDivElement | null>(null);
+  const emojiShortcodeListRef = useRef<HTMLDivElement | null>(null);
   const draftTimerRef = useRef<number | null>(null);
   const latestTextRef = useRef(initialText);
   const lastFlushedTextRef = useRef(initialText);
@@ -221,8 +238,31 @@ export function MessageComposer({
   }, [mentionState]);
 
   const mentionCandidates = useMemo(
-    () => (isGroup && mentionState ? filterMentionCandidates(members, mentionState.query, true) : []),
-    [isGroup, mentionState, members]
+    () =>
+      isGroup && mentionState
+        ? filterMentionCandidates(members, mentionState.query, true, contactNicknames)
+        : [],
+    [isGroup, mentionState, members, contactNicknames]
+  );
+
+  useEffect(() => {
+    if (!emojiShortcodeState) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (emojiShortcodeListRef.current?.contains(target)) return;
+      if (textareaRef.current?.contains(target)) return;
+      setEmojiShortcodeState(null);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [emojiShortcodeState]);
+
+  const emojiShortcodeCandidates = useMemo(
+    () =>
+      emojiShortcodeState && !(isGroup && mentionState && mentionCandidates.length > 0)
+        ? searchEmojiShortcodes(emojiShortcodeState.query, recentEmojis, 8)
+        : [],
+    [emojiShortcodeState, isGroup, mentionState, mentionCandidates.length, recentEmojis]
   );
 
   const revokePreviewUrl = (url: string | null) => {
@@ -423,6 +463,12 @@ export function MessageComposer({
     const nextMention = detectMentionQuery(val, cursor);
     setMentionState(nextMention);
     setMentionActiveIndex(0);
+    if (isGroup && nextMention) {
+      setEmojiShortcodeState(null);
+    } else {
+      setEmojiShortcodeState(detectEmojiShortcodeQuery(val, cursor));
+      setEmojiShortcodeActiveIndex(0);
+    }
   };
 
   const handlePickAttachment = async () => {
@@ -449,6 +495,27 @@ export function MessageComposer({
     });
   };
 
+  const selectEmojiShortcode = (entry: EmojiCatalogEntry) => {
+    if (!emojiShortcodeState) return;
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? text.length;
+    const result = applyEmojiShortcodeSelection(
+      text,
+      emojiShortcodeState.start,
+      cursor,
+      entry.emoji
+    );
+    const nextRecent = recordRecentEmoji(recentEmojis, entry.emoji);
+    setRecentEmojis(nextRecent);
+    saveRecentEmojis(nextRecent);
+    setEmojiShortcodeState(null);
+    handleTextChange(result.text, result.cursor);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(result.cursor, result.cursor);
+    });
+  };
+
   const submitMessage = async () => {
     setError(null);
     const trimmed = text.trim();
@@ -465,6 +532,7 @@ export function MessageComposer({
       onTypingChange(false);
       flushDraftNow("");
       setMentionState(null);
+      setEmojiShortcodeState(null);
       try {
         await onSend(trimmed, undefined);
       } catch (err) {
@@ -509,6 +577,7 @@ export function MessageComposer({
       onTypingChange(false);
       flushDraftNow("");
       setMentionState(null);
+      setEmojiShortcodeState(null);
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -563,6 +632,31 @@ export function MessageComposer({
         return;
       }
     }
+    if (emojiShortcodeState && emojiShortcodeCandidates.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setEmojiShortcodeActiveIndex((i) => (i + 1) % emojiShortcodeCandidates.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setEmojiShortcodeActiveIndex(
+          (i) => (i - 1 + emojiShortcodeCandidates.length) % emojiShortcodeCandidates.length
+        );
+        return;
+      }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        e.preventDefault();
+        selectEmojiShortcode(emojiShortcodeCandidates[emojiShortcodeActiveIndex]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setEmojiShortcodeState(null);
+        return;
+      }
+    }
     if (e.key === "Enter") {
       const shouldSubmit = shouldSubmitComposerOnEnterKeyPress(
         sendShortcut,
@@ -583,7 +677,13 @@ export function MessageComposer({
     if (
       e.key === "ArrowUp" &&
       onEditLastMessage &&
-      shouldTriggerEditLastMessage(text, Boolean(mentionState && mentionCandidates.length > 0))
+      shouldTriggerEditLastMessage(
+        text,
+        Boolean(
+          (mentionState && mentionCandidates.length > 0) ||
+            (emojiShortcodeState && emojiShortcodeCandidates.length > 0)
+        )
+      )
     ) {
       e.preventDefault();
       onEditLastMessage();
@@ -704,10 +804,15 @@ export function MessageComposer({
             <Reply className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
             <div className="min-w-0">
               <span className="font-medium text-[var(--accent-text)]">
-                Replying to {replyingTo.sender_display_name}
+                Replying to{" "}
+                {resolveUserDisplayName(
+                  replyingTo.sender_id,
+                  replyingTo.sender_display_name,
+                  contactNicknames
+                )}
               </span>
               <p className="truncate text-[var(--text-muted)]">
-                {replyingTo.text ||
+                {(replyingTo.text ? maskSpoilersInText(replyingTo.text) : null) ||
                   (replyingTo.attachment
                     ? `Attachment: ${replyingTo.attachment.file_name}`
                     : "Encrypted message")}
@@ -812,6 +917,12 @@ export function MessageComposer({
                 Icon: Strikethrough,
               },
               {
+                style: "spoiler",
+                label: "Spoiler",
+                title: "Spoiler (||text||)",
+                Icon: EyeOff,
+              },
+              {
                 style: "inline_code",
                 label: "Inline Code",
                 title: "Inline Code (Ctrl+E)",
@@ -842,7 +953,12 @@ export function MessageComposer({
             ref={mentionListRef}
             className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-64 max-h-56 overflow-y-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-lg py-1"
           >
-            {mentionCandidates.map((member, index) => (
+            {mentionCandidates.map((member, index) => {
+              const resolvedName =
+                member.user_id === "__all__"
+                  ? member.display_name
+                  : resolveUserDisplayName(member.user_id, member.display_name, contactNicknames);
+              return (
               <button
                 key={member.user_id}
                 type="button"
@@ -858,11 +974,46 @@ export function MessageComposer({
                 }`}
               >
                 <span className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/20 flex items-center justify-center text-[10px] font-semibold text-[var(--accent-text)] shrink-0">
-                  {member.display_name.charAt(0).toUpperCase()}
+                  {resolvedName.charAt(0).toUpperCase()}
                 </span>
-                <span className="truncate font-medium">{member.display_name}</span>
+                <span className="truncate font-medium">{resolvedName}</span>
                 <span className="text-xs text-[var(--text-muted)] truncate">
                   @{member.username}
+                </span>
+              </button>
+              );
+            })}
+          </div>
+        )}
+        {emojiShortcodeState && emojiShortcodeCandidates.length > 0 && (
+          <div
+            ref={emojiShortcodeListRef}
+            role="listbox"
+            aria-label="Emoji shortcode suggestions"
+            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-lg py-1"
+          >
+            {emojiShortcodeCandidates.map((entry, index) => (
+              <button
+                key={`${entry.emoji}-${entry.name}`}
+                type="button"
+                role="option"
+                aria-selected={index === emojiShortcodeActiveIndex}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  selectEmojiShortcode(entry);
+                }}
+                onMouseEnter={() => setEmojiShortcodeActiveIndex(index)}
+                className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-sm transition-colors ${
+                  index === emojiShortcodeActiveIndex
+                    ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
+                    : "hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <span className="text-base leading-none shrink-0" aria-hidden="true">
+                  {entry.emoji}
+                </span>
+                <span className="truncate font-medium">
+                  :{entry.name.replace(/\s+/g, "_")}:
                 </span>
               </button>
             ))}

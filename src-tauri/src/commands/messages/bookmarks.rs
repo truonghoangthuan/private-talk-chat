@@ -38,7 +38,10 @@ fn snapshot_to_dto(entry: &SavedBookmarkEntry, conv_title: &str) -> SavedBookmar
         message_id: entry.message_id.to_string(),
         sender_id: entry.sender_id.to_string(),
         sender_display_name: entry.sender_display_name.clone(),
-        text_preview: entry.text_preview.clone(),
+        text_preview: entry
+            .text_preview
+            .as_deref()
+            .map(super::super::spoiler::mask_spoilers),
         attachment_file_name: entry.attachment_file_name.clone(),
         message_created_at: entry.message_created_at,
         saved_at: entry.saved_at,
@@ -140,7 +143,12 @@ pub async fn bookmark_toggle_core(
         message_id: mid,
         sender_id: row.sender_id,
         sender_display_name: sender_prof.display_name,
-        text_preview: env.text.as_deref().map(truncate_preview),
+        text_preview: env
+            .text
+            .as_deref()
+            .map(super::super::spoiler::mask_spoilers)
+            .as_deref()
+            .map(truncate_preview),
         attachment_file_name: env.attachment.as_ref().map(|a| a.file_name.clone()),
         message_created_at: row.created_at,
         saved_at: Utc::now(),
@@ -208,7 +216,9 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
                 .list_conversation_members(&sess.supabase_access_token, c.id)
                 .await
                 .unwrap_or_default();
-            let title = if let Some(peer) = members.iter().find(|m| m.user_id != sess.user_id) {
+            let title = if members.len() == 1 && members[0].user_id == sess.user_id {
+                "Note to Self".to_string()
+            } else if let Some(peer) = members.iter().find(|m| m.user_id != sess.user_id) {
                 get_profile_cached(state, &sess.supabase_access_token, peer.user_id)
                     .await
                     .map(|p| p.display_name)
@@ -312,7 +322,12 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
             mutated = true;
             continue;
         };
-        let next_preview = env.text.as_deref().map(truncate_preview);
+        let next_preview = env
+            .text
+            .as_deref()
+            .map(super::super::spoiler::mask_spoilers)
+            .as_deref()
+            .map(truncate_preview);
         let next_att = env.attachment.as_ref().map(|a| a.file_name.clone());
         let next_sender_name = profiles
             .get(&row.sender_id)

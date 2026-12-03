@@ -6,6 +6,7 @@ import type { ContactDto, ConversationDto } from "../../lib/types";
 import {
   areAllVisibleContactsSelected,
   filterContacts,
+  resolveUserDisplayName,
   toggleVisibleContacts,
 } from "../../lib/conversations";
 
@@ -27,6 +28,12 @@ interface GroupManageDrawerProps {
   onAddMember: (conversationId: string, contactUserId: string) => Promise<void>;
   onRemoveMember: (conversationId: string, targetUserId: string) => Promise<void>;
   onLeaveGroup: (conversationId: string) => Promise<void>;
+  contactNicknames?: Record<string, string>;
+  onEditNickname?: (target: {
+    userId: string;
+    originalDisplayName: string;
+    username: string;
+  }) => void;
 }
 
 export function GroupManageDrawer({
@@ -42,6 +49,8 @@ export function GroupManageDrawer({
   onAddMember,
   onRemoveMember,
   onLeaveGroup,
+  contactNicknames,
+  onEditNickname,
 }: GroupManageDrawerProps) {
   const [groupName, setGroupName] = useState(
     mode === "manage" && conversation?.name ? conversation.name : ""
@@ -88,10 +97,10 @@ export function GroupManageDrawer({
     conversation?.members.map((m) => m.user_id) || []
   );
   const addableContacts = contacts.filter((c) => !existingMemberIds.has(c.id));
-  const filteredContacts = filterContacts(contacts, contactQuery);
+  const filteredContacts = filterContacts(contacts, contactQuery, contactNicknames);
   const visibleContactIds = filteredContacts.map((contact) => contact.id);
   const allVisibleSelected = areAllVisibleContactsSelected(selectedContactIds, visibleContactIds);
-  const filteredAddableContacts = filterContacts(addableContacts, contactQuery);
+  const filteredAddableContacts = filterContacts(addableContacts, contactQuery, contactNicknames);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -353,7 +362,7 @@ export function GroupManageDrawer({
                         }
                       />
                       <span className="flex-1 truncate font-medium">
-                        {c.display_name} (@{c.username})
+                        {resolveUserDisplayName(c.id, c.display_name, contactNicknames)} (@{c.username})
                       </span>
                     </label>
                   );
@@ -494,9 +503,32 @@ export function GroupManageDrawer({
                             m.is_online ? "bg-[#10B981]" : "bg-slate-500"
                           }`}
                         />
-                        <span className="text-xs font-medium truncate">
-                          {m.display_name}
+                        <span
+                          className="text-xs font-medium truncate"
+                          title={
+                            contactNicknames?.[m.user_id]
+                              ? `${m.display_name} (@${m.username})`
+                              : `@${m.username}`
+                          }
+                        >
+                          {resolveUserDisplayName(m.user_id, m.display_name, contactNicknames)}
                         </span>
+                        {m.user_id !== currentUserId && onEditNickname && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onEditNickname({
+                                userId: m.user_id,
+                                originalDisplayName: m.display_name,
+                                username: m.username,
+                              })
+                            }
+                            aria-label={`Set local nickname for ${m.username}`}
+                            className="text-[10px] text-[var(--accent-text)] hover:underline shrink-0"
+                          >
+                            {contactNicknames?.[m.user_id] ? "Edit" : "Nickname"}
+                          </button>
+                        )}
                         {!m.is_online &&
                           (() => {
                             const lastActive = formatLastActiveLabel(m.last_active_at);
@@ -586,7 +618,7 @@ export function GroupManageDrawer({
                         className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
                       >
                         <span className="text-xs truncate">
-                          {c.display_name} (@{c.username})
+                          {resolveUserDisplayName(c.id, c.display_name, contactNicknames)} (@{c.username})
                         </span>
                         <button
                           type="button"

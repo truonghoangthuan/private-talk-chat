@@ -94,6 +94,115 @@ export function splitMessageTextIntoFormatSegments(text: string): MessageFormatS
   return segments;
 }
 
+export interface MessageSpoilerSegment {
+  type: "text" | "spoiler";
+  text: string;
+}
+
+function findValidSpoilerCloseInLine(line: string, innerStart: number): number {
+  let searchFrom = innerStart;
+  while (true) {
+    const closeIdx = line.indexOf("||", searchFrom);
+    if (closeIdx === -1) return -1;
+    if (closeIdx > innerStart) {
+      const lastChar = line[closeIdx - 1];
+      if (!/\s/.test(lastChar) && lastChar !== "|") {
+        return closeIdx;
+      }
+    }
+    searchFrom = closeIdx + 2;
+  }
+}
+
+export function splitMessageTextIntoSpoilerSegments(text: string): MessageSpoilerSegment[] {
+  if (!text) return [];
+  if (!text.includes("||")) return [{ type: "text", text }];
+
+  const segments: MessageSpoilerSegment[] = [];
+  const pushText = (chunk: string) => {
+    if (!chunk) return;
+    const prev = segments[segments.length - 1];
+    if (prev && prev.type === "text") {
+      prev.text += chunk;
+    } else {
+      segments.push({ type: "text", text: chunk });
+    }
+  };
+
+  const lines = text.split("\n");
+  let idx = 0;
+  while (idx < lines.length) {
+    const rawLine = lines[idx];
+    const trimmed = rawLine.replace(/\r$/, "");
+    if (/^```[A-Za-z0-9_+-]*\s*$/.test(trimmed)) {
+      const closeIdx = lines.findIndex(
+        (l, j) => j > idx && /^```\s*$/.test(l.replace(/\r$/, ""))
+      );
+      if (closeIdx !== -1) {
+        const blockText =
+          lines.slice(idx, closeIdx + 1).join("\n") + (closeIdx + 1 < lines.length ? "\n" : "");
+        pushText(blockText);
+        idx = closeIdx + 1;
+        continue;
+      }
+    }
+
+    let i = 0;
+    let buf = "";
+    while (i < rawLine.length) {
+      if (rawLine[i] === "`") {
+        const closeTick = rawLine.indexOf("`", i + 1);
+        if (closeTick !== -1) {
+          buf += rawLine.slice(i, closeTick + 1);
+          i = closeTick + 1;
+          continue;
+        }
+        buf += "`";
+        i += 1;
+        continue;
+      }
+
+      if (rawLine.startsWith("||", i)) {
+        const innerStart = i + 2;
+        const firstChar = rawLine[innerStart];
+        if (firstChar !== undefined && !/\s/.test(firstChar) && firstChar !== "|") {
+          const closeIdx = findValidSpoilerCloseInLine(rawLine, innerStart);
+          if (closeIdx !== -1) {
+            if (buf) {
+              pushText(buf);
+              buf = "";
+            }
+            segments.push({ type: "spoiler", text: rawLine.slice(innerStart, closeIdx) });
+            i = closeIdx + 2;
+            continue;
+          }
+        }
+        buf += "||";
+        i += 2;
+        continue;
+      }
+
+      buf += rawLine[i];
+      i += 1;
+    }
+
+    if (idx + 1 < lines.length) {
+      buf += "\n";
+    }
+    pushText(buf);
+    idx += 1;
+  }
+
+  return segments;
+}
+
+export function maskSpoilersInText(text: string): string {
+  if (!text || !text.includes("||")) return text;
+  return splitMessageTextIntoSpoilerSegments(text)
+    .map((seg) => (seg.type === "spoiler" ? "[Spoiler]" : seg.text))
+    .join("");
+}
+
 export function splitMessageTextIntoLinkSegments(text: string): MessageTextSegment[] {
   if (!text) return [];
 

@@ -15,8 +15,8 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { formatFileSize, formatLastActiveLabel, formatPinnedTimestamp } from "../../lib/formatting";
-import { formatTimedMuteRemaining, getPresenceMeta } from "../../lib/conversations";
+import { formatFileSize, formatLastActiveLabel, formatPinnedTimestamp, maskSpoilersInText } from "../../lib/formatting";
+import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type {
   ConversationAlertMode,
@@ -57,6 +57,13 @@ interface VaultInspectorProps {
   messages: MessageDto[];
   pinnedMessages: PinnedMessageDto[];
   use24Hour?: boolean;
+  spoilerResetVersion?: number;
+  contactNicknames?: Record<string, string>;
+  onEditNickname?: (target: {
+    userId: string;
+    originalDisplayName: string;
+    username: string;
+  }) => void;
   onClose: () => void;
   onJumpToMessage: (messageId: string) => void;
   onUnpinMessage: (messageId: string) => Promise<void>;
@@ -78,6 +85,9 @@ export function VaultInspector({
   messages,
   pinnedMessages,
   use24Hour = false,
+  spoilerResetVersion = 0,
+  contactNicknames,
+  onEditNickname,
   onClose,
   onJumpToMessage,
   onUnpinMessage,
@@ -216,7 +226,7 @@ export function VaultInspector({
     const liveMessageIds = new Set(messages.map((m) => m.id));
     for (const m of messages) {
       if (m.status === "verified" && !m.is_removed && m.text) {
-        for (const url of extractHttpUrlsClient(m.text)) {
+        for (const url of extractHttpUrlsClient(maskSpoilersInText(m.text))) {
           byKey.set(`${m.id}:${url}`, {
             message_id: m.id,
             sender_id: m.sender_id,
@@ -299,7 +309,7 @@ export function VaultInspector({
           </section>
         )}
 
-        {onChangeAlertMode && (
+        {onChangeAlertMode && !conversation.is_self && (
           <section className="p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -479,8 +489,13 @@ export function VaultInspector({
                               {item.file_name}
                             </p>
                             <p className="text-[10px] text-[var(--text-muted)]">
-                              {formatFileSize(item.size_bytes)} · {item.sender_display_name} ·{" "}
-                              {formatPinnedTimestamp(item.created_at, use24Hour)}
+                              {formatFileSize(item.size_bytes)} ·{" "}
+                              {resolveUserDisplayName(
+                                item.sender_id,
+                                item.sender_display_name,
+                                contactNicknames
+                              )}{" "}
+                              · {formatPinnedTimestamp(item.created_at, use24Hour)}
                             </p>
                           </div>
                         </div>
@@ -554,8 +569,12 @@ export function VaultInspector({
                     </a>
                     <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
                       <span>
-                        {item.sender_display_name} ·{" "}
-                        {formatPinnedTimestamp(item.created_at, use24Hour)}
+                        {resolveUserDisplayName(
+                          item.sender_id,
+                          item.sender_display_name,
+                          contactNicknames
+                        )}{" "}
+                        · {formatPinnedTimestamp(item.created_at, use24Hour)}
                       </span>
                       <button
                         type="button"
@@ -587,6 +606,8 @@ export function VaultInspector({
               onUnpinMessage={onUnpinMessage}
               compact
               use24Hour={use24Hour}
+              spoilerResetVersion={spoilerResetVersion}
+              contactNicknames={contactNicknames}
             />
           </div>
         </section>
@@ -632,8 +653,19 @@ export function VaultInspector({
                       className={`w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`}
                     />
                     <div className="min-w-0">
-                      <span className="truncate font-medium text-[var(--text-primary)] block">
-                        {member.display_name}
+                      <span
+                        className="truncate font-medium text-[var(--text-primary)] block"
+                        title={
+                          contactNicknames?.[member.user_id]
+                            ? `${member.display_name} (@${member.username})`
+                            : `@${member.username}`
+                        }
+                      >
+                        {resolveUserDisplayName(
+                          member.user_id,
+                          member.display_name,
+                          contactNicknames
+                        )}
                         {member.user_id === currentUserId ? " (You)" : ""}
                       </span>
                       {memberPresence.status_note ? (
@@ -653,11 +685,30 @@ export function VaultInspector({
                       )}
                     </div>
                   </div>
-                  {member.is_host && (
-                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--accent-primary)]/15 text-[var(--accent-text)]">
-                      Host
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {member.user_id !== currentUserId && onEditNickname && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onEditNickname({
+                            userId: member.user_id,
+                            originalDisplayName: member.display_name,
+                            username: member.username,
+                          })
+                        }
+                        aria-label={`Set local nickname for ${member.username}`}
+                        title="Set local nickname"
+                        className="px-1.5 py-0.5 rounded text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                      >
+                        {contactNicknames?.[member.user_id] ? "Edit" : "Nickname"}
+                      </button>
+                    )}
+                    {member.is_host && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--accent-primary)]/15 text-[var(--accent-text)]">
+                        Host
+                      </span>
+                    )}
+                  </div>
                 </li>
               );
             })}

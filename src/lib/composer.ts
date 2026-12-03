@@ -149,6 +149,11 @@ export interface MentionTriggerState {
   start: number;
 }
 
+export interface EmojiShortcodeTriggerState {
+  query: string;
+  start: number;
+}
+
 export interface MentionCandidate {
   user_id: string;
   username: string;
@@ -193,6 +198,7 @@ export const INLINE_FORMAT_MARKERS = {
   bold: "**",
   italic: "*",
   strikethrough: "~~",
+  spoiler: "||",
 } as const;
 
 export type ComposerFormatShortcut = keyof typeof INLINE_FORMAT_MARKERS;
@@ -391,21 +397,37 @@ export function detectMentionQuery(text: string, cursor: number): MentionTrigger
 export function filterMentionCandidates<T extends MentionCandidate>(
   members: T[],
   query: string,
-  includeAll: boolean = false
+  includeAll: boolean = false,
+  contactNicknames?: Record<string, string>
 ): T[] {
   const needle = query.trim().toLowerCase();
   const ranked = members
     .map((member) => {
       const username = member.username.toLowerCase();
       const displayName = member.display_name.toLowerCase();
-      if (needle && !username.includes(needle) && !displayName.includes(needle)) return null;
-      const prefixRank = username.startsWith(needle) || displayName.startsWith(needle) ? 0 : 1;
-      return { member, prefixRank };
+      const nickname = contactNicknames?.[member.user_id]?.trim().toLowerCase() ?? "";
+      if (
+        needle &&
+        !username.includes(needle) &&
+        !displayName.includes(needle) &&
+        !(nickname && nickname.includes(needle))
+      ) {
+        return null;
+      }
+      const prefixRank =
+        username.startsWith(needle) ||
+        displayName.startsWith(needle) ||
+        (nickname && nickname.startsWith(needle))
+          ? 0
+          : 1;
+      const sortLabel = nickname || member.display_name;
+      return { member, prefixRank, sortLabel };
     })
-    .filter((entry): entry is { member: T; prefixRank: number } => entry !== null)
+    .filter(
+      (entry): entry is { member: T; prefixRank: number; sortLabel: string } => entry !== null
+    )
     .sort(
-      (a, b) =>
-        a.prefixRank - b.prefixRank || a.member.display_name.localeCompare(b.member.display_name)
+      (a, b) => a.prefixRank - b.prefixRank || a.sortLabel.localeCompare(b.sortLabel)
     );
   const results = ranked.map((entry) => entry.member);
   if (
@@ -431,6 +453,55 @@ export function applyMentionSelection(
   const before = text.slice(0, Math.max(0, Math.min(start, text.length)));
   const after = text.slice(Math.max(0, Math.min(cursor, text.length)));
   const inserted = `@${username} `;
+  return { text: before + inserted + after, cursor: before.length + inserted.length };
+}
+
+export function isCursorInsideCodeContext(text: string, cursor: number): boolean {
+  const end = Math.max(0, Math.min(cursor, text.length));
+  let inFence = false;
+  let inInline = false;
+  let i = 0;
+  while (i < end) {
+    if (text.startsWith("```", i)) {
+      inFence = !inFence;
+      i += 3;
+      continue;
+    }
+    if (!inFence && text[i] === "`") {
+      inInline = !inInline;
+    }
+    i += 1;
+  }
+  return inFence || inInline;
+}
+
+export function detectEmojiShortcodeQuery(
+  text: string,
+  cursor: number
+): EmojiShortcodeTriggerState | null {
+  const end = Math.max(0, Math.min(cursor, text.length));
+  if (isCursorInsideCodeContext(text, end)) return null;
+  let i = end;
+  while (i > 0 && /[a-zA-Z0-9_+-]/.test(text[i - 1])) {
+    i -= 1;
+  }
+  const colonIdx = i - 1;
+  if (colonIdx < 0 || text[colonIdx] !== ":") return null;
+  if (colonIdx > 0 && !/\s/.test(text[colonIdx - 1])) return null;
+  const query = text.slice(i, end);
+  if (query.length < 2 || !/^[a-zA-Z0-9_+-]+$/.test(query)) return null;
+  return { query, start: colonIdx };
+}
+
+export function applyEmojiShortcodeSelection(
+  text: string,
+  start: number,
+  cursor: number,
+  emoji: string
+): TextInsertionResult {
+  const before = text.slice(0, Math.max(0, Math.min(start, text.length)));
+  const after = text.slice(Math.max(0, Math.min(cursor, text.length)));
+  const inserted = `${emoji} `;
   return { text: before + inserted + after, cursor: before.length + inserted.length };
 }
 
@@ -627,6 +698,7 @@ export type ComposerFormatStyle =
   | "bold"
   | "italic"
   | "strikethrough"
+  | "spoiler"
   | "inline_code"
   | "code_block"
   | "quote";
@@ -640,6 +712,7 @@ export function applyComposerFormatting(
   if (style === "bold") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "**");
   if (style === "italic") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "*");
   if (style === "strikethrough") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "~~");
+  if (style === "spoiler") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "||");
   if (style === "inline_code") return toggleInlineFormatMarker(text, selectionStart, selectionEnd, "`");
 
   const length = text.length;

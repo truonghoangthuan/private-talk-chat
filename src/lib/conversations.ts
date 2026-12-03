@@ -1,4 +1,4 @@
-import { messageMentionsViewer } from "./formatting";
+import { maskSpoilersInText, messageMentionsViewer } from "./formatting";
 import type {
   AvailabilityStatus,
   ContactDto,
@@ -94,25 +94,58 @@ export const MAX_MESSAGE_TOASTS = 4;
 export const MESSAGE_TOAST_AUTO_DISMISS_MS = 6000;
 const TOAST_PREVIEW_MAX_CHARS = 120;
 
+export function resolveUserDisplayName(
+  userId: string | null | undefined,
+  fallbackDisplayName: string,
+  contactNicknames?: Record<string, string>
+): string {
+  if (userId && contactNicknames) {
+    const nick = contactNicknames[userId]?.trim();
+    if (nick) return nick;
+  }
+  return fallbackDisplayName;
+}
+
 export function getConversationTitle(
   conv: ConversationDto,
-  currentUserId: string
+  currentUserId: string,
+  contactNicknames?: Record<string, string>
 ): string {
+  if (conv.is_self) return "Note to Self";
   if (conv.is_group) return conv.name || "Untitled Group";
   const peer = conv.members.find((m) => m.user_id !== currentUserId);
-  return peer?.display_name || peer?.username || "Direct Chat";
+  if (!peer) return "Direct Chat";
+  return (
+    resolveUserDisplayName(peer.user_id, peer.display_name, contactNicknames) ||
+    peer.username ||
+    "Direct Chat"
+  );
 }
 
 export function filterConversations(
   conversations: ConversationDto[],
   query: string,
-  currentUserId: string
+  currentUserId: string,
+  contactNicknames?: Record<string, string>
 ): ConversationDto[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return conversations;
   return conversations.filter((conv) => {
-    const title = getConversationTitle(conv, currentUserId).toLowerCase();
+    const title = getConversationTitle(conv, currentUserId, contactNicknames).toLowerCase();
     const preview = (conv.latest_preview || "").toLowerCase();
+    if (conv.is_self && ("note to self".includes(needle) || "saved".includes(needle))) {
+      return true;
+    }
+    if (!conv.is_group && !conv.is_self) {
+      const peer = conv.members.find((m) => m.user_id !== currentUserId);
+      if (
+        peer &&
+        (peer.display_name.toLowerCase().includes(needle) ||
+          peer.username.toLowerCase().includes(needle))
+      ) {
+        return true;
+      }
+    }
     return title.includes(needle) || preview.includes(needle);
   });
 }
@@ -172,26 +205,37 @@ export function buildConversationPreviewLabel(
   if (trimmedDraft) {
     return { text: `Draft: ${trimmedDraft}`, isDraft: true };
   }
-  return { text: latestPreview || emptyPlaceholder, isDraft: false };
+  return {
+    text: latestPreview ? maskSpoilersInText(latestPreview) : emptyPlaceholder,
+    isDraft: false,
+  };
 }
 
 export function buildQuickSwitcherResults(
   conversations: ConversationDto[],
   query: string,
   currentUserId: string,
-  pinnedIds: string[]
+  pinnedIds: string[],
+  contactNicknames?: Record<string, string>
 ): ConversationDto[] {
   const ordered = sortConversationsForSidebar(conversations, pinnedIds);
-  return filterConversations(ordered, query, currentUserId);
+  return filterConversations(ordered, query, currentUserId, contactNicknames);
 }
 
-export function filterContacts(contacts: ContactDto[], query: string): ContactDto[] {
+export function filterContacts(
+  contacts: ContactDto[],
+  query: string,
+  contactNicknames?: Record<string, string>
+): ContactDto[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return contacts;
   return contacts.filter((c) => {
+    const resolved = resolveUserDisplayName(c.id, c.display_name, contactNicknames).toLowerCase();
     const displayName = c.display_name.toLowerCase();
     const username = c.username.toLowerCase();
-    return displayName.includes(needle) || username.includes(needle);
+    return (
+      resolved.includes(needle) || displayName.includes(needle) || username.includes(needle)
+    );
   });
 }
 
@@ -325,9 +369,10 @@ export function shouldShowMessageNotificationToast(
 export function buildMessageNotificationPreview(message: MessageDto): string {
   const trimmed = message.text?.trim();
   if (trimmed) {
-    return trimmed.length > TOAST_PREVIEW_MAX_CHARS
-      ? `${trimmed.slice(0, TOAST_PREVIEW_MAX_CHARS)}…`
-      : trimmed;
+    const masked = maskSpoilersInText(trimmed);
+    return masked.length > TOAST_PREVIEW_MAX_CHARS
+      ? `${masked.slice(0, TOAST_PREVIEW_MAX_CHARS)}…`
+      : masked;
   }
   if (message.poll) {
     const q = `Poll: ${message.poll.question}`;
@@ -370,7 +415,8 @@ export function applyMessageUpsertToConversations(
     ? "Message removed"
     : msg.status === "verification_failed"
     ? "Verification failed — content blocked"
-    : msg.text || (msg.attachment ? `[${msg.attachment.file_name}]` : target.latest_preview);
+    : (msg.text ? maskSpoilersInText(msg.text) : null) ||
+      (msg.attachment ? `[${msg.attachment.file_name}]` : target.latest_preview);
 
   const isLatestOrNewer =
     !target.latest_timestamp || msg.created_at >= target.latest_timestamp;
@@ -378,6 +424,7 @@ export function applyMessageUpsertToConversations(
     !target.latest_timestamp || msg.created_at > target.latest_timestamp;
   const alreadyCounted = countedMessageIds?.has(msg.id) ?? false;
   const shouldIncrementUnread =
+    !target.is_self &&
     !msg.is_removed &&
     !msg.is_edited &&
     msg.sender_id !== currentUserId &&
@@ -402,6 +449,140 @@ export function applyMessageUpsertToConversations(
   next[idx] = updated;
   next.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   return { next, found: true, incrementedUnread: shouldIncrementUnread };
+}
+
+export function isMessageAttentionForViewer(
+  msg: MessageDto,
+  currentUserId: string,
+  currentUsername: string,
+  isGroup: boolean
+): boolean {
+  if (msg.is_removed || msg.status !== "verified") return false;
+  if (msg.sender_id === currentUserId) return false;
+  if (messageMentionsViewer(msg.text, currentUsername, isGroup)) return true;
+  return msg.reply_to?.sender_id === currentUserId;
+}
+
+export function applyAttentionUpsertToConversations(
+  conversations: ConversationDto[],
+  msg: MessageDto,
+  currentUserId: string,
+  currentUsername: string,
+  isVisibleInViewport: boolean = false
+): ConversationDto[] {
+  const idx = conversations.findIndex((c) => c.id === msg.conversation_id);
+  if (idx === -1) return conversations;
+  const target = conversations[idx];
+  if (target.is_self) return conversations;
+
+  const existing = target.unread_attention_message_ids;
+  const hasId = existing.includes(msg.id);
+  const qualifies =
+    !isVisibleInViewport &&
+    isMessageAttentionForViewer(msg, currentUserId, currentUsername, target.is_group);
+
+  if (qualifies && !hasId) {
+    const next = [...conversations];
+    next[idx] = { ...target, unread_attention_message_ids: [...existing, msg.id] };
+    return next;
+  }
+  if (!qualifies && hasId) {
+    const next = [...conversations];
+    next[idx] = {
+      ...target,
+      unread_attention_message_ids: existing.filter((id) => id !== msg.id),
+    };
+    return next;
+  }
+  return conversations;
+}
+
+/**
+ * Merges a `realtime:conversation_updated` payload into the conversation list without
+ * discarding client-tracked `unread_attention_message_ids` on stale or non-clearance updates.
+ */
+export function mergeConversationUpdate(
+  conversations: ConversationDto[],
+  incoming: ConversationDto
+): ConversationDto[] {
+  const existing = conversations.find((c) => c.id === incoming.id);
+  let merged: ConversationDto;
+  if (!existing) {
+    merged = incoming.is_self
+      ? { ...incoming, unread_count: 0, unread_attention_message_ids: [] }
+      : incoming;
+  } else if (incoming.is_self) {
+    merged = {
+      ...incoming,
+      unread_count: 0,
+      unread_attention_message_ids: [],
+    };
+  } else if (incoming.updated_at < existing.updated_at) {
+    const mergedAttention = [...existing.unread_attention_message_ids];
+    for (const id of incoming.unread_attention_message_ids) {
+      if (!mergedAttention.includes(id)) mergedAttention.push(id);
+    }
+    merged = {
+      ...incoming,
+      latest_preview: existing.latest_preview,
+      latest_timestamp: existing.latest_timestamp,
+      unread_count: existing.unread_count,
+      updated_at: existing.updated_at,
+      unread_attention_message_ids: mergedAttention,
+    };
+  } else {
+    let nextAttention: string[];
+    if (incoming.unread_count === 0) {
+      nextAttention = [];
+    } else if (incoming.unread_attention_message_ids.length > 0) {
+      nextAttention = incoming.unread_attention_message_ids;
+    } else if (
+      incoming.unread_count >= existing.unread_count &&
+      existing.unread_attention_message_ids.length > 0
+    ) {
+      nextAttention = existing.unread_attention_message_ids;
+    } else {
+      nextAttention = [];
+    }
+    merged = {
+      ...incoming,
+      unread_attention_message_ids: nextAttention,
+    };
+  }
+
+  const next = existing
+    ? conversations.map((c) => (c.id === incoming.id ? merged : c))
+    : [merged, ...conversations];
+  return [...next].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+}
+
+export function removeAttentionMessageId(
+  conversations: ConversationDto[],
+  conversationId: string,
+  messageId: string
+): ConversationDto[] {
+  const idx = conversations.findIndex((c) => c.id === conversationId);
+  if (idx === -1) return conversations;
+  const target = conversations[idx];
+  if (!target.unread_attention_message_ids.includes(messageId)) return conversations;
+  const next = [...conversations];
+  next[idx] = {
+    ...target,
+    unread_attention_message_ids: target.unread_attention_message_ids.filter(
+      (id) => id !== messageId
+    ),
+  };
+  return next;
+}
+
+export function clearAllAttentionIds(conversations: ConversationDto[]): ConversationDto[] {
+  let changed = false;
+  const next = conversations.map((c) => {
+    if (c.unread_attention_message_ids.length === 0) return c;
+    changed = true;
+    return { ...c, unread_attention_message_ids: [] };
+  });
+  return changed ? next : conversations;
 }
 
 export type StatusExpiryPreset = "30m" | "1h" | "4h" | "today" | "never";

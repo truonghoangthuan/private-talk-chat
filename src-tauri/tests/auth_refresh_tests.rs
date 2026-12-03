@@ -93,6 +93,7 @@ fn sample_session(user_id: Uuid, access_token: String, refresh_token: String) ->
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
     }
 }
 

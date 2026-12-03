@@ -330,3 +330,47 @@ export function searchEmojiCatalog(
     return entry.keywords.some((kw) => kw.toLowerCase().includes(q));
   });
 }
+
+export function searchEmojiShortcodes(
+  query: string,
+  recentEmojis: readonly string[],
+  limit: number = 8
+): EmojiCatalogEntry[] {
+  const q = query.trim().toLowerCase().replace(/[_-]+/g, " ");
+  if (!q || limit <= 0) return [];
+
+  const recentRank = new Map<string, number>();
+  recentEmojis.forEach((emoji, idx) => {
+    if (!recentRank.has(emoji)) recentRank.set(emoji, idx);
+  });
+
+  const scored: Array<{ entry: EmojiCatalogEntry; tier: number; recent: number; idx: number }> = [];
+  for (let idx = 0; idx < OFFLINE_EMOJI_CATALOG.length; idx++) {
+    const entry = OFFLINE_EMOJI_CATALOG[idx];
+    const name = entry.name.toLowerCase();
+    let tier = -1;
+    if (name === q) {
+      tier = 0;
+    } else if (name.startsWith(q)) {
+      tier = 1;
+    } else if (entry.keywords.some((kw) => {
+      const k = kw.toLowerCase();
+      return k === q || k.startsWith(q);
+    })) {
+      tier = 2;
+    } else if (name.includes(q) || entry.keywords.some((kw) => kw.toLowerCase().includes(q))) {
+      tier = 3;
+    }
+    if (tier !== -1) {
+      scored.push({
+        entry,
+        tier,
+        recent: recentRank.get(entry.emoji) ?? Number.MAX_SAFE_INTEGER,
+        idx,
+      });
+    }
+  }
+
+  scored.sort((a, b) => a.tier - b.tier || a.recent - b.recent || a.idx - b.idx);
+  return scored.slice(0, limit).map((s) => s.entry);
+}

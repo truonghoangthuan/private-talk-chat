@@ -243,6 +243,7 @@ async fn resolve_reply_preview(
             status: DecryptionStatus::Verified,
             text: env
                 .text
+                .map(|t| super::spoiler::mask_spoilers(&t))
                 .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
             has_attachment: env.attachment.is_some(),
             attachment_mime: env.attachment.map(|a| a.mime_type),
@@ -685,7 +686,8 @@ fn build_reply_preview_from_parent(
             status: DecryptionStatus::Verified,
             text: env
                 .text
-                .clone()
+                .as_deref()
+                .map(super::spoiler::mask_spoilers)
                 .or_else(|| env.poll.as_ref().map(|p| format!("Poll: {}", p.question))),
             has_attachment: env.attachment.is_some(),
             attachment_mime: env.attachment.as_ref().map(|a| a.mime_type.clone()),
@@ -1403,7 +1405,7 @@ pub async fn message_send_with_preview_core(
             sender_id: parent_row.sender_id.to_string(),
             sender_display_name: parent_sender.display_name,
             status: DecryptionStatus::Verified,
-            text: parent_env.text,
+            text: parent_env.text.as_deref().map(super::spoiler::mask_spoilers),
             has_attachment: parent_env.attachment.is_some(),
             attachment_mime: parent_env.attachment.map(|a| a.mime_type),
             is_edited: parent_row.is_edited,
@@ -2431,6 +2433,16 @@ pub async fn typing_set_status<R: Runtime>(
     }
     let cid = Uuid::parse_str(&conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    if let Ok(conv) = state
+        .supabase
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await
+    {
+        let self_dpk = format!("{}:{}", sess.user_id, sess.user_id);
+        if !conv.is_group && conv.direct_pair_key.as_deref() == Some(self_dpk.as_str()) {
+            return Ok(());
+        }
+    }
     state
         .realtime
         .broadcast_typing(cid, sess.user_id, &sess.display_name, is_typing);

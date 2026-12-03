@@ -15,6 +15,8 @@ const baseConv: ConversationDto = {
   latest_preview: null,
   latest_timestamp: null,
   unread_count: 0,
+  is_self: false,
+  unread_attention_message_ids: [],
   updated_at: "2026-11-26T10:00:00Z",
 };
 
@@ -164,5 +166,31 @@ describe("VaultInspector", () => {
     );
     expect(html).toContain("http://privatetalk-media.localhost/avatar/groups/c1/a.png");
     expect(html).toContain("Design review at 4pm");
+  });
+
+  it("masks spoiler text before extracting shared links from live messages", () => {
+    const spoilerLinkMsg: MessageDto = {
+      ...makeMediaMsg(4),
+      id: "spoiler-link-1",
+      attachment: null,
+      text: "Check ||https://hidden-secret.example/token|| and https://visible.example/docs",
+    };
+
+    const html = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={baseConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[spoilerLinkMsg]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(html).toContain("Links (1)");
+    expect(html).not.toContain("https://hidden-secret.example/token");
   });
 });

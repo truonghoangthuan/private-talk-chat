@@ -291,6 +291,8 @@ function makeConv(overrides: Partial<ConversationDto> = {}): ConversationDto {
     latest_preview: "See you tomorrow",
     latest_timestamp: "2026-11-20T00:00:00Z",
     unread_count: 0,
+    is_self: false,
+    unread_attention_message_ids: [],
     updated_at: "2026-11-20T00:00:00Z",
     ...overrides,
   };

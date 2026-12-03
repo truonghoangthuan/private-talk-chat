@@ -139,8 +139,17 @@ export const tauriClient = {
   contactUnblock: (targetUserId: string) =>
     invoke<void>("contact_unblock", { targetUserId }),
 
+  contactNicknameSet: (targetUserId: string, nickname: string | null) =>
+    invoke<Record<string, string>>("contact_nickname_set", {
+      targetUserId,
+      nickname,
+    }),
+
   // Conversations
   conversationList: () => invoke<ConversationDto[]>("conversation_list"),
+
+  conversationOpenNoteToSelf: () =>
+    invoke<ConversationDto>("conversation_open_note_to_self"),
 
   conversationStartDirect: (contactUserId: string) =>
     invoke<ConversationDto>("conversation_start_direct", { contactUserId }),
@@ -546,6 +555,13 @@ export const tauriClient = {
     cb: (payload: SessionRestoreDto) => void
   ): Promise<UnlistenFn> =>
     listen("session:locked", (e) => cb(e.payload as SessionRestoreDto)),
+
+  onContactNicknamesUpdated: (
+    cb: (payload: { contact_nicknames: Record<string, string> }) => void
+  ): Promise<UnlistenFn> =>
+    listen("preferences:contact_nicknames_updated", (e) =>
+      cb(e.payload as { contact_nicknames: Record<string, string> })
+    ),
 
   onNotificationOpenConversation: (
     cb: (payload: { conversation_id: string }) => void

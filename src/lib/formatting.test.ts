@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   formatLastActiveLabel,
   isJumboEmojiMessage,
+  maskSpoilersInText,
   messageMentionsAll,
   messageMentionsViewer,
   parseMessageBlocks,
+  splitMessageTextIntoSpoilerSegments,
 } from "./formatting";
 import {
   computeStatusExpiryTimestamp,
@@ -116,5 +118,33 @@ describe("formatLastActiveLabel & status expiry helpers", () => {
     expect(today).toBeTruthy();
     expect(new Date(today!).getHours()).toBe(23);
     expect(new Date(today!).getMinutes()).toBe(59);
+  });
+});
+
+describe("inline spoiler grammar", () => {
+  it("masks valid spoilers and preserves code spans, fences, and non-spoiler ||", () => {
+    expect(maskSpoilersInText("||secret||")).toBe("[Spoiler]");
+    expect(maskSpoilersInText("Hello ||two words||!")).toBe("Hello [Spoiler]!");
+    expect(maskSpoilersInText("||https://example.com/hidden||")).toBe("[Spoiler]");
+    expect(maskSpoilersInText("||||")).toBe("||||");
+    expect(maskSpoilersInText("||unclosed")).toBe("||unclosed");
+    expect(maskSpoilersInText("a || b || c")).toBe("a || b || c");
+    expect(maskSpoilersInText("`||code||`")).toBe("`||code||`");
+    expect(maskSpoilersInText("```\n||fenced||\n```\n||live||")).toBe(
+      "```\n||fenced||\n```\n[Spoiler]"
+    );
+  });
+
+  it("splits spoiler segments before linkification and keeps emoji spoilers non-jumbo", () => {
+    expect(isJumboEmojiMessage("||🔥||")).toBe(false);
+    expect(splitMessageTextIntoSpoilerSegments("see ||https://example.com|| now")).toEqual([
+      { type: "text", text: "see " },
+      { type: "spoiler", text: "https://example.com" },
+      { type: "text", text: " now" },
+    ]);
+    expect(splitMessageTextIntoSpoilerSegments("`||literal||` ||hidden||")).toEqual([
+      { type: "text", text: "`||literal||` " },
+      { type: "spoiler", text: "hidden" },
+    ]);
   });
 });

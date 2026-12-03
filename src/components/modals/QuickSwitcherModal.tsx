@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, MessageSquare, Search, Users, X } from "lucide-react";
+import { FileText, MessageSquare, NotebookPen, Search, Users, X } from "lucide-react";
 import { tauriClient } from "../../lib/tauri-client";
 import type { ConversationDto, SearchHitDto } from "../../lib/types";
+import { maskSpoilersInText } from "../../lib/formatting";
+import { resolveUserDisplayName } from "../../lib/conversations";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
 
 interface QuickSwitcherModalProps {
   conversations: ConversationDto[];
   currentUserId: string;
   pinnedConversationIds: string[];
+  contactNicknames?: Record<string, string>;
   onSelectConversation: (conversationId: string) => void;
+  onOpenNoteToSelf?: () => Promise<void>;
   onJumpToGlobalSearchHit?: (conversationId: string, messageId: string) => void;
   onClose: () => void;
 }
@@ -27,7 +31,9 @@ export function QuickSwitcherModal({
   conversations,
   currentUserId,
   pinnedConversationIds,
+  contactNicknames,
   onSelectConversation,
+  onOpenNoteToSelf,
   onJumpToGlobalSearchHit,
   onClose,
 }: QuickSwitcherModalProps) {
@@ -40,8 +46,15 @@ export function QuickSwitcherModal({
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const results = useMemo(
-    () => buildQuickSwitcherResults(conversations, query, currentUserId, pinnedConversationIds),
-    [conversations, query, currentUserId, pinnedConversationIds]
+    () =>
+      buildQuickSwitcherResults(
+        conversations,
+        query,
+        currentUserId,
+        pinnedConversationIds,
+        contactNicknames
+      ),
+    [conversations, query, currentUserId, pinnedConversationIds, contactNicknames]
   );
 
   useEffect(() => {
@@ -72,6 +85,15 @@ export function QuickSwitcherModal({
       window.clearTimeout(timer);
     };
   }, [mode, query]);
+
+  const trimmedQuery = query.trim().toLowerCase();
+  const showSyntheticNoteToSelf = Boolean(
+    onOpenNoteToSelf &&
+      !conversations.some((c) => c.is_self) &&
+      (!trimmedQuery ||
+        "note to self".includes(trimmedQuery) ||
+        "saved".includes(trimmedQuery))
+  );
 
   const activeCount = mode === "conversations" ? results.length : messageHits.length;
 
@@ -109,7 +131,12 @@ export function QuickSwitcherModal({
       e.preventDefault();
       if (mode === "conversations") {
         const target = results[activeIndex];
-        if (target) selectConversation(target.id);
+        if (target) {
+          selectConversation(target.id);
+        } else if (showSyntheticNoteToSelf && onOpenNoteToSelf) {
+          void onOpenNoteToSelf();
+          onClose();
+        }
       } else {
         const hit = messageHits[activeIndex];
         if (hit && onJumpToGlobalSearchHit) {
@@ -231,7 +258,7 @@ export function QuickSwitcherModal({
               messageHits.map((hit, index) => {
                 const conv = conversations.find((c) => c.id === hit.conversation_id);
                 const convTitle = conv
-                  ? getConversationTitle(conv, currentUserId)
+                  ? getConversationTitle(conv, currentUserId, contactNicknames)
                   : "Conversation";
                 return (
                   <button
@@ -251,14 +278,19 @@ export function QuickSwitcherModal({
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-semibold truncate">
-                        {convTitle} · {hit.sender_display_name}
+                        {convTitle} ·{" "}
+                        {resolveUserDisplayName(
+                          hit.sender_id,
+                          hit.sender_display_name,
+                          contactNicknames
+                        )}
                       </span>
                       <span className="text-[var(--text-muted)] shrink-0">
                         {new Date(hit.created_at).toLocaleDateString()}
                       </span>
                     </div>
                     <div className="text-xs text-[var(--text-primary)] truncate">
-                      {hit.snippet}
+                      {maskSpoilersInText(hit.snippet)}
                     </div>
                     {hit.matched_file_name && (
                       <div className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
@@ -270,13 +302,34 @@ export function QuickSwitcherModal({
                 );
               })
             )
-          ) : results.length === 0 ? (
+          ) : !showSyntheticNoteToSelf && results.length === 0 ? (
             <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)] [overflow-wrap:anywhere]">
               {query.trim() ? `No conversations match "${query.trim()}".` : "No conversations yet."}
             </div>
           ) : (
-            results.map((conv, index) => {
-              const title = getConversationTitle(conv, currentUserId);
+            <>
+              {showSyntheticNoteToSelf && onOpenNoteToSelf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onOpenNoteToSelf();
+                    onClose();
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-2 text-left hover:bg-[var(--bg-hover)] transition-colors border-b border-[var(--border-hairline)]"
+                >
+                    <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                      <NotebookPen className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm font-medium truncate">Note to Self</span>
+                      <span className="block text-xs text-[var(--text-muted)] truncate">
+                        Personal encrypted space
+                      </span>
+                    </span>
+                  </button>
+                )}
+              {results.map((conv, index) => {
+              const title = getConversationTitle(conv, currentUserId, contactNicknames);
               return (
                 <button
                   key={conv.id}
@@ -291,7 +344,9 @@ export function QuickSwitcherModal({
                   }`}
                 >
                   <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0 overflow-hidden">
-                    {conv.is_group && conv.avatar_url ? (
+                    {conv.is_self ? (
+                      <NotebookPen className="w-3.5 h-3.5" />
+                    ) : conv.is_group && conv.avatar_url ? (
                       <img
                         src={conv.avatar_url}
                         alt={title}
@@ -307,7 +362,7 @@ export function QuickSwitcherModal({
                     <span className="block text-sm font-medium truncate">{title}</span>
                     {conv.latest_preview && (
                       <span className="block text-xs text-[var(--text-muted)] truncate">
-                        {conv.latest_preview}
+                        {maskSpoilersInText(conv.latest_preview)}
                       </span>
                     )}
                   </span>
@@ -318,7 +373,8 @@ export function QuickSwitcherModal({
                   )}
                 </button>
               );
-            })
+            })}
+            </>
           )}
         </div>
       </div>

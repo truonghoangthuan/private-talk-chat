@@ -6,6 +6,7 @@ pub mod messages;
 pub mod outbox;
 pub mod preferences;
 pub mod realtime;
+pub mod spoiler;
 pub mod updater;
 
 pub use dto::*;
@@ -484,27 +485,50 @@ pub async fn compute_total_unread(
         if resolve_effective_alert_mode(sess, *cid, now) == ConversationAlertMode::Muted {
             continue;
         }
-        let effective_unread = if server_unread > 0 {
-            if let Some(wm) = sess.local_read_watermarks.get(cid) {
-                state
-                    .supabase
-                    .count_unread_messages_after(
-                        &sess.supabase_access_token,
-                        *cid,
-                        sess.user_id,
-                        wm.created_at,
-                        wm.message_id,
-                    )
-                    .await
-                    .map(|local| local.min(server_unread))
-                    .unwrap_or(server_unread)
-            } else {
-                server_unread
-            }
-        } else {
-            0
-        };
+        let effective_unread = resolve_effective_unread(state, sess, *cid, server_unread, false).await;
         total = total.saturating_add(effective_unread);
     }
     Ok(total)
+}
+
+/// Computes effective unread count for a conversation respecting local read watermarks and
+/// self-conversation suppression.
+pub(crate) async fn resolve_effective_unread(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    conv_id: Uuid,
+    server_unread: u32,
+    is_self: bool,
+) -> u32 {
+    if is_self || server_unread == 0 {
+        return 0;
+    }
+    if let Some(wm) = sess.local_read_watermarks.get(&conv_id) {
+        state
+            .supabase
+            .count_unread_messages_after(
+                &sess.supabase_access_token,
+                conv_id,
+                sess.user_id,
+                wm.created_at,
+                wm.message_id,
+            )
+            .await
+            .map(|local| local.min(server_unread))
+            .unwrap_or(server_unread)
+    } else {
+        server_unread
+    }
+}
+
+pub fn is_self_conversation(
+    conv: &crate::supabase::ConversationRow,
+    members: &[crate::supabase::ConversationMemberRow],
+    user_id: Uuid,
+) -> bool {
+    let self_dpk = format!("{user_id}:{user_id}");
+    !conv.is_group
+        && conv.direct_pair_key.as_deref() == Some(self_dpk.as_str())
+        && members.len() == 1
+        && members[0].user_id == user_id
 }

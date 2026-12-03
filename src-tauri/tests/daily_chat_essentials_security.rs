@@ -100,6 +100,7 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid) {
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
     });
 
     (dir, state, uid, cid)

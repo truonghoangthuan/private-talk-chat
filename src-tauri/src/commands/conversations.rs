@@ -170,8 +170,11 @@ async fn build_conversation_dto_with_unread(
         .list_conversation_members(&sess.supabase_access_token, conv.id)
         .await?;
 
+    let is_self = super::is_self_conversation(&conv, &member_rows, sess.user_id);
     let member_ids: Vec<Uuid> = member_rows.iter().map(|m| m.user_id).collect();
-    let profiles_map = get_profiles_cached(state, &sess.supabase_access_token, &member_ids).await?;
+    let mut profiles_map =
+        get_profiles_cached(state, &sess.supabase_access_token, &member_ids).await?;
+    let mut epoch_keys: HashMap<(Uuid, i32), [u8; 32]> = HashMap::new();
 
     let mut members = Vec::with_capacity(member_rows.len());
     for mr in member_rows {
@@ -219,6 +222,10 @@ async fn build_conversation_dto_with_unread(
                 ensure_epoch_key(state, conv.id, last.epoch).await,
                 get_profile_cached(state, &sess.supabase_access_token, last.sender_id).await,
             ) {
+                epoch_keys.insert((conv.id, last.epoch), ep_key);
+                profiles_map
+                    .entry(last.sender_id)
+                    .or_insert_with(|| sender_prof.clone());
                 if let Ok(sender_sign) = to_fixed_32(&sender_prof.public_sign_key) {
                     match verify_and_decrypt_message(
                         conv.id,
@@ -233,6 +240,7 @@ async fn build_conversation_dto_with_unread(
                         Ok(env) => {
                             latest_preview = env
                                 .text
+                                .map(|t| super::spoiler::mask_spoilers(&t))
                                 .or_else(|| {
                                     env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
                                 })
@@ -255,10 +263,15 @@ async fn build_conversation_dto_with_unread(
     let channel_fingerprint = if conv.needs_rekey {
         None
     } else {
-        ensure_epoch_key(state, conv.id, conv.current_epoch)
-            .await
-            .ok()
-            .map(|ep_key| compute_channel_fingerprint(conv.id, conv.current_epoch, &ep_key))
+        let ep_res = if let Some(k) = epoch_keys.get(&(conv.id, conv.current_epoch)) {
+            Ok(*k)
+        } else {
+            ensure_epoch_key(state, conv.id, conv.current_epoch).await
+        };
+        ep_res.ok().map(|ep_key| {
+            epoch_keys.insert((conv.id, conv.current_epoch), ep_key);
+            compute_channel_fingerprint(conv.id, conv.current_epoch, &ep_key)
+        })
     };
 
     let avatar_url = if conv.is_group {
@@ -304,6 +317,23 @@ async fn build_conversation_dto_with_unread(
         }
     }
 
+    let effective_unread =
+        super::resolve_effective_unread(state, &sess, conv.id, unread_count, is_self).await;
+    let unread_attention_message_ids = if effective_unread > 0 && !is_self {
+        scan_unread_attention_message_ids(
+            state,
+            &sess,
+            &conv,
+            effective_unread,
+            &epoch_keys,
+            &mut profiles_map,
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     Ok(ConversationDto {
         id: conv.id.to_string(),
         is_group: conv.is_group,
@@ -317,7 +347,9 @@ async fn build_conversation_dto_with_unread(
         members,
         latest_preview,
         latest_timestamp,
-        unread_count,
+        unread_count: effective_unread,
+        is_self,
+        unread_attention_message_ids,
         updated_at: conv.updated_at,
     })
 }
@@ -465,27 +497,25 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
     let mut out = Vec::with_capacity(convs.len());
     for conv in convs {
         let server_unread = unread_map.get(&conv.id).copied().unwrap_or(0);
-        let unread_count = if server_unread > 0 {
-            if let Some(wm) = sess.local_read_watermarks.get(&conv.id) {
-                state
-                    .supabase
-                    .count_unread_messages_after(
-                        &sess.supabase_access_token,
-                        conv.id,
-                        sess.user_id,
-                        wm.created_at,
-                        wm.message_id,
-                    )
-                    .await
-                    .map(|local| local.min(server_unread))
-                    .unwrap_or(server_unread)
-            } else {
-                server_unread
-            }
-        } else {
-            0
-        };
         let member_rows = members_by_conv.remove(&conv.id).unwrap_or_default();
+        let is_self = super::is_self_conversation(&conv, &member_rows, sess.user_id);
+        let effective_unread =
+            super::resolve_effective_unread(state, &sess, conv.id, server_unread, is_self).await;
+        let unread_attention_message_ids = if effective_unread > 0 && !is_self {
+            scan_unread_attention_message_ids(
+                state,
+                &sess,
+                &conv,
+                effective_unread,
+                &epoch_keys,
+                &mut profiles_map,
+            )
+            .await
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         let mut members = Vec::with_capacity(member_rows.len());
         for mr in member_rows {
             let profile = match profiles_map.get(&mr.user_id) {
@@ -545,6 +575,7 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                             Ok(env) => {
                                 latest_preview = env
                                     .text
+                                    .map(|t| super::spoiler::mask_spoilers(&t))
                                     .or_else(|| {
                                         env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
                                     })
@@ -636,11 +667,261 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
             members,
             latest_preview,
             latest_timestamp,
-            unread_count,
+            unread_count: effective_unread,
+            is_self,
+            unread_attention_message_ids,
             updated_at: conv.updated_at,
         });
     }
     Ok(out)
+}
+
+async fn scan_unread_attention_message_ids(
+    state: &AppState,
+    sess: &crate::platform::dpapi::DpapiProtectedSession,
+    conv: &crate::supabase::ConversationRow,
+    effective_unread: u32,
+    epoch_keys: &HashMap<(Uuid, i32), [u8; 32]>,
+    profiles_map: &mut HashMap<Uuid, crate::supabase::ProfileRow>,
+) -> Result<Vec<String>, AppError> {
+    let token = &sess.supabase_access_token;
+    let watermark = sess.local_read_watermarks.get(&conv.id);
+    let max_scan = (effective_unread as usize).clamp(50, 500);
+
+    let mut scanned = 0usize;
+    let mut before_ts: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut before_id: Option<Uuid> = None;
+    let mut matches: Vec<(chrono::DateTime<chrono::Utc>, Uuid)> = Vec::new();
+
+    while scanned < max_scan {
+        let page_limit = (max_scan - scanned).min(100) as u32;
+        let rows = state
+            .supabase
+            .list_messages(token, conv.id, page_limit, before_ts, before_id)
+            .await?;
+        if rows.is_empty() {
+            break;
+        }
+        scanned += rows.len();
+        let oldest_row = rows.first().expect("non-empty");
+        before_ts = Some(oldest_row.created_at);
+        before_id = Some(oldest_row.id);
+
+        let mut hit_watermark = false;
+        let mut candidate_indices: Vec<usize> = Vec::new();
+        let mut candidate_ids: Vec<Uuid> = Vec::new();
+        for (idx, row) in rows.iter().enumerate() {
+            if let Some(wm) = watermark {
+                if (row.created_at, row.id) <= (wm.created_at, wm.message_id) {
+                    hit_watermark = true;
+                    continue;
+                }
+            }
+            if row.is_removed || row.sender_id == sess.user_id {
+                continue;
+            }
+            candidate_indices.push(idx);
+            candidate_ids.push(row.id);
+        }
+
+        if !candidate_ids.is_empty() {
+            let read_ids = state
+                .supabase
+                .list_user_read_message_ids(token, conv.id, sess.user_id, &candidate_ids)
+                .await
+                .unwrap_or_default();
+
+            let mut missing_senders: Vec<Uuid> = Vec::new();
+            for &idx in &candidate_indices {
+                let row = &rows[idx];
+                if !read_ids.contains(&row.id) && !profiles_map.contains_key(&row.sender_id) {
+                    missing_senders.push(row.sender_id);
+                }
+            }
+            if !missing_senders.is_empty() {
+                missing_senders.sort();
+                missing_senders.dedup();
+                if let Ok(extra) = get_profiles_cached(state, token, &missing_senders).await {
+                    profiles_map.extend(extra);
+                }
+            }
+
+            let mut pending_reply_checks: Vec<(chrono::DateTime<chrono::Utc>, Uuid, Uuid)> =
+                Vec::new();
+            let mut parent_ids: Vec<Uuid> = Vec::new();
+
+            for &idx in &candidate_indices {
+                let row = &rows[idx];
+                if read_ids.contains(&row.id) {
+                    continue;
+                }
+                let (Some(nonce), Some(ct), Some(sig)) =
+                    (&row.nonce, &row.ciphertext, &row.signature)
+                else {
+                    continue;
+                };
+                let ep_key = if let Some(k) = epoch_keys.get(&(conv.id, row.epoch)) {
+                    *k
+                } else if let Ok(k) = ensure_epoch_key(state, conv.id, row.epoch).await {
+                    k
+                } else {
+                    continue;
+                };
+                let Some(sender_prof) = profiles_map.get(&row.sender_id) else {
+                    continue;
+                };
+                let Ok(sender_sign) = to_fixed_32(&sender_prof.public_sign_key) else {
+                    continue;
+                };
+                let Ok(env) = verify_and_decrypt_message(
+                    conv.id,
+                    row.id,
+                    row.epoch,
+                    &ep_key,
+                    &sender_sign,
+                    nonce,
+                    ct,
+                    sig,
+                ) else {
+                    continue;
+                };
+
+                if super::message_mentions_user_or_all(
+                    env.text.as_deref(),
+                    &sess.username,
+                    conv.is_group,
+                ) {
+                    matches.push((row.created_at, row.id));
+                } else if let Some(parent_id) = env.reply_to_message_id {
+                    if parent_id != row.id {
+                        pending_reply_checks.push((row.created_at, row.id, parent_id));
+                        parent_ids.push(parent_id);
+                    }
+                }
+            }
+
+            if !parent_ids.is_empty() {
+                parent_ids.sort();
+                parent_ids.dedup();
+                if let Ok(parents) = state
+                    .supabase
+                    .get_messages_by_ids(token, &parent_ids)
+                    .await
+                {
+                    let valid_parents: HashSet<Uuid> = parents
+                        .into_iter()
+                        .filter(|p| p.conversation_id == conv.id && p.sender_id == sess.user_id)
+                        .map(|p| p.id)
+                        .collect();
+                    for (ts, mid, pid) in pending_reply_checks {
+                        if valid_parents.contains(&pid) {
+                            matches.push((ts, mid));
+                        }
+                    }
+                }
+            }
+        }
+
+        if hit_watermark || rows.len() < page_limit as usize {
+            break;
+        }
+    }
+
+    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(matches.into_iter().map(|(_, id)| id.to_string()).collect())
+}
+
+pub async fn conversation_open_note_to_self_core(
+    state: &AppState,
+) -> Result<ConversationDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let dpk = direct_pair_key(sess.user_id, sess.user_id);
+    if let Some(existing) = state
+        .supabase
+        .find_direct_conversation(&sess.supabase_access_token, &dpk)
+        .await?
+    {
+        return build_conversation_dto(state, existing).await;
+    }
+
+    let now = Utc::now();
+    let conv_id = Uuid::new_v4();
+    let conv = ConversationRow {
+        id: conv_id,
+        is_group: false,
+        name: None,
+        direct_pair_key: Some(dpk),
+        host_id: None,
+        current_epoch: 1,
+        needs_rekey: false,
+        avatar_path: None,
+        topic_epoch: None,
+        topic_updated_by: None,
+        topic_nonce: None,
+        topic_ciphertext: None,
+        topic_signature: None,
+        topic_updated_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    let members = vec![ConversationMemberRow {
+        conversation_id: conv_id,
+        user_id: sess.user_id,
+        joined_at: now,
+        added_by: sess.user_id,
+    }];
+
+    let self_profile = state
+        .supabase
+        .get_profile(&sess.supabase_access_token, sess.user_id)
+        .await?;
+    let epoch_key = generate_epoch_key();
+    let rec_pub = to_fixed_32(&self_profile.public_enc_key)?;
+    let bundle = wrap_epoch_key_for_recipient(
+        conv_id,
+        1,
+        &epoch_key,
+        sess.user_id,
+        &rec_pub,
+        sess.user_id,
+        &sess.ed25519_private_key,
+    )
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "Epoch key wrapping failed"))?;
+
+    let wrapped_rows = vec![ConversationMemberKeyRow {
+        conversation_id: conv_id,
+        epoch: 1,
+        recipient_id: sess.user_id,
+        distributor_id: sess.user_id,
+        ephemeral_pub_key: bundle.ephemeral_pub_key.to_vec(),
+        nonce: bundle.nonce.to_vec(),
+        wrapped_key: bundle.wrapped_key.to_vec(),
+        signature: bundle.signature.to_vec(),
+        created_at: now,
+    }];
+
+    let created = state
+        .supabase
+        .create_conversation(
+            &sess.supabase_access_token,
+            &conv,
+            &members,
+            &wrapped_rows,
+        )
+        .await?;
+
+    if created.id == conv_id {
+        let ep_bytes = *epoch_key;
+        state
+            .mutate_session_for_user(sess.user_id, move |cur| {
+                cur.cached_epoch_keys
+                    .insert(epoch_cache_key(created.id, 1), ep_bytes);
+            })
+            .await?;
+    }
+
+    build_conversation_dto(state, created).await
 }
 
 pub async fn conversation_start_direct_core(
@@ -1411,6 +1692,16 @@ pub async fn conversation_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<ConversationDto>, AppError> {
     conversation_list_core(&state).await
+}
+
+#[tauri::command]
+pub async fn conversation_open_note_to_self<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<ConversationDto, AppError> {
+    let dto = conversation_open_note_to_self_core(&state).await?;
+    let _ = app.emit("realtime:conversation_updated", &dto);
+    Ok(dto)
 }
 
 #[tauri::command]

@@ -38,6 +38,8 @@ const baseConv = {
   latest_preview: null,
   latest_timestamp: null,
   unread_count: 0,
+  is_self: false,
+  unread_attention_message_ids: [],
   updated_at: "2026-01-01T00:00:00Z",
 };
 

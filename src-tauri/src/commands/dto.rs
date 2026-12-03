@@ -143,6 +143,8 @@ pub struct ConversationDto {
     pub latest_preview: Option<String>,
     pub latest_timestamp: Option<DateTime<Utc>>,
     pub unread_count: u32,
+    pub is_self: bool,
+    pub unread_attention_message_ids: Vec<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -227,6 +229,7 @@ pub struct SessionRestoreDto {
     pub archived_conversation_ids: Vec<String>,
     pub timed_mutes: HashMap<String, TimedMuteDto>,
     pub bookmarked_message_ids: Vec<String>,
+    pub contact_nicknames: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

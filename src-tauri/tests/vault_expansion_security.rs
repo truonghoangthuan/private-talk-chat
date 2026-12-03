@@ -103,6 +103,7 @@ fn setup_loopback_chat_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, [u8;
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
     });
 
     (dir, state, uid, cid, *epoch_key, id_keys)
@@ -367,6 +368,7 @@ async fn us3_contact_requests_reconciliation_cancel_and_blocking_fail_closed() {
         archived_conversation_ids: Vec::new(),
         timed_mutes: HashMap::new(),
         local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
     };
     *state_a.session.lock().unwrap() = Some(make_sess(uid_a, "alice", &keys_a));
     *state_b.session.lock().unwrap() = Some(make_sess(uid_b, "bob", &keys_b));

@@ -83,11 +83,18 @@ impl SupabaseClient {
         }
         let mut stored_conv = conv.clone();
         if !stored_conv.is_group {
-            if members.len() != 2 {
-                return Err(SupabaseError::Conflict("direct chat requires 2 members"));
-            }
-            let (a, b) = (members[0].user_id, members[1].user_id);
-            let canonical_dpk = if a < b { format!("{a}:{b}") } else { format!("{b}:{a}") };
+            let canonical_dpk = if members.len() == 1 {
+                if members[0].user_id != members[0].added_by {
+                    return Err(SupabaseError::Forbidden("caller must own self conversation"));
+                }
+                let uid = members[0].user_id;
+                format!("{uid}:{uid}")
+            } else if members.len() == 2 {
+                let (a, b) = (members[0].user_id, members[1].user_id);
+                if a < b { format!("{a}:{b}") } else { format!("{b}:{a}") }
+            } else {
+                return Err(SupabaseError::Conflict("INVALID_DIRECT_MEMBERS"));
+            };
             if let Some(existing) = store
                 .conversations
                 .values()
