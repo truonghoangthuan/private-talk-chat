@@ -145,12 +145,28 @@ it("defaults the composer textarea to overflow-y-hidden instead of permanent ove
   expect(textbox).not.toContain("overflow-y-auto");
 });
 
-it("renders the open emoji picker popover with w-full grid-cols-8 and overflow-x-hidden", () => {
-  // State order in MessageComposer: text, stagedAttachments, error, sending, isDragOver, showEmojiPicker
-  for (let i = 0; i < 5; i++) {
-    initialState.mockImplementationOnce((v) => v);
-  }
-  initialState.mockReturnValueOnce(true);
+it("renders the open emoji picker popover with w-full grid-cols-8 and overflow-x-hidden", async () => {
+  // Prime the lazy EmojiPickerPopover chunk so synchronous renderToStaticMarkup resolves it.
+  const primeState = () => {
+    // State order in MessageComposer: text, stagedAttachments, error, sending, isDragOver, showEmojiPicker
+    for (let i = 0; i < 5; i++) {
+      initialState.mockImplementationOnce((v) => v);
+    }
+    initialState.mockReturnValueOnce(true);
+  };
+  primeState();
+  renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />,
+  );
+  await import("../common/EmojiPickerPopover");
+  await new Promise((r) => setTimeout(r, 0));
+
+  primeState();
   const markup = renderToStaticMarkup(
     <MessageComposer
       replyingTo={null}
@@ -394,4 +410,90 @@ it("renders custom quickSendEmoji button when configured for the active chat", (
   );
   expect(markup).toContain('aria-label="Send quick ❤️ reaction"');
   expect(markup).toContain(">❤️</button>");
+});
+
+it("stages pasted image bytes directly via raw binary ArrayBuffer IPC without base64", async () => {
+  const { stagePastedImageViaIpc } = await import("./MessageComposer");
+  const { tauriClient } = await import("../../lib/tauri-client");
+  const stageSpy = vi
+    .spyOn(tauriClient, "attachmentStagePastedBytes")
+    .mockResolvedValueOnce({
+      paste_id: "paste-1",
+      file_name: "pasted.png",
+      mime_type: "image/png",
+      size_bytes: 4,
+      kind: "image",
+      is_executable: false,
+      width: 64,
+      height: 64,
+    });
+  const discardSpy = vi
+    .spyOn(tauriClient, "attachmentDiscardStagedPaste")
+    .mockResolvedValueOnce(undefined);
+
+  const file = {
+    name: "pasted.png",
+    type: "image/png",
+    size: 4,
+    arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+  } as unknown as File;
+
+  const staged = await stagePastedImageViaIpc(file, "pasted.png", "image/png");
+  expect(stageSpy).toHaveBeenCalledTimes(1);
+  expect(stageSpy.mock.calls[0]?.[0]).toBeInstanceOf(ArrayBuffer);
+  expect(staged.pastedBlobId).toBe("paste-1");
+  expect(staged.width).toBe(64);
+  expect(staged.height).toBe(64);
+
+  await tauriClient.attachmentDiscardStagedPaste("paste-1");
+  expect(discardSpy).toHaveBeenCalledWith("paste-1");
+  vi.restoreAllMocks();
+});
+
+it("skips duplicate textarea height writes in scheduleTextareaResize helper", async () => {
+  const { scheduleTextareaResize } = await import("./MessageComposer");
+  const rafQueue: Array<() => void> = [];
+  const lastHeightRef = { current: 44 };
+  let heightSetCount = 0;
+  const textarea = {
+    style: {
+      _height: "44px",
+      get height() {
+        return this._height;
+      },
+      set height(v: string) {
+        heightSetCount += 1;
+        this._height = v;
+      },
+    },
+    scrollHeight: 44,
+  } as unknown as HTMLTextAreaElement;
+
+  const cancel = scheduleTextareaResize(
+    textarea,
+    lastHeightRef,
+    (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    () => {}
+  );
+  expect(rafQueue).toHaveLength(1);
+  rafQueue[0]!();
+  expect(heightSetCount).toBe(0);
+
+  (textarea as unknown as { scrollHeight: number }).scrollHeight = 88;
+  scheduleTextareaResize(
+    textarea,
+    lastHeightRef,
+    (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    () => {}
+  );
+  rafQueue[1]!();
+  expect(lastHeightRef.current).toBe(88);
+  expect(heightSetCount).toBeGreaterThan(0);
+  cancel();
 });

@@ -12,6 +12,7 @@ pub mod updater;
 pub use dto::*;
 pub use preferences::*;
 pub use realtime::*;
+pub use crate::state::ConversationMeta;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -31,9 +32,9 @@ use crate::platform::dpapi::{
 use crate::platform::preferences::{
     default_preferences_path, load_preferences_from_path, DesktopPreferences,
 };
-use crate::state::media_cache::{DecryptedMediaCache, MediaDescriptorCache};
+use crate::state::media_cache::{DecryptedMediaCache, MediaDescriptorCache, StagedPasteCache};
 use crate::state::search_index::SearchIndex;
-use crate::state::{AvatarCache, ProfileCache};
+use crate::state::{AvatarCache, ConversationSummaryCache, ProfileCache};
 use crate::supabase::auth::jwt_is_expiring;
 use crate::supabase::realtime::RealtimeManager;
 use crate::supabase::{ProfileRow, SupabaseClient, SupabaseConfig, SupabaseError};
@@ -48,6 +49,9 @@ pub struct AppState {
     pub refresh_lock: tokio::sync::Mutex<()>,
     pub outbox_flush_lock: tokio::sync::Mutex<()>,
     pub outbox_pasted_blobs: OutboxPastedBlobCache,
+    pub outbox_sending_ids: Mutex<HashSet<Uuid>>,
+    pub staged_paste_cache: StagedPasteCache,
+    pub conversation_summary_cache: ConversationSummaryCache,
     pub session_path: PathBuf,
     pub preferences_path: PathBuf,
     pub preferences: Mutex<DesktopPreferences>,
@@ -80,6 +84,9 @@ impl AppState {
             refresh_lock: tokio::sync::Mutex::new(()),
             outbox_flush_lock: tokio::sync::Mutex::new(()),
             outbox_pasted_blobs: Mutex::new(HashMap::new()),
+            outbox_sending_ids: Mutex::new(HashSet::new()),
+            staged_paste_cache: StagedPasteCache::new(),
+            conversation_summary_cache: ConversationSummaryCache::new(),
             session_path: default_session_path(None),
             preferences_path,
             preferences: Mutex::new(preferences),
@@ -112,6 +119,9 @@ impl AppState {
             refresh_lock: tokio::sync::Mutex::new(()),
             outbox_flush_lock: tokio::sync::Mutex::new(()),
             outbox_pasted_blobs: Mutex::new(HashMap::new()),
+            outbox_sending_ids: Mutex::new(HashSet::new()),
+            staged_paste_cache: StagedPasteCache::new(),
+            conversation_summary_cache: ConversationSummaryCache::new(),
             session_path,
             preferences_path,
             preferences: Mutex::new(preferences),
@@ -143,16 +153,37 @@ impl AppState {
             .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))
     }
 
+    pub fn unlocked_user_id(&self) -> Option<Uuid> {
+        self.session
+            .lock()
+            .expect("session mutex")
+            .as_ref()
+            .filter(|s| !s.is_locked)
+            .map(|s| s.user_id)
+    }
+
+    pub fn is_session_unlocked(&self) -> bool {
+        self.unlocked_user_id().is_some()
+    }
+
+    pub fn inspect_session<R>(&self, f: impl FnOnce(&DpapiProtectedSession) -> R) -> Option<R> {
+        self.session
+            .lock()
+            .expect("session mutex")
+            .as_ref()
+            .map(f)
+    }
+
     /// Applies targeted field mutations only if `expected_user_id` is still signed in,
-    /// then persists atomically under `session_file_lock` inside `spawn_blocking`
-    /// so post-logout tasks never resurrect disk state or block Tokio workers.
-    pub async fn mutate_session_for_user<F>(
+    /// persisting atomically under `session_file_lock` inside `spawn_blocking` ONLY when
+    /// `mutator` returns `true` (zero `CryptProtectData` calls or disk writes when unchanged).
+    pub async fn mutate_session_if_dirty<F>(
         &self,
         expected_user_id: Uuid,
         mutator: F,
     ) -> Result<Option<DpapiProtectedSession>, AppError>
     where
-        F: FnOnce(&mut DpapiProtectedSession) + Send + 'static,
+        F: FnOnce(&mut DpapiProtectedSession) -> bool + Send + 'static,
     {
         let file_lock = Arc::clone(&self.session_file_lock);
         let session_arc = Arc::clone(&self.session);
@@ -167,7 +198,9 @@ impl AppState {
                 if cur.user_id != expected_user_id {
                     return Ok(None);
                 }
-                mutator(cur);
+                if !mutator(cur) {
+                    return Ok(None);
+                }
                 cur.clone()
             };
             save_session_to_path(&session_path, &snapshot)
@@ -178,6 +211,24 @@ impl AppState {
         .map_err(|_| AppError::new("DPAPI_ERROR", "Session persistence task failed"))?
     }
 
+    /// Applies targeted field mutations only if `expected_user_id` is still signed in,
+    /// then persists atomically under `session_file_lock` inside `spawn_blocking`
+    /// so post-logout tasks never resurrect disk state or block Tokio workers.
+    pub async fn mutate_session_for_user<F>(
+        &self,
+        expected_user_id: Uuid,
+        mutator: F,
+    ) -> Result<Option<DpapiProtectedSession>, AppError>
+    where
+        F: FnOnce(&mut DpapiProtectedSession) + Send + 'static,
+    {
+        self.mutate_session_if_dirty(expected_user_id, move |cur| {
+            mutator(cur);
+            true
+        })
+        .await
+    }
+
     /// Returns the active session, refreshing an expired or near-expiry Supabase JWT
     /// under `refresh_lock` so single-use refresh tokens are never raced.
     pub fn clear_ephemeral_caches(&self) {
@@ -186,6 +237,12 @@ impl AppState {
         self.search_index.clear();
         self.profile_cache.clear();
         self.avatar_cache.clear();
+        self.conversation_summary_cache.clear();
+        self.staged_paste_cache.clear();
+        self.outbox_sending_ids
+            .lock()
+            .expect("outbox_sending_ids")
+            .clear();
         self.outbox_pasted_blobs
             .lock()
             .expect("outbox pasted blobs")
@@ -403,22 +460,37 @@ pub async fn load_verified_avatar_bytes(
         .map(|(_, f)| f)
         .or_else(|| validate_group_avatar_object_path(avatar_key).map(|(_, f)| f))
         .ok_or_else(|| AppError::new("INVALID_ID", "Invalid avatar path"))?;
-    let bytes = state
-        .supabase
-        .download_storage_object(&sess.supabase_access_token, "avatars", avatar_key)
-        .await?;
-    if bytes.len() > 5 * 1024 * 1024 {
-        return Err(AppError::new("FILE_TOO_LARGE", "Avatar exceeds 5 MB limit."));
-    }
-    let mime = detect_avatar_mime_bytes(filename, &bytes)
-        .ok_or_else(|| AppError::new("UNSUPPORTED_MEDIA", "Unsupported avatar format."))?;
     state
         .avatar_cache
-        .insert(avatar_key.to_string(), mime.to_string(), bytes.clone());
-    Ok(crate::state::AvatarCacheEntry {
-        mime_type: mime.to_string(),
-        bytes,
-    })
+        .inflight
+        .run(avatar_key, || async {
+            if let Some(entry) = state.avatar_cache.get(avatar_key) {
+                return Ok(entry);
+            }
+            let bytes = state
+                .supabase
+                .download_storage_object(&sess.supabase_access_token, "avatars", avatar_key)
+                .await?;
+            if bytes.len() > 5 * 1024 * 1024 {
+                return Err(AppError::new("FILE_TOO_LARGE", "Avatar exceeds 5 MB limit."));
+            }
+            let mime = detect_avatar_mime_bytes(filename, &bytes)
+                .ok_or_else(|| AppError::new("UNSUPPORTED_MEDIA", "Unsupported avatar format."))?;
+            if !state.is_session_unlocked() {
+                return Err(AppError::new("LOCKED", "Session locked during avatar fetch."));
+            }
+            let bytes_arc = std::sync::Arc::new(zeroize::Zeroizing::new(bytes));
+            state.avatar_cache.insert(
+                avatar_key.to_string(),
+                mime.to_string(),
+                bytes_arc.clone(),
+            );
+            Ok(crate::state::AvatarCacheEntry {
+                mime_type: mime.to_string(),
+                bytes: bytes_arc,
+            })
+        })
+        .await
 }
 
 pub async fn get_profiles_cached(

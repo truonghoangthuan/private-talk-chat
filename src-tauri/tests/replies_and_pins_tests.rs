@@ -476,6 +476,8 @@ async fn edit_tampered_message_and_missing_media_path_fail_closed() {
             media_nonce: "AAAAAAAAAAAAAAAA".into(),
             media_sha256: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
             is_spoiler: false,
+            width: None,
+            height: None,
         }),
         reply_to_message_id: None,
         reply_quote_text: None,
@@ -671,6 +673,23 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
                 } else if first_line.starts_with("GET /rest/v1/conversation_members?") {
                     serde_json::json!([
                         { "conversation_id": cid, "user_id": uid, "joined_at": "2026-01-01T00:00:00Z", "added_by": uid }
+                    ])
+                    .to_string()
+                } else if first_line.starts_with("GET /rest/v1/conversations?")
+                    || first_line.starts_with("POST /rest/v1/rpc/list_conversations_for_user")
+                {
+                    serde_json::json!([
+                        {
+                            "id": cid,
+                            "is_group": false,
+                            "name": null,
+                            "direct_pair_key": null,
+                            "host_id": null,
+                            "current_epoch": 1,
+                            "needs_rekey": false,
+                            "created_at": "2026-01-01T00:00:00Z",
+                            "updated_at": "2026-01-01T00:00:00Z"
+                        }
                     ])
                     .to_string()
                 } else {

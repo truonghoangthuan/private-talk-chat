@@ -1,4 +1,4 @@
-import { memo, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -58,6 +58,267 @@ import {
 } from "../../lib/ui-polish";
 
 export type SidebarTab = "conversations" | "contacts" | "saved";
+
+const EMPTY_TYPING_USERS: TypingUserDto[] = [];
+
+interface SidebarRowProps {
+  conv: ConversationDto;
+  currentUserId: string;
+  active: boolean;
+  online: boolean;
+  typingUsers: TypingUserDto[];
+  peerAvailability: PresenceInfoDto["availability"];
+  isPinned: boolean;
+  isMuted: boolean;
+  isManuallyUnread: boolean;
+  draftText: string;
+  use24Hour: boolean;
+  contactNicknames?: Record<string, string>;
+  groupAvatarFailed: boolean;
+  peerAvatarFailed: boolean;
+  onSelectConversation: (conversationId: string) => void;
+  onToggleMuted: (e: React.MouseEvent, conversationId: string) => void;
+  onToggleManuallyUnread: (e: React.MouseEvent, conversationId: string) => void;
+  onTogglePinned: (e: React.MouseEvent, conversationId: string) => void;
+  onOpenContextMenu: (x: number, y: number, conv: ConversationDto) => void;
+  onAvatarError: (url: string) => void;
+}
+
+export const SidebarRow = memo(function SidebarRow({
+  conv,
+  currentUserId,
+  active,
+  online,
+  typingUsers,
+  peerAvailability,
+  isPinned,
+  isMuted,
+  isManuallyUnread,
+  draftText,
+  use24Hour,
+  contactNicknames,
+  groupAvatarFailed,
+  peerAvatarFailed,
+  onSelectConversation,
+  onToggleMuted,
+  onToggleManuallyUnread,
+  onTogglePinned,
+  onOpenContextMenu,
+  onAvatarError,
+}: SidebarRowProps) {
+  const typing = typingUsers.filter((t) => t.user_id !== currentUserId);
+  const title = getConversationTitle(conv, currentUserId, contactNicknames);
+  const peer = !conv.is_group
+    ? conv.members.find((m) => m.user_id !== currentUserId)
+    : undefined;
+  const peerAvatarUrl = peer?.avatar_url;
+  const showPeerAvatar = Boolean(peerAvatarUrl && !peerAvatarFailed);
+  const previewLabel = buildConversationPreviewLabel(conv.latest_preview, draftText);
+  const rowTimestamp = formatSidebarTimestamp(
+    conv.latest_timestamp || conv.updated_at,
+    new Date(),
+    use24Hour
+  );
+
+  return (
+    <div
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onOpenContextMenu(e.clientX, e.clientY, conv);
+      }}
+      className={`group relative w-full flex items-center px-1 py-0.5 rounded-xl transition-colors ${
+        active
+          ? "bg-[var(--accent-primary)]/15 text-[var(--text-primary)]"
+          : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onSelectConversation(conv.id)}
+        onKeyDown={(e) => {
+          if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+            e.preventDefault();
+            const rect = e.currentTarget.getBoundingClientRect();
+            onOpenContextMenu(rect.right - 20, rect.top + rect.height / 2, conv);
+          }
+        }}
+        aria-current={active || undefined}
+        className="flex-1 flex items-center gap-3 min-w-0 px-2 py-2 text-left"
+      >
+        <div className="relative shrink-0">
+          {conv.is_group && conv.avatar_url && !groupAvatarFailed ? (
+            <img
+              src={conv.avatar_url}
+              alt={title}
+              decoding="async"
+              onError={() => onAvatarError(conv.avatar_url!)}
+              className="w-9 h-9 rounded-full object-cover"
+            />
+          ) : showPeerAvatar && peerAvatarUrl ? (
+            <img
+              src={peerAvatarUrl}
+              alt={title}
+              decoding="async"
+              onError={() => onAvatarError(peerAvatarUrl)}
+              className="w-9 h-9 rounded-full object-cover"
+            />
+          ) : (
+            <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
+              {conv.is_self ? (
+                <NotebookPen className="w-4 h-4" />
+              ) : conv.is_group ? (
+                <Users className="w-4 h-4" />
+              ) : (
+                title.slice(0, 2).toUpperCase()
+              )}
+            </div>
+          )}
+          {!conv.is_self && (
+            <span
+              className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
+                conv.is_group
+                  ? online
+                    ? "bg-[var(--status-online)]"
+                    : "bg-slate-500"
+                  : getPresenceMeta(peerAvailability).dotClass
+              }`}
+            />
+          )}
+        </div>
+
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1 min-w-0">
+              {isPinned && (
+                <Pin
+                  className="w-3 h-3 shrink-0 text-[var(--accent-text)]"
+                  aria-label="Pinned"
+                />
+              )}
+              <span className="text-xs font-semibold truncate">{title}</span>
+              {formatDisappearingTimerLabel(conv.disappearing_ttl_seconds) && (
+                <Timer
+                  className="w-3 h-3 shrink-0 text-amber-500"
+                  aria-label={`Disappearing messages ${formatDisappearingTimerLabel(conv.disappearing_ttl_seconds)}`}
+                />
+              )}
+              {isMuted && (
+                <BellOff
+                  className="w-3 h-3 shrink-0 text-[var(--text-muted)]"
+                  aria-label="Muted"
+                />
+              )}
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0">
+              {rowTimestamp && (
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  {rowTimestamp}
+                </span>
+              )}
+              {conv.unread_attention_message_ids.length > 0 && (
+                <span
+                  className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[11px] font-bold flex items-center justify-center"
+                  aria-label={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
+                  title={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
+                >
+                  @
+                </span>
+              )}
+              {conv.unread_count > 0 && (
+                <span
+                  className={`shrink-0 min-w-4 h-4 px-1 rounded-full text-xs font-bold flex items-center justify-center ${
+                    isMuted
+                      ? "bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                      : "bg-[var(--accent-primary)] text-white"
+                  }`}
+                >
+                  {conv.unread_count > 99 ? "99+" : conv.unread_count}
+                </span>
+              )}
+              {conv.unread_count === 0 && isManuallyUnread && (
+                <span
+                  className={`shrink-0 w-2.5 h-2.5 rounded-full ${
+                    isMuted ? "bg-[var(--text-muted)]" : "bg-[var(--accent-primary)]"
+                  }`}
+                  title="Marked unread"
+                  aria-label="Marked unread"
+                />
+              )}
+            </span>
+          </div>
+
+          {typing.length > 0 ? (
+            <p className="text-xs italic text-[var(--status-online)] truncate">
+              {typing
+                .map((t) => resolveUserDisplayName(t.user_id, t.display_name, contactNicknames))
+                .join(", ")}{" "}
+              typing...
+            </p>
+          ) : (
+            <p
+              className={`text-xs truncate ${
+                previewLabel.isDraft
+                  ? "text-[#F59E0B]"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              {previewLabel.text}
+            </p>
+          )}
+        </div>
+      </button>
+      <div className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-[var(--bg-surface-elevated)]/95 border border-[var(--border-hairline)] shadow-sm px-1 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
+        {!conv.is_self && (
+          <button
+            type="button"
+            onClick={(e) => onToggleMuted(e, conv.id)}
+            title={isMuted ? "Unmute conversation" : "Mute conversation"}
+            aria-pressed={isMuted}
+            className={`p-1 rounded-md transition-colors ${
+              isMuted
+                ? "text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            {isMuted ? (
+              <BellOff className="w-3.5 h-3.5" />
+            ) : (
+              <Bell className="w-3.5 h-3.5" />
+            )}
+          </button>
+        )}
+        {!conv.is_self && conv.unread_count === 0 && (
+          <button
+            type="button"
+            onClick={(e) => onToggleManuallyUnread(e, conv.id)}
+            title={isManuallyUnread ? "Mark as read" : "Mark as unread"}
+            aria-pressed={isManuallyUnread}
+            className={`p-1 rounded-md transition-colors ${
+              isManuallyUnread
+                ? "text-[var(--accent-text)]"
+                : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Circle className={`w-3.5 h-3.5 ${isManuallyUnread ? "fill-current" : ""}`} />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={(e) => onTogglePinned(e, conv.id)}
+          title={isPinned ? "Unpin conversation" : "Pin conversation to top"}
+          aria-pressed={isPinned}
+          className={`p-1 rounded-md transition-colors ${
+            isPinned
+              ? "text-[var(--accent-text)]"
+              : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-current" : ""}`} />
+        </button>
+      </div>
+    </div>
+  );
+});
 
 interface SidebarProps {
   currentUserId: string;
@@ -324,23 +585,39 @@ export const Sidebar = memo(function Sidebar({
   } | null>(null);
   const pinnedIds = pinnedConversationIds;
 
-  const handleTogglePinned = (e: React.MouseEvent, conversationId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onTogglePinned?.(conversationId);
-  };
+  const handleTogglePinned = useCallback(
+    (e: React.MouseEvent, conversationId: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onTogglePinned?.(conversationId);
+    },
+    [onTogglePinned]
+  );
 
-  const handleToggleMuted = (e: React.MouseEvent, conversationId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onToggleMuted(conversationId);
-  };
+  const handleToggleMuted = useCallback(
+    (e: React.MouseEvent, conversationId: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleMuted(conversationId);
+    },
+    [onToggleMuted]
+  );
 
-  const handleToggleManuallyUnread = (e: React.MouseEvent, conversationId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onToggleManuallyUnread(conversationId);
-  };
+  const handleToggleManuallyUnread = useCallback(
+    (e: React.MouseEvent, conversationId: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleManuallyUnread(conversationId);
+    },
+    [onToggleManuallyUnread]
+  );
+
+  const handleOpenRowMenu = useCallback(
+    (x: number, y: number, conv: ConversationDto) => {
+      setMenuState({ x, y, conv });
+    },
+    []
+  );
 
   const handleMarkAllRead = async () => {
     if (markingAllRead) return;
@@ -352,14 +629,14 @@ export const Sidebar = memo(function Sidebar({
     }
   };
 
-  const markAvatarFailed = (url: string) => {
+  const markAvatarFailed = useCallback((url: string) => {
     setFailedAvatars((prev) => {
       if (prev.has(url)) return prev;
       const next = new Set(prev);
       next.add(url);
       return next;
     });
-  };
+  }, []);
 
   const handleAddContact = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -417,24 +694,36 @@ export const Sidebar = memo(function Sidebar({
     return peer ? peer.is_online || onlineUserIds.has(peer.user_id) : false;
   };
 
-  const filteredConversations = filterConversations(
-    conversations,
-    conversationQuery,
-    currentUserId,
-    contactNicknames
+  const filteredConversations = useMemo(
+    () => filterConversations(conversations, conversationQuery, currentUserId, contactNicknames),
+    [conversations, conversationQuery, currentUserId, contactNicknames]
   );
-  const visibleConversations = filterConversationsByTab(
-    filteredConversations,
-    convFilter,
-    archivedConversationIds,
-    manuallyUnreadConversationIds
+  const visibleConversations = useMemo(
+    () =>
+      filterConversationsByTab(
+        filteredConversations,
+        convFilter,
+        archivedConversationIds,
+        manuallyUnreadConversationIds
+      ),
+    [filteredConversations, convFilter, archivedConversationIds, manuallyUnreadConversationIds]
   );
-  const orderedConversations = sortConversationsForSidebar(visibleConversations, pinnedIds);
-  const archivedSet = new Set(archivedConversationIds);
-  const unreadConversationCount = conversations.filter(
-    (c) => !archivedSet.has(c.id) && isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
-  ).length;
-  const archivedCount = conversations.filter((c) => archivedSet.has(c.id)).length;
+  const orderedConversations = useMemo(
+    () => sortConversationsForSidebar(visibleConversations, pinnedIds),
+    [visibleConversations, pinnedIds]
+  );
+  const archivedSet = useMemo(() => new Set(archivedConversationIds), [archivedConversationIds]);
+  const unreadConversationCount = useMemo(
+    () =>
+      conversations.filter(
+        (c) => !archivedSet.has(c.id) && isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
+      ).length,
+    [conversations, archivedSet, manuallyUnreadConversationIds]
+  );
+  const archivedCount = useMemo(
+    () => conversations.filter((c) => archivedSet.has(c.id)).length,
+    [conversations, archivedSet]
+  );
 
   const conversationsTabRef = useRef<HTMLButtonElement>(null);
   const contactsTabRef = useRef<HTMLButtonElement>(null);
@@ -465,7 +754,10 @@ export const Sidebar = memo(function Sidebar({
     }
   };
 
-  const orderedContacts = sortContactsForSidebar(contacts, onlineUserIds);
+  const orderedContacts = useMemo(
+    () => sortContactsForSidebar(contacts, onlineUserIds),
+    [contacts, onlineUserIds]
+  );
 
   return (
     <div className="flex flex-col h-full min-w-0">
@@ -778,6 +1070,7 @@ export const Sidebar = memo(function Sidebar({
                             <img
                               src={c.avatar_url}
                               alt={resolvedName}
+                              decoding="async"
                               onError={() => markAvatarFailed(c.avatar_url!)}
                               className="w-9 h-9 rounded-full object-cover"
                             />
@@ -1068,235 +1361,44 @@ export const Sidebar = memo(function Sidebar({
             </div>
           ) : (
           orderedConversations.map((conv) => {
-            const active = conv.id === selectedConversationId;
-            const online = isConversationOnline(conv);
-            const typing = (typingByConversation[conv.id] || []).filter(
-              (t) => t.user_id !== currentUserId
-            );
-            const title = getConversationTitle(conv, currentUserId, contactNicknames);
             const peer = !conv.is_group
               ? conv.members.find((m) => m.user_id !== currentUserId)
               : undefined;
-            const peerAvatarUrl = peer?.avatar_url;
-            const showPeerAvatar = Boolean(peerAvatarUrl && !failedAvatars.has(peerAvatarUrl));
-            const isPinned = pinnedIds.includes(conv.id);
-            const isMuted = mutedConversationIds.includes(conv.id);
-            const isManuallyUnread = manuallyUnreadConversationIds.includes(conv.id);
-            const previewLabel = buildConversationPreviewLabel(
-              conv.latest_preview,
-              getDraft(drafts, conv.id)
-            );
-            const rowTimestamp = formatSidebarTimestamp(
-              conv.latest_timestamp || conv.updated_at,
-              new Date(),
-              use24Hour
-            );
+            const peerPres = peer ? presenceByUser[peer.user_id] : undefined;
+            const peerAvailability: PresenceInfoDto["availability"] = peer
+              ? peerPres
+                ? peerPres.availability
+                : peer.is_online || onlineUserIds.has(peer.user_id)
+                ? peer.availability !== "offline"
+                  ? peer.availability
+                  : "available"
+                : "offline"
+              : "offline";
 
             return (
-              <div
+              <SidebarRow
                 key={conv.id}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setMenuState({ x: e.clientX, y: e.clientY, conv });
-                }}
-                className={`group relative w-full flex items-center px-1 py-0.5 rounded-xl transition-colors ${
-                  active
-                    ? "bg-[var(--accent-primary)]/15 text-[var(--text-primary)]"
-                    : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelectConversation(conv.id)}
-                  onKeyDown={(e) => {
-                    if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
-                      e.preventDefault();
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      setMenuState({ x: rect.right - 20, y: rect.top + rect.height / 2, conv });
-                    }
-                  }}
-                  aria-current={active || undefined}
-                  className="flex-1 flex items-center gap-3 min-w-0 px-2 py-2 text-left"
-                >
-                <div className="relative shrink-0">
-                  {conv.is_group && conv.avatar_url && !failedAvatars.has(conv.avatar_url) ? (
-                    <img
-                      src={conv.avatar_url}
-                      alt={title}
-                      onError={() => markAvatarFailed(conv.avatar_url!)}
-                      className="w-9 h-9 rounded-full object-cover"
-                    />
-                  ) : showPeerAvatar && peerAvatarUrl ? (
-                    <img
-                      src={peerAvatarUrl}
-                      alt={title}
-                      onError={() => markAvatarFailed(peerAvatarUrl)}
-                      className="w-9 h-9 rounded-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
-                      {conv.is_self ? (
-                        <NotebookPen className="w-4 h-4" />
-                      ) : conv.is_group ? (
-                        <Users className="w-4 h-4" />
-                      ) : (
-                        title.slice(0, 2).toUpperCase()
-                      )}
-                    </div>
-                  )}
-                  {!conv.is_self && (
-                    <span
-                      className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${(() => {
-                        if (conv.is_group) {
-                          return online ? "bg-[var(--status-online)]" : "bg-slate-500";
-                        }
-                        const peer = conv.members.find((m) => m.user_id !== currentUserId);
-                        if (!peer) return "bg-slate-500";
-                        const p = presenceByUser[peer.user_id];
-                        const avail = p
-                          ? p.availability
-                          : peer.is_online || onlineUserIds.has(peer.user_id)
-                          ? peer.availability !== "offline"
-                            ? peer.availability
-                            : "available"
-                          : "offline";
-                        return getPresenceMeta(avail).dotClass;
-                      })()}`}
-                    />
-                  )}
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1 min-w-0">
-                      {isPinned && (
-                        <Pin
-                          className="w-3 h-3 shrink-0 text-[var(--accent-text)]"
-                          aria-label="Pinned"
-                        />
-                      )}
-                      <span className="text-xs font-semibold truncate">{title}</span>
-                      {formatDisappearingTimerLabel(conv.disappearing_ttl_seconds) && (
-                        <Timer
-                          className="w-3 h-3 shrink-0 text-amber-500"
-                          aria-label={`Disappearing messages ${formatDisappearingTimerLabel(conv.disappearing_ttl_seconds)}`}
-                        />
-                      )}
-                      {isMuted && (
-                        <BellOff
-                          className="w-3 h-3 shrink-0 text-[var(--text-muted)]"
-                          aria-label="Muted"
-                        />
-                      )}
-                    </span>
-                    <span className="flex items-center gap-1.5 shrink-0">
-                      {rowTimestamp && (
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          {rowTimestamp}
-                        </span>
-                      )}
-                      {conv.unread_attention_message_ids.length > 0 && (
-                        <span
-                          className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[11px] font-bold flex items-center justify-center"
-                          aria-label={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
-                          title={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
-                        >
-                          @
-                        </span>
-                      )}
-                      {conv.unread_count > 0 && (
-                        <span
-                          className={`shrink-0 min-w-4 h-4 px-1 rounded-full text-xs font-bold flex items-center justify-center ${
-                            isMuted
-                              ? "bg-[var(--bg-hover)] text-[var(--text-muted)]"
-                              : "bg-[var(--accent-primary)] text-white"
-                          }`}
-                        >
-                          {conv.unread_count > 99 ? "99+" : conv.unread_count}
-                        </span>
-                      )}
-                      {conv.unread_count === 0 && isManuallyUnread && (
-                        <span
-                          className={`shrink-0 w-2.5 h-2.5 rounded-full ${
-                            isMuted ? "bg-[var(--text-muted)]" : "bg-[var(--accent-primary)]"
-                          }`}
-                          title="Marked unread"
-                          aria-label="Marked unread"
-                        />
-                      )}
-                    </span>
-                  </div>
-
-                  {typing.length > 0 ? (
-                    <p className="text-xs italic text-[var(--status-online)] truncate">
-                      {typing
-                        .map((t) => resolveUserDisplayName(t.user_id, t.display_name, contactNicknames))
-                        .join(", ")}{" "}
-                      typing...
-                    </p>
-                  ) : (
-                    <p
-                      className={`text-xs truncate ${
-                        previewLabel.isDraft
-                          ? "text-[#F59E0B]"
-                          : "text-[var(--text-muted)]"
-                      }`}
-                    >
-                      {previewLabel.text}
-                    </p>
-                  )}
-                </div>
-                </button>
-                <div className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-[var(--bg-surface-elevated)]/95 border border-[var(--border-hairline)] shadow-sm px-1 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
-                  {!conv.is_self && (
-                    <button
-                      type="button"
-                      onClick={(e) => handleToggleMuted(e, conv.id)}
-                      title={isMuted ? "Unmute conversation" : "Mute conversation"}
-                      aria-pressed={isMuted}
-                      className={`p-1 rounded-md transition-colors ${
-                        isMuted
-                          ? "text-[var(--text-primary)]"
-                          : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      {isMuted ? (
-                        <BellOff className="w-3.5 h-3.5" />
-                      ) : (
-                        <Bell className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                  {!conv.is_self && conv.unread_count === 0 && (
-                    <button
-                      type="button"
-                      onClick={(e) => handleToggleManuallyUnread(e, conv.id)}
-                      title={isManuallyUnread ? "Mark as read" : "Mark as unread"}
-                      aria-pressed={isManuallyUnread}
-                      className={`p-1 rounded-md transition-colors ${
-                        isManuallyUnread
-                          ? "text-[var(--accent-text)]"
-                          : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      <Circle className={`w-3.5 h-3.5 ${isManuallyUnread ? "fill-current" : ""}`} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={(e) => handleTogglePinned(e, conv.id)}
-                    title={isPinned ? "Unpin conversation" : "Pin conversation to top"}
-                    aria-pressed={isPinned}
-                    className={`p-1 rounded-md transition-colors ${
-                      isPinned
-                        ? "text-[var(--accent-text)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-current" : ""}`} />
-                  </button>
-                </div>
-              </div>
+                conv={conv}
+                currentUserId={currentUserId}
+                active={conv.id === selectedConversationId}
+                online={isConversationOnline(conv)}
+                typingUsers={typingByConversation[conv.id] ?? EMPTY_TYPING_USERS}
+                peerAvailability={peerAvailability}
+                isPinned={pinnedIds.includes(conv.id)}
+                isMuted={mutedConversationIds.includes(conv.id)}
+                isManuallyUnread={manuallyUnreadConversationIds.includes(conv.id)}
+                draftText={getDraft(drafts, conv.id)}
+                use24Hour={use24Hour}
+                contactNicknames={contactNicknames}
+                groupAvatarFailed={Boolean(conv.avatar_url && failedAvatars.has(conv.avatar_url))}
+                peerAvatarFailed={Boolean(peer?.avatar_url && failedAvatars.has(peer.avatar_url))}
+                onSelectConversation={onSelectConversation}
+                onToggleMuted={handleToggleMuted}
+                onToggleManuallyUnread={handleToggleManuallyUnread}
+                onTogglePinned={handleTogglePinned}
+                onOpenContextMenu={handleOpenRowMenu}
+                onAvatarError={markAvatarFailed}
+              />
             );
           })
         )}

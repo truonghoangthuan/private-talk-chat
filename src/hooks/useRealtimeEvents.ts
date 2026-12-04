@@ -16,6 +16,7 @@ import {
   appendMessageToast,
   applyAttentionUpsertToConversations,
   applyMessageUpsertToConversations,
+  applyReadReceiptsBatch,
   buildMessageNotificationPreview,
   getConversationTitle,
   mergeConversationUpdate,
@@ -60,6 +61,7 @@ interface UseRealtimeEventsOptions {
     conversation_id: string;
     message_ids: string[];
   }) => void;
+  onLiveMessageArrived?: (messageId: string) => void;
 }
 
 const MAX_COUNTED_UNREAD_IDS = 500;
@@ -90,8 +92,11 @@ export function useRealtimeEvents({
   onHistoricalNewMessage,
   onConversationOrganizationUpdated,
   onMessagesExpired,
+  onLiveMessageArrived,
 }: UseRealtimeEventsOptions) {
   const countedUnreadIdsRef = useRef<Set<string>>(new Set());
+  const onLiveMessageArrivedRef = useRef(onLiveMessageArrived);
+  onLiveMessageArrivedRef.current = onLiveMessageArrived;
 
   useEffect(() => {
     countedUnreadIdsRef.current.clear();
@@ -132,7 +137,12 @@ export function useRealtimeEvents({
               return prev;
             });
           } else {
-            setMessages((prev) => upsertMessageWithReplySync(prev, msg));
+            setMessages((prev) => {
+              if (!msg.is_removed && !prev.some((m) => m.id === msg.id)) {
+                queueMicrotask(() => onLiveMessageArrivedRef.current?.(msg.id));
+              }
+              return upsertMessageWithReplySync(prev, msg);
+            });
           }
           setPinnedMessages((prev) => syncPinnedMessage(prev, msg));
           if (msg.sender_id !== currentUser.id && !msg.is_removed) {
@@ -210,11 +220,9 @@ export function useRealtimeEvents({
           );
         });
       }),
-      tauriClient.onMessageSeen(({ conversation_id, message_id, seen_by }) => {
+      tauriClient.onReadReceiptsBatch(({ conversation_id, receipts }) => {
         if (conversation_id === selectedConversationIdRef.current) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === message_id ? { ...m, seen_by } : m))
-          );
+          setMessages((prev) => applyReadReceiptsBatch(prev, receipts));
         }
       }),
       tauriClient.onConversationUpdated((conv) => {

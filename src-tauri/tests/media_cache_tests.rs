@@ -67,6 +67,8 @@ fn media_descriptor_cache_stores_evicts_and_clears_descriptors() {
                 media_nonce: "nonce".to_string(),
                 media_sha256: "sha".to_string(),
                 is_spoiler: false,
+                width: None,
+                height: None,
             },
         },
     );
@@ -104,6 +106,8 @@ fn remove_conversation_evicts_only_target_conversation_and_updates_bytes() {
             media_nonce: "n".to_string(),
             media_sha256: "s".to_string(),
             is_spoiler: false,
+            width: None,
+            height: None,
         },
     };
 

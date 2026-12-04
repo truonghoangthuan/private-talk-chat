@@ -333,6 +333,14 @@ async fn us3_unread_attention_scan_bounded_and_fail_closed() {
     cached.insert(epoch_cache_key(cid, 1), *epoch_key);
     cached.insert(epoch_cache_key(other_cid, 1), *epoch_key);
     install_unlocked_session(&state, &alice, cached);
+    state
+        .session
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .conversation_alert_modes
+        .insert(cid, private_talk_lib::platform::dpapi::ConversationAlertMode::MentionsOnly);
 
     let base_time = Utc::now() - Duration::minutes(200);
     let alice_parent_id = Uuid::new_v4();
@@ -509,6 +517,14 @@ async fn us3_load_conversation_dto_populates_unread_attention_and_respects_water
     cached.insert(epoch_cache_key(cid, 1), *epoch_key);
     cached.insert(epoch_cache_key(other_cid, 1), *epoch_key);
     install_unlocked_session(&state, &alice, cached);
+    state
+        .session
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .conversation_alert_modes
+        .insert(cid, private_talk_lib::platform::dpapi::ConversationAlertMode::MentionsOnly);
 
     let base_time = Utc::now() - Duration::minutes(30);
     let m_parent = Uuid::new_v4();

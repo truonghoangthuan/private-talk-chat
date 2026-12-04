@@ -397,7 +397,13 @@ async fn unlock_refreshes_expired_jwt_preserves_avatar_offline_and_clears_on_rev
         })),
     );
     auth_restore_session_state_core(&state3).await.unwrap();
-    let err = auth_unlock_session_core(&state3, "Password123!").await.unwrap_err();
+    let unlocked3 = auth_unlock_session_core(&state3, "Password123!").await.unwrap();
+    assert_eq!(unlocked3.status, SessionRestoreStatus::Unlocked);
+    let err = state3
+        .ensure_active_session()
+        .await
+        .err()
+        .expect("revoked refresh must fail closed");
     assert_eq!(err.code, "AUTH_REJECTED");
     assert!(state3.active_session().is_err());
     assert!(load_session_from_path(&path3).unwrap().is_none());

@@ -103,6 +103,8 @@ pub struct IndexedMessage {
     pub attachment_size_bytes: Option<u64>,
     pub attachment_is_executable: bool,
     pub attachment_is_spoiler: bool,
+    pub attachment_width: Option<u32>,
+    pub attachment_height: Option<u32>,
     pub expires_at: Option<DateTime<Utc>>,
     pub extracted_urls: Vec<Zeroizing<String>>,
 }
@@ -427,6 +429,8 @@ impl SearchIndex {
             attachment_size_bytes: dto.attachment.as_ref().map(|a| a.size_bytes),
             attachment_is_executable: dto.attachment.as_ref().is_some_and(|a| a.is_executable),
             attachment_is_spoiler: dto.attachment.as_ref().is_some_and(|a| a.is_spoiler),
+            attachment_width: dto.attachment.as_ref().and_then(|a| a.width),
+            attachment_height: dto.attachment.as_ref().and_then(|a| a.height),
             expires_at: dto.expires_at,
             extracted_urls: extract_http_urls(&crate::commands::spoiler::mask_spoilers(text_raw)),
         })
@@ -475,6 +479,8 @@ impl SearchIndex {
                             size_bytes,
                             kind,
                             is_spoiler: msg.attachment_is_spoiler,
+                            width: msg.attachment_width,
+                            height: msg.attachment_height,
                             media_url: media_protocol_url(&format!(
                                 "/{}/{}",
                                 msg.conversation_id, msg.message_id

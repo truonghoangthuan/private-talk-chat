@@ -15,12 +15,12 @@ use crate::crypto::aead::{
 use crate::platform::clipboard::{
     copy_image_bytes, generate_image_thumbnail_data_url, sanitize_download_filename,
 };
-use crate::state::media_cache::{MediaCacheEntry, MediaDescriptor};
+use crate::state::media_cache::{MediaCacheEntry, MediaDescriptor, StagedPasteEntry};
 
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached,
-    AppError, AppState, AttachmentKind, MediaAttachmentDto, StagedFilePreviewDto,
+    AppError, AppState, AttachmentKind, MediaAttachmentDto, StagedFilePreviewDto, StagedPasteDto,
 };
 
 use super::to_fixed_32;
@@ -33,6 +33,251 @@ pub struct PastedAttachmentInput {
     pub file_name: String,
     pub mime_type: String,
     pub bytes_base64: String,
+}
+
+pub(crate) fn validate_media_dimensions(
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Option<(u32, u32)> {
+    match (width, height) {
+        (Some(w), Some(h)) if (1..=16_384).contains(&w) && (1..=16_384).contains(&h) => {
+            Some((w, h))
+        }
+        _ => None,
+    }
+}
+
+/// Authoritatively extracts pixel dimensions from supported inline image headers
+/// (`PNG`, `GIF`, `WEBP`, `JPEG`) within `[1, 16384]` bounds.
+pub fn extract_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8-byte signature + IHDR chunk (width u32 BE at 16..20, height u32 BE at 20..24)
+    if bytes.len() >= 24
+        && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        && &bytes[12..16] == b"IHDR"
+    {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return validate_media_dimensions(Some(w), Some(h));
+    }
+
+    // GIF: GIF87a / GIF89a + u16 LE width/height at 6..10
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+        let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        return validate_media_dimensions(Some(w), Some(h));
+    }
+
+    // WEBP: RIFF....WEBP followed by VP8X, VP8 , or VP8L
+    if bytes.len() >= 25 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let chunk = &bytes[12..16];
+        if chunk == b"VP8X" && bytes.len() >= 30 {
+            let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            return validate_media_dimensions(Some(w), Some(h));
+        }
+        if chunk == b"VP8 " && bytes.len() >= 30 && bytes[23..26] == [0x9D, 0x01, 0x2A] {
+            let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
+            let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
+            return validate_media_dimensions(Some(w), Some(h));
+        }
+        if chunk == b"VP8L" && bytes.len() >= 25 && bytes[20] == 0x2F {
+            let b0 = u32::from(bytes[21]);
+            let b1 = u32::from(bytes[22]);
+            let b2 = u32::from(bytes[23]);
+            let b3 = u32::from(bytes[24]);
+            let w = 1 + (b0 | ((b1 & 0x3F) << 8));
+            let h = 1 + (((b1 >> 6) | (b2 << 2) | ((b3 & 0x0F) << 10)));
+            return validate_media_dimensions(Some(w), Some(h));
+        }
+        return None;
+    }
+
+    // JPEG: SOI (FF D8), scan marker segments up to SOF0..SOF15 (excluding DHT/DAC/JPG)
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut idx = 2usize;
+        while idx + 1 < bytes.len() {
+            while idx < bytes.len() && bytes[idx] != 0xFF {
+                idx += 1;
+            }
+            while idx < bytes.len() && bytes[idx] == 0xFF {
+                idx += 1;
+            }
+            if idx >= bytes.len() {
+                break;
+            }
+            let marker = bytes[idx];
+            idx += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if marker == 0x00 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            if idx + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = usize::from(u16::from_be_bytes([bytes[idx], bytes[idx + 1]]));
+            if seg_len < 2 || idx + seg_len > bytes.len() {
+                break;
+            }
+            if matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            ) && seg_len >= 7
+            {
+                let h = u32::from(u16::from_be_bytes([bytes[idx + 3], bytes[idx + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[idx + 5], bytes[idx + 6]]));
+                return validate_media_dimensions(Some(w), Some(h));
+            }
+            idx += seg_len;
+        }
+    }
+
+    None
+}
+
+fn find_mp4_tkhd_dimensions(moov_bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut off = 0usize;
+    while off + 8 <= moov_bytes.len() {
+        let size32 = u32::from_be_bytes([
+            moov_bytes[off],
+            moov_bytes[off + 1],
+            moov_bytes[off + 2],
+            moov_bytes[off + 3],
+        ]) as usize;
+        let kind = &moov_bytes[off + 4..off + 8];
+        if size32 < 8 || off.saturating_add(size32) > moov_bytes.len() {
+            break;
+        }
+        let body = &moov_bytes[off + 8..off + size32];
+        if kind == b"trak" {
+            let mut toff = 0usize;
+            while toff + 8 <= body.len() {
+                let tsize = u32::from_be_bytes([
+                    body[toff],
+                    body[toff + 1],
+                    body[toff + 2],
+                    body[toff + 3],
+                ]) as usize;
+                let tkind = &body[toff + 4..toff + 8];
+                if tsize < 8 || toff.saturating_add(tsize) > body.len() {
+                    break;
+                }
+                let tbody = &body[toff + 8..toff + tsize];
+                if tkind == b"tkhd" && !tbody.is_empty() {
+                    let version = tbody[0];
+                    let dim_off = if version == 1 { 88 } else { 76 };
+                    if tbody.len() >= dim_off + 8 {
+                        let w = u32::from_be_bytes([
+                            tbody[dim_off],
+                            tbody[dim_off + 1],
+                            tbody[dim_off + 2],
+                            tbody[dim_off + 3],
+                        ]) >> 16;
+                        let h = u32::from_be_bytes([
+                            tbody[dim_off + 4],
+                            tbody[dim_off + 5],
+                            tbody[dim_off + 6],
+                            tbody[dim_off + 7],
+                        ]) >> 16;
+                        if let Some(dims) = validate_media_dimensions(Some(w), Some(h)) {
+                            return Some(dims);
+                        }
+                    }
+                }
+                toff += tsize;
+            }
+        }
+        off += size32;
+    }
+    None
+}
+
+pub fn extract_mp4_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut pos = 0u64;
+    for _ in 0..64 {
+        if pos + 8 > file_len {
+            break;
+        }
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut hdr = [0u8; 8];
+        file.read_exact(&mut hdr).ok()?;
+        let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+        let kind = [hdr[4], hdr[5], hdr[6], hdr[7]];
+        let (box_size, hdr_len) = if size32 == 1 {
+            if pos + 16 > file_len {
+                break;
+            }
+            let mut ext = [0u8; 8];
+            file.read_exact(&mut ext).ok()?;
+            (u64::from_be_bytes(ext), 16u64)
+        } else if size32 == 0 {
+            (file_len - pos, 8u64)
+        } else {
+            (size32, 8u64)
+        };
+        if box_size < hdr_len || pos.saturating_add(box_size) > file_len {
+            break;
+        }
+        if kind == *b"moov" {
+            let body_len = box_size - hdr_len;
+            if body_len <= 2 * 1024 * 1024 {
+                let mut buf = vec![0u8; body_len as usize];
+                file.read_exact(&mut buf).ok()?;
+                return find_mp4_tkhd_dimensions(&buf);
+            }
+            break;
+        }
+        pos = pos.saturating_add(box_size);
+    }
+    None
+}
+
+pub(crate) fn validate_pasted_image_bytes(
+    raw_bytes: &[u8],
+    file_name: &str,
+    declared_mime: &str,
+) -> Result<(String, String, Option<(u32, u32)>), AppError> {
+    if raw_bytes.is_empty() {
+        return Err(AppError::new(
+            "INVALID_ATTACHMENT",
+            "Pasted image payload is empty.",
+        ));
+    }
+    if raw_bytes.len() > MAX_CHAT_MEDIA_BYTES {
+        return Err(AppError::new(
+            "PAYLOAD_TOO_LARGE",
+            "Attachment exceeds the 50 MB limit.",
+        ));
+    }
+    let detected_mime = detect_pasted_image_mime(raw_bytes).ok_or_else(|| {
+        AppError::new(
+            "UNSUPPORTED_MEDIA",
+            "Allowed pasted image formats: PNG, JPG, WEBP, GIF.",
+        )
+    })?;
+    let claimed = match declared_mime.trim().to_ascii_lowercase().as_str() {
+        "image/jpg" => "image/jpeg".to_string(),
+        other => other.to_string(),
+    };
+    if !claimed.is_empty() && claimed != detected_mime {
+        return Err(AppError::new(
+            "UNSUPPORTED_MEDIA",
+            "Pasted image bytes do not match declared MIME type.",
+        ));
+    }
+    let raw_name = if file_name.trim().is_empty() {
+        "pasted-image.png"
+    } else {
+        file_name
+    };
+    let safe_name = sanitize_download_filename(raw_name);
+    let dims = extract_image_dimensions(raw_bytes);
+    Ok((detected_mime.to_string(), safe_name, dims))
 }
 
 pub(crate) fn detect_pasted_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -140,6 +385,8 @@ pub fn build_attachment_dto(
         kind,
         is_executable: is_executable_filename(&att_meta.file_name),
         is_spoiler: att_meta.is_spoiler,
+        width: att_meta.width,
+        height: att_meta.height,
         media_url,
     }
 }
@@ -221,51 +468,73 @@ pub async fn load_verified_media_bytes(
         return Ok((entry, desc.attachment.file_name));
     }
 
-    let members = state
-        .supabase
-        .list_conversation_members(&sess.supabase_access_token, conversation_id)
-        .await?;
-    if !members.iter().any(|m| m.user_id == sess.user_id) {
-        return Err(AppError::new("FORBIDDEN", "Not a conversation member."));
-    }
+    let sf_key = crate::state::media_cache::DecryptedMediaCache::cache_key(conversation_id, message_id);
+    state
+        .media_cache
+        .inflight
+        .run(&sf_key, || async {
+            if let Some(entry) = state.media_cache.get(conversation_id, message_id) {
+                if entry.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+                    state.media_cache.remove(conversation_id, message_id);
+                    state
+                        .media_descriptor_cache
+                        .remove(conversation_id, message_id);
+                    return Err(AppError::new("NOT_FOUND", "Attachment expired."));
+                }
+                return Ok((entry, desc.attachment.file_name.clone()));
+            }
+            let epoch_key = ensure_epoch_key(state, conversation_id, desc.epoch).await?;
+            let enc_blob = state
+                .supabase
+                .download_storage_object(
+                    &sess.supabase_access_token,
+                    "chat-media",
+                    &desc.media_object_path,
+                )
+                .await?;
+            let desc_epoch = desc.epoch;
+            let desc_attachment = desc.attachment.clone();
+            let plain_media = tokio::task::spawn_blocking(move || {
+                decrypt_media_attachment(
+                    conversation_id,
+                    message_id,
+                    desc_epoch,
+                    &epoch_key,
+                    &desc_attachment,
+                    &enc_blob,
+                )
+                .map_err(|_| {
+                    AppError::new(
+                        "VERIFICATION_FAILED",
+                        "Attachment decryption verification failed.",
+                    )
+                })
+            })
+            .await
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Media decryption task failed"))??;
 
-    let epoch_key = ensure_epoch_key(state, conversation_id, desc.epoch).await?;
-    let enc_blob = state
-        .supabase
-        .download_storage_object(&sess.supabase_access_token, "chat-media", &desc.media_object_path)
-        .await?;
-    let desc_epoch = desc.epoch;
-    let desc_attachment = desc.attachment.clone();
-    let plain_media = tokio::task::spawn_blocking(move || {
-        decrypt_media_attachment(
-            conversation_id,
-            message_id,
-            desc_epoch,
-            &epoch_key,
-            &desc_attachment,
-            &enc_blob,
-        )
-        .map_err(|_| AppError::new("VERIFICATION_FAILED", "Attachment decryption verification failed."))
-    })
-    .await
-    .map_err(|_| AppError::new("CRYPTO_ERROR", "Media decryption task failed"))??;
+            if !state.is_session_unlocked() {
+                return Err(AppError::new("LOCKED", "Session locked during media fetch."));
+            }
+            let bytes_arc = std::sync::Arc::new(plain_media);
+            state.media_cache.insert_with_expiry(
+                conversation_id,
+                message_id,
+                desc.attachment.mime_type.clone(),
+                bytes_arc.clone(),
+                desc.expires_at,
+            );
 
-    state.media_cache.insert_with_expiry(
-        conversation_id,
-        message_id,
-        desc.attachment.mime_type.clone(),
-        plain_media.clone(),
-        desc.expires_at,
-    );
-
-    Ok((
-        MediaCacheEntry {
-            mime_type: desc.attachment.mime_type,
-            bytes: plain_media,
-            expires_at: desc.expires_at,
-        },
-        desc.attachment.file_name,
-    ))
+            Ok((
+                MediaCacheEntry {
+                    mime_type: desc.attachment.mime_type.clone(),
+                    bytes: bytes_arc,
+                    expires_at: desc.expires_at,
+                },
+                desc.attachment.file_name.clone(),
+            ))
+        })
+        .await
 }
 
 #[tauri::command]
@@ -300,7 +569,7 @@ pub async fn message_save_attachment<R: Runtime>(
     let dest = file_path
         .into_path()
         .map_err(|_| AppError::new("IO_ERROR", "Unsupported destination file path."))?;
-    fs::write(&dest, &*entry.bytes)
+    fs::write(&dest, entry.bytes.as_slice())
         .map_err(|_| AppError::new("IO_ERROR", "Failed writing attachment to destination."))?;
     Ok(true)
 }
@@ -327,7 +596,7 @@ pub async fn message_copy_image(
         ));
     }
 
-    copy_image_bytes(&entry.mime_type, &entry.bytes)
+    copy_image_bytes(&entry.mime_type, entry.bytes.as_slice())
 }
 
 const MAX_STAGED_PREVIEW_ITEMS: usize = 10;
@@ -368,6 +637,8 @@ pub async fn attachment_stage_preview_core(
                         size_bytes: 0,
                         kind,
                         is_executable,
+                        width: None,
+                        height: None,
                         preview_data_url: None,
                         error: Some("Selected path is not a readable file.".to_string()),
                     });
@@ -381,6 +652,8 @@ pub async fn attachment_stage_preview_core(
                         size_bytes: 0,
                         kind,
                         is_executable,
+                        width: None,
+                        height: None,
                         preview_data_url: None,
                         error: Some("Unable to read attachment file.".to_string()),
                     });
@@ -397,6 +670,8 @@ pub async fn attachment_stage_preview_core(
                     size_bytes: 0,
                     kind,
                     is_executable,
+                    width: None,
+                    height: None,
                     preview_data_url: None,
                     error: Some("Attachment file cannot be empty.".to_string()),
                 });
@@ -410,6 +685,8 @@ pub async fn attachment_stage_preview_core(
                     size_bytes,
                     kind,
                     is_executable,
+                    width: None,
+                    height: None,
                     preview_data_url: None,
                     error: Some("Attachment exceeds the 50 MB limit.".to_string()),
                 });
@@ -419,12 +696,18 @@ pub async fn attachment_stage_preview_core(
             let mut preview_data_url = None;
             let mut effective_mime = mime_type;
             let mut effective_kind = kind;
+            let mut width = None;
+            let mut height = None;
             if kind == AttachmentKind::Image {
                 if let Ok(raw) = fs::read(path) {
                     let bytes = Zeroizing::new(raw);
                     if let Some(magic_mime) = detect_pasted_image_mime(&bytes) {
                         effective_mime = magic_mime.to_string();
                         effective_kind = AttachmentKind::Image;
+                        if let Some((w, h)) = extract_image_dimensions(&bytes) {
+                            width = Some(w);
+                            height = Some(h);
+                        }
                         if bytes.len() <= DIRECT_PREVIEW_MAX_BYTES {
                             preview_data_url = Some(format!(
                                 "data:{};base64,{}",
@@ -439,6 +722,11 @@ pub async fn attachment_stage_preview_core(
                         effective_kind = AttachmentKind::File;
                     }
                 }
+            } else if kind == AttachmentKind::Video && effective_mime == "video/mp4" {
+                if let Some((w, h)) = extract_mp4_dimensions(path) {
+                    width = Some(w);
+                    height = Some(h);
+                }
             }
 
             results.push(StagedFilePreviewDto {
@@ -448,6 +736,8 @@ pub async fn attachment_stage_preview_core(
                 size_bytes,
                 kind: effective_kind,
                 is_executable,
+                width,
+                height,
                 preview_data_url,
                 error: None,
             });
@@ -464,5 +754,130 @@ pub async fn attachment_stage_preview(
     file_paths: Vec<String>,
 ) -> Result<Vec<StagedFilePreviewDto>, AppError> {
     attachment_stage_preview_core(&state, file_paths).await
+}
+
+fn decode_header_utf8(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+pub async fn attachment_stage_pasted_bytes_core(
+    state: &AppState,
+    file_name: String,
+    mime_type: String,
+    raw_bytes: Vec<u8>,
+) -> Result<StagedPasteDto, AppError> {
+    let _sess = state.ensure_active_session().await?;
+    if raw_bytes.is_empty() {
+        return Err(AppError::new(
+            "INVALID_ATTACHMENT",
+            "Pasted image payload is empty.",
+        ));
+    }
+    if raw_bytes.len() > MAX_CHAT_MEDIA_BYTES {
+        return Err(AppError::new(
+            "PAYLOAD_TOO_LARGE",
+            "Attachment exceeds the 50 MB limit.",
+        ));
+    }
+
+    let (detected_mime, safe_name, dims, is_executable, bytes_zero) =
+        tokio::task::spawn_blocking(move || {
+            let zero_bytes = Zeroizing::new(raw_bytes);
+            let (detected, safe_name, dims) =
+                validate_pasted_image_bytes(&zero_bytes, &file_name, &mime_type)?;
+            let is_exec = is_executable_filename(&safe_name);
+            Ok::<_, AppError>((detected, safe_name, dims, is_exec, zero_bytes))
+        })
+        .await
+        .map_err(|_| AppError::new("IO_ERROR", "Failed staging pasted attachment."))??;
+
+    let size_bytes = bytes_zero.len() as u64;
+    let kind = classify_attachment_kind(&detected_mime);
+    let (width, height) = dims.map(|(w, h)| (Some(w), Some(h))).unwrap_or((None, None));
+    let paste_id = state.staged_paste_cache.insert(StagedPasteEntry {
+        file_name: safe_name.clone(),
+        mime_type: detected_mime.clone(),
+        bytes: bytes_zero,
+        width,
+        height,
+        created_at: std::time::Instant::now(),
+    })?;
+
+    Ok(StagedPasteDto {
+        paste_id: paste_id.to_string(),
+        file_name: safe_name,
+        mime_type: detected_mime,
+        size_bytes,
+        kind,
+        is_executable,
+        width,
+        height,
+    })
+}
+
+#[tauri::command]
+pub async fn attachment_stage_pasted_bytes(
+    request: tauri::ipc::Request<'_>,
+    state: State<'_, AppState>,
+) -> Result<StagedPasteDto, AppError> {
+    let _sess = state.ensure_active_session().await?;
+    let file_name = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(decode_header_utf8)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "pasted-image.png".to_string());
+    let mime_type = request
+        .headers()
+        .get("x-mime-type")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let raw_bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err(AppError::new(
+                "INVALID_ATTACHMENT",
+                "Expected raw binary payload for pasted attachment.",
+            ));
+        }
+    };
+    attachment_stage_pasted_bytes_core(&state, file_name, mime_type, raw_bytes).await
+}
+
+pub async fn attachment_discard_staged_paste_core(
+    state: &AppState,
+    paste_id: &str,
+) -> Result<(), AppError> {
+    let pid = Uuid::parse_str(paste_id.trim())
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid paste ID"))?;
+    state.staged_paste_cache.remove(pid);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn attachment_discard_staged_paste(
+    state: State<'_, AppState>,
+    paste_id: String,
+) -> Result<(), AppError> {
+    attachment_discard_staged_paste_core(&state, &paste_id).await
 }
 

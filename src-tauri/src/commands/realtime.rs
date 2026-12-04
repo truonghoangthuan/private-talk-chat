@@ -20,9 +20,18 @@ async fn prune_bookmarks_for_messages(state: &AppState, user_id: Uuid, expired_i
         return;
     }
     let id_set: std::collections::HashSet<Uuid> = expired_ids.iter().map(|(_, mid)| *mid).collect();
+    let has_match = state
+        .active_session()
+        .map(|s| s.user_id == user_id && s.saved_bookmarks.iter().any(|b| id_set.contains(&b.message_id)))
+        .unwrap_or(false);
+    if !has_match {
+        return;
+    }
     let _ = state
-        .mutate_session_for_user(user_id, move |cur| {
+        .mutate_session_if_dirty(user_id, move |cur| {
+            let before = cur.saved_bookmarks.len();
             cur.saved_bookmarks.retain(|b| !id_set.contains(&b.message_id));
+            cur.saved_bookmarks.len() != before
         })
         .await;
 }
@@ -44,8 +53,7 @@ pub async fn evict_local_expired_caches(
         }
     }
     let expired_bm_ids: Vec<(Uuid, Uuid)> = state
-        .active_session()
-        .map(|s| {
+        .inspect_session(|s| {
             s.saved_bookmarks
                 .iter()
                 .filter(|b| b.expires_at.is_some_and(|exp| exp <= now))
@@ -59,6 +67,7 @@ pub async fn evict_local_expired_caches(
         }
     }
     prune_bookmarks_for_messages(state, user_id, &pairs).await;
+    state.conversation_summary_cache.evict_expired(now, &pairs);
     pairs
 }
 
@@ -91,6 +100,9 @@ pub async fn reconcile_expired_messages_core(
         }
     }
     prune_bookmarks_for_messages(state, sess.user_id, &purged_pairs).await;
+    state
+        .conversation_summary_cache
+        .evict_expired(now, &purged_pairs);
 
     let mut grouped: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for (cid, mid) in all_pairs {
@@ -199,10 +211,17 @@ pub async fn presence_set_status_with_expiry_core(
 
     let note_for_session = sanitized_note.clone();
     state
-        .mutate_session_for_user(sess.user_id, move |cur| {
+        .mutate_session_if_dirty(sess.user_id, move |cur| {
+            if cur.my_availability == availability
+                && cur.my_status_note == note_for_session
+                && cur.my_status_expires_at == parsed_expiry
+            {
+                return false;
+            }
             cur.my_availability = availability;
             cur.my_status_note = note_for_session;
             cur.my_status_expires_at = parsed_expiry;
+            true
         })
         .await?;
 
@@ -223,15 +242,25 @@ pub async fn reconcile_expired_status(
     user_id: Uuid,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<bool, AppError> {
+    let has_expired = state
+        .inspect_session(|s| s.user_id == user_id && s.my_status_expires_at.is_some_and(|exp| now >= exp))
+        .unwrap_or(false);
+    if !has_expired {
+        return Ok(false);
+    }
+
     let expired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let expired_ref = std::sync::Arc::clone(&expired);
     state
-        .mutate_session_for_user(user_id, move |cur| {
+        .mutate_session_if_dirty(user_id, move |cur| {
             if cur.my_status_expires_at.is_some_and(|exp| now >= exp) {
                 cur.my_availability = AvailabilityStatus::Available;
                 cur.my_status_note = None;
                 cur.my_status_expires_at = None;
                 expired_ref.store(true, Ordering::SeqCst);
+                true
+            } else {
+                false
             }
         })
         .await?;
@@ -258,6 +287,124 @@ pub async fn presence_set_status<R: Runtime>(
             .await?;
     emit_presence_changed(&app, &state);
     Ok(res)
+}
+
+pub fn is_recent_self_echo(
+    state: &AppState,
+    current_user: Uuid,
+    sender_opt: Option<Uuid>,
+    msg_id_opt: Option<Uuid>,
+) -> bool {
+    if sender_opt != Some(current_user) {
+        return false;
+    }
+    let Some(mid) = msg_id_opt else {
+        return false;
+    };
+    let mut guard = state.recent_sent_ids.lock().expect("recent_sent_ids");
+    if let Some(sent_at) = guard.get(&mid).copied() {
+        guard.pop(&mid);
+        return sent_at.elapsed() < std::time::Duration::from_secs(15);
+    }
+    false
+}
+
+pub fn apply_live_message_to_summary_cache_with_digest(
+    state: &AppState,
+    cid: Uuid,
+    current_user: Uuid,
+    current_username: &str,
+    is_group: bool,
+    dto: &crate::commands::dto::MessageDto,
+    payload_digest: Option<[u8; 32]>,
+) {
+    let Ok(mid) = Uuid::parse_str(&dto.id) else {
+        return;
+    };
+    let sid = Uuid::parse_str(&dto.sender_id).unwrap_or_default();
+    let preview_str = if dto.is_removed {
+        "Message removed".to_string()
+    } else if dto.status != crate::crypto::aead::DecryptionStatus::Verified {
+        "Verification failed — content blocked".to_string()
+    } else {
+        dto.text
+            .as_deref()
+            .map(super::spoiler::mask_spoilers)
+            .or_else(|| {
+                dto.system_notice.as_ref().map(|sn| match sn {
+                    super::dto::SystemNoticeDto::DisappearingTimerChanged { ttl_seconds } => {
+                        match ttl_seconds {
+                            None => "Disappearing messages turned off".to_string(),
+                            Some(s) => format!("Disappearing messages ({s}s)"),
+                        }
+                    }
+                })
+            })
+            .or_else(|| dto.poll.as_ref().map(|p| format!("Poll: {}", p.question)))
+            .or_else(|| {
+                dto.attachment.as_ref().map(|a| {
+                    if a.is_spoiler {
+                        messages::spoiler_media_label(&a.mime_type).to_string()
+                    } else {
+                        format!("[{}]", a.file_name)
+                    }
+                })
+            })
+            .unwrap_or_default()
+    };
+
+    state.conversation_summary_cache.insert_preview(
+        cid,
+        crate::state::CachedPreview {
+            message_id: mid,
+            edited_at: dto.edited_at,
+            is_removed: dto.is_removed,
+            preview_text: zeroize::Zeroizing::new(preview_str),
+            sender_id: sid,
+            expires_at: dto.expires_at,
+            payload_digest,
+        },
+    );
+
+    if dto.is_removed || dto.status != crate::crypto::aead::DecryptionStatus::Verified {
+        state
+            .conversation_summary_cache
+            .remove_unread_attention_id(cid, mid);
+        return;
+    }
+
+    if sid != current_user && dto.system_notice.is_none() {
+        let mentions =
+            super::message_mentions_user_or_all(dto.text.as_deref(), current_username, is_group)
+                || dto
+                    .reply_to
+                    .as_ref()
+                    .is_some_and(|r| r.sender_id == current_user.to_string());
+        if mentions {
+            state
+                .conversation_summary_cache
+                .insert_unread_attention_id(cid, mid);
+        }
+    }
+}
+
+pub fn apply_live_message_to_summary_cache(
+    state: &AppState,
+    cid: Uuid,
+    current_user: Uuid,
+    current_username: &str,
+    is_group: bool,
+    dto: &crate::commands::dto::MessageDto,
+) {
+    apply_live_message_to_summary_cache_with_digest(
+        state,
+        cid,
+        current_user,
+        current_username,
+        is_group,
+        dto,
+        None,
+    );
 }
 
 pub fn connect_realtime_for_session<R: Runtime>(
@@ -393,6 +540,14 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                         st.media_cache.remove(cid, mid);
                                         st.media_descriptor_cache.remove(cid, mid);
                                         st.search_index.remove_message(cid, mid);
+                                        st.conversation_summary_cache.remove_unread_attention_id(cid, mid);
+                                        if st
+                                            .conversation_summary_cache
+                                            .get_preview(cid)
+                                            .is_some_and(|p| p.message_id == mid)
+                                        {
+                                            st.conversation_summary_cache.remove_conversation(cid);
+                                        }
                                         prune_bookmarks_for_messages(&st, current_user, &[(cid, mid)]).await;
                                         emit_messages_expired(&app_clone, &[(cid, vec![mid])]);
                                         let _ = app_clone.emit(
@@ -408,17 +563,13 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 return;
                             }
 
-                            if is_insert && sender_opt == Some(current_user) {
-                                if let Some(mid) = msg_id_opt {
-                                    let st = app_handle.state::<AppState>();
-                                    let mut guard = st.recent_sent_ids.lock().expect("recent_sent_ids");
-                                    if let Some(sent_at) = guard.get(&mid).copied() {
-                                        guard.pop(&mid);
-                                        if sent_at.elapsed() < std::time::Duration::from_secs(15) {
-                                            return;
-                                        }
-                                    }
-                                }
+                            if is_recent_self_echo(
+                                &app_handle.state::<AppState>(),
+                                current_user,
+                                sender_opt,
+                                msg_id_opt,
+                            ) {
+                                return;
                             }
 
                             tauri::async_runtime::spawn(async move {
@@ -484,20 +635,74 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 if let (Some(cid), Some(mid), Some(sid)) =
                                     (conv_id_opt, msg_id_opt, sender_opt)
                                 {
-                                    if let Ok(dto) = messages::fetch_and_decrypt_single_message(
-                                        &st, cid, mid,
-                                    )
-                                    .await
+                                    if let Ok((dto, payload_digest)) =
+                                        messages::fetch_and_decrypt_single_message_with_digest(
+                                            &st, cid, mid, is_insert,
+                                        )
+                                        .await
                                     {
                                         if dto.is_removed
                                             || dto.status != crate::crypto::aead::DecryptionStatus::Verified
                                         {
-                                            let _ = st
-                                                .mutate_session_for_user(current_user, move |cur| {
-                                                    cur.saved_bookmarks.retain(|b| b.message_id != mid);
-                                                })
-                                                .await;
+                                            prune_bookmarks_for_messages(
+                                                &st,
+                                                current_user,
+                                                &[(cid, mid)],
+                                            )
+                                            .await;
                                         }
+                                        let (mode, is_locked, my_username, is_dnd) = st
+                                            .active_session()
+                                            .map(|s| {
+                                                let m = super::resolve_effective_alert_mode(
+                                                    &s,
+                                                    cid,
+                                                    chrono::Utc::now(),
+                                                );
+                                                (
+                                                    m,
+                                                    s.is_locked,
+                                                    s.username.clone(),
+                                                    s.my_availability == AvailabilityStatus::Dnd,
+                                                )
+                                            })
+                                            .unwrap_or((
+                                                ConversationAlertMode::All,
+                                                false,
+                                                String::new(),
+                                                false,
+                                            ));
+                                        let meta_is_group = st
+                                            .conversation_summary_cache
+                                            .get_meta(cid)
+                                            .map(|m| m.is_group);
+                                        let is_group = if let Some(ig) = meta_is_group {
+                                            ig
+                                        } else if mode == ConversationAlertMode::MentionsOnly && !is_locked {
+                                            if let Ok(sess) = st.active_session() {
+                                                st.supabase
+                                                    .get_conversation_by_id(
+                                                        &sess.supabase_access_token,
+                                                        cid,
+                                                    )
+                                                    .await
+                                                    .map(|c| c.is_group)
+                                                    .unwrap_or(false)
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            false
+                                        };
+                                        apply_live_message_to_summary_cache_with_digest(
+                                            &st,
+                                            cid,
+                                            current_user,
+                                            &my_username,
+                                            is_group,
+                                            &dto,
+                                            payload_digest,
+                                        );
                                         let _ = app_clone.emit("realtime:message_upsert", &dto);
                                         if sid != current_user && !dto.is_removed {
                                             if let Ok(s) = st.active_session() {
@@ -536,43 +741,6 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                 .and_then(|w| w.is_focused().ok())
                                                 .unwrap_or(false);
                                             if !is_focused {
-                                                let (mode, is_locked, my_username, is_dnd) = st
-                                                    .active_session()
-                                                    .map(|s| {
-                                                        let m = super::resolve_effective_alert_mode(
-                                                            &s,
-                                                            cid,
-                                                            chrono::Utc::now(),
-                                                        );
-                                                        (
-                                                            m,
-                                                            s.is_locked,
-                                                            s.username.clone(),
-                                                            s.my_availability == AvailabilityStatus::Dnd,
-                                                        )
-                                                    })
-                                                    .unwrap_or((
-                                                        ConversationAlertMode::All,
-                                                        false,
-                                                        String::new(),
-                                                        false,
-                                                    ));
-                                                let is_group = if mode == ConversationAlertMode::MentionsOnly && !is_locked {
-                                                    if let Ok(sess) = st.active_session() {
-                                                        st.supabase
-                                                            .get_conversation_by_id(
-                                                                &sess.supabase_access_token,
-                                                                cid,
-                                                            )
-                                                            .await
-                                                            .map(|c| c.is_group)
-                                                            .unwrap_or(false)
-                                                    } else {
-                                                        false
-                                                    }
-                                                } else {
-                                                    false
-                                                };
                                                 let is_mention_or_reply =
                                                     super::message_mentions_user_or_all(
                                                         dto.text.as_deref(),
@@ -661,7 +829,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                     .insert((cid, mid));
                                 if !st.seen_batch_scheduled.swap(true, Ordering::SeqCst) {
                                     tauri::async_runtime::spawn(async move {
-                                        tokio::time::sleep(std::time::Duration::from_millis(100))
+                                        tokio::time::sleep(std::time::Duration::from_millis(75))
                                             .await;
                                         let st = app_clone.state::<AppState>();
                                         st.seen_batch_scheduled.store(false, Ordering::SeqCst);
@@ -683,18 +851,26 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                 )
                                                 .await
                                             {
-                                                for m in mids {
-                                                    let seen_by =
-                                                        seen_map.get(&m).cloned().unwrap_or_default();
-                                                    let _ = app_clone.emit(
-                                                        "realtime:message_seen",
-                                                        serde_json::json!({
-                                                            "conversation_id": c.to_string(),
-                                                            "message_id": m.to_string(),
-                                                            "seen_by": seen_by,
-                                                        }),
-                                                    );
-                                                }
+                                                let receipts: Vec<super::dto::ReadReceiptItemPayload> = mids
+                                                    .into_iter()
+                                                    .map(|m| {
+                                                        let seen_by = seen_map
+                                                            .get(&m)
+                                                            .cloned()
+                                                            .unwrap_or_default();
+                                                        super::dto::ReadReceiptItemPayload {
+                                                            message_id: m.to_string(),
+                                                            seen_by,
+                                                        }
+                                                    })
+                                                    .collect();
+                                                let _ = app_clone.emit(
+                                                    "realtime:read_receipts_batch",
+                                                    super::dto::ReadReceiptsBatchPayload {
+                                                        conversation_id: c.to_string(),
+                                                        receipts,
+                                                    },
+                                                );
                                             }
                                         }
                                     });
@@ -721,7 +897,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                     tauri::async_runtime::spawn(async move {
                                         let st = app_clone.state::<AppState>();
                                         if let Ok(dto) = messages::fetch_and_decrypt_single_message(
-                                            &st, cid, mid,
+                                            &st, cid, mid, false,
                                         )
                                         .await
                                         {
@@ -847,11 +1023,14 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                             serde_json::json!({ "conversation_id": cid.to_string() }),
                                         );
                                         super::refresh_taskbar_badge(&app_clone, &st).await;
-                                    } else if let Ok(conv) =
-                                        conversations::load_conversation_dto(&st, cid).await
-                                    {
-                                        let _ =
-                                            app_clone.emit("realtime:conversation_updated", &conv);
+                                    } else {
+                                        st.conversation_summary_cache.remove_conversation(cid);
+                                        if let Ok(conv) =
+                                            conversations::load_conversation_dto(&st, cid).await
+                                        {
+                                            let _ = app_clone
+                                                .emit("realtime:conversation_updated", &conv);
+                                        }
                                     }
                                 }
                             });

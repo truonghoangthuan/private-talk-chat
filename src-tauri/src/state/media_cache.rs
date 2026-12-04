@@ -1,21 +1,28 @@
+use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use lru::LruCache;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::commands::AppError;
 use crate::crypto::aead::AttachmentMetadata;
+use crate::state::{IntoZeroizingArcBytes, SingleFlight};
 
 const MAX_CACHE_ENTRIES: usize = 64;
 const MAX_CACHE_BYTES: usize = 150 * 1024 * 1024; // 150 MiB ceiling
 const MAX_DESCRIPTOR_ENTRIES: usize = 512;
+pub const MAX_STAGED_PASTES: usize = 16;
+pub const MAX_STAGED_PASTE_BYTES: usize = 150 * 1024 * 1024;
+pub const MAX_SINGLE_STAGED_PASTE_BYTES: usize = 52_428_800;
 
 #[derive(Clone)]
 pub struct MediaCacheEntry {
     pub mime_type: String,
-    pub bytes: Zeroizing<Vec<u8>>,
+    pub bytes: Arc<Zeroizing<Vec<u8>>>,
     pub expires_at: Option<DateTime<Utc>>,
 }
 
@@ -112,9 +119,10 @@ struct InnerCache {
 }
 
 /// Thread-safe in-memory LRU cache for decrypted media served via `privatetalk-media://`.
-/// Uses `Zeroizing<Vec<u8>>` so evicted or cleared entries zero memory on drop.
+/// Uses `Arc<Zeroizing<Vec<u8>>>` so range requests clone only the pointer and evicted or cleared entries zero memory on drop.
 pub struct DecryptedMediaCache {
     inner: Mutex<InnerCache>,
+    pub inflight: SingleFlight<(MediaCacheEntry, String)>,
 }
 
 impl Default for DecryptedMediaCache {
@@ -130,6 +138,7 @@ impl DecryptedMediaCache {
                 lru: LruCache::new(NonZeroUsize::new(MAX_CACHE_ENTRIES).expect("non-zero")),
                 total_bytes: 0,
             }),
+            inflight: SingleFlight::new(),
         }
     }
 
@@ -142,7 +151,7 @@ impl DecryptedMediaCache {
         conversation_id: Uuid,
         message_id: Uuid,
         mime_type: String,
-        bytes: Zeroizing<Vec<u8>>,
+        bytes: impl IntoZeroizingArcBytes,
     ) {
         self.insert_with_expiry(conversation_id, message_id, mime_type, bytes, None);
     }
@@ -152,9 +161,10 @@ impl DecryptedMediaCache {
         conversation_id: Uuid,
         message_id: Uuid,
         mime_type: String,
-        bytes: Zeroizing<Vec<u8>>,
+        bytes: impl IntoZeroizingArcBytes,
         expires_at: Option<DateTime<Utc>>,
     ) {
+        let bytes = bytes.into_zeroizing_arc();
         let key = Self::cache_key(conversation_id, message_id);
         let entry_size = bytes.len();
         if entry_size > MAX_CACHE_BYTES {
@@ -221,6 +231,8 @@ impl DecryptedMediaCache {
         let mut guard = self.inner.lock().expect("media cache mutex");
         guard.lru.clear();
         guard.total_bytes = 0;
+        drop(guard);
+        self.inflight.clear();
     }
 
     pub fn total_bytes(&self) -> usize {
@@ -246,5 +258,106 @@ impl DecryptedMediaCache {
             }
         }
         out
+    }
+}
+
+pub struct StagedPasteEntry {
+    pub file_name: String,
+    pub mime_type: String,
+    pub bytes: Zeroizing<Vec<u8>>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub created_at: Instant,
+}
+
+#[derive(Default)]
+struct StagedPasteInner {
+    entries: HashMap<Uuid, StagedPasteEntry>,
+    order: VecDeque<Uuid>,
+    total_bytes: usize,
+}
+
+/// RAM-only bounded cache of binary-staged pasted attachments (zero disk temp files, zero base64).
+pub struct StagedPasteCache {
+    inner: Mutex<StagedPasteInner>,
+}
+
+impl Default for StagedPasteCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StagedPasteCache {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(StagedPasteInner::default()),
+        }
+    }
+
+    pub fn insert(&self, entry: StagedPasteEntry) -> Result<Uuid, AppError> {
+        let entry_size = entry.bytes.len();
+        if entry_size == 0 {
+            return Err(AppError::new(
+                "INVALID_ATTACHMENT",
+                "Pasted attachment payload is empty.",
+            ));
+        }
+        if entry_size > MAX_SINGLE_STAGED_PASTE_BYTES {
+            return Err(AppError::new(
+                "PAYLOAD_TOO_LARGE",
+                "Attachment exceeds the 50 MB limit.",
+            ));
+        }
+        let mut guard = self.inner.lock().expect("staged paste cache mutex");
+        while guard.order.len() >= MAX_STAGED_PASTES {
+            if let Some(oldest_id) = guard.order.pop_front() {
+                if let Some(removed) = guard.entries.remove(&oldest_id) {
+                    guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
+                }
+            }
+        }
+        if guard.total_bytes + entry_size > MAX_STAGED_PASTE_BYTES {
+            return Err(AppError::new(
+                "PAYLOAD_TOO_LARGE",
+                "Staged paste RAM cache exceeds the 150 MB limit.",
+            ));
+        }
+        let id = Uuid::new_v4();
+        guard.total_bytes += entry_size;
+        guard.order.push_back(id);
+        guard.entries.insert(id, entry);
+        Ok(id)
+    }
+
+    pub fn take(&self, paste_id: Uuid) -> Option<StagedPasteEntry> {
+        let mut guard = self.inner.lock().expect("staged paste cache mutex");
+        let removed = guard.entries.remove(&paste_id)?;
+        guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
+        guard.order.retain(|id| *id != paste_id);
+        Some(removed)
+    }
+
+    pub fn remove(&self, paste_id: Uuid) {
+        let _ = self.take(paste_id);
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self.inner.lock().expect("staged paste cache mutex");
+        guard.entries.clear();
+        guard.order.clear();
+        guard.total_bytes = 0;
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.inner.lock().expect("staged paste cache mutex").total_bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().expect("staged paste cache mutex").entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }

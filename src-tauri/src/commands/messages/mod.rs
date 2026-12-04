@@ -25,8 +25,9 @@ use crate::supabase::{
 use crate::commands::conversations::ensure_epoch_key;
 use crate::commands::{
     get_profile_cached, get_profiles_cached, refresh_taskbar_badge, resolve_avatar_url,
-    AppError, AppState, InitialConversationLoadDto, LinkPreviewDto, MessageDto,
-    MessageReplyPreviewDto, PinnedMessageDto, SeenReceiptDto, SystemNoticeDto,
+    AppError, AppState, BatchRemoveMessagesDto, ConversationMeta, InitialConversationLoadDto,
+    LinkPreviewDto, MessageDto, MessageReplyPreviewDto, PinnedMessageDto, SeenReceiptDto,
+    SystemNoticeDto,
 };
 
 pub mod bookmarks;
@@ -381,6 +382,60 @@ async fn resolve_reply_preview(
     }
 }
 
+pub(super) async fn resolve_conversation_meta(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    cid: Uuid,
+) -> Result<crate::state::ConversationMeta, AppError> {
+    if let Some(meta) = state
+        .conversation_summary_cache
+        .get_meta(cid)
+        .filter(|m| !m.member_ids.is_empty())
+    {
+        return Ok(meta);
+    }
+    let (conv, members) = tokio::try_join!(
+        state
+            .supabase
+            .get_conversation_by_id(&sess.supabase_access_token, cid),
+        state
+            .supabase
+            .list_conversation_members(&sess.supabase_access_token, cid),
+    )?;
+    let is_self_note = crate::commands::is_self_conversation(&conv, &members, sess.user_id);
+    let meta = crate::state::ConversationMeta {
+        is_group: conv.is_group,
+        is_self_note,
+        host_id: conv.host_id,
+        member_ids: members.into_iter().map(|m| m.user_id).collect(),
+        updated_at: conv.updated_at,
+    };
+    state
+        .conversation_summary_cache
+        .insert_meta(cid, meta.clone());
+    Ok(meta)
+}
+
+pub(super) fn build_seen_map_from_rows(
+    reads: &[crate::supabase::MessageReadRow],
+    profiles: &HashMap<Uuid, crate::supabase::ProfileRow>,
+) -> HashMap<Uuid, Vec<SeenReceiptDto>> {
+    let mut out: HashMap<Uuid, Vec<SeenReceiptDto>> = HashMap::new();
+    for r in reads {
+        if let Some(prof) = profiles.get(&r.user_id) {
+            let avatar_url = resolve_avatar_url(&prof.avatar_path);
+            out.entry(r.message_id).or_default().push(SeenReceiptDto {
+                user_id: r.user_id.to_string(),
+                username: prof.username.clone(),
+                display_name: prof.display_name.clone(),
+                avatar_url,
+                seen_at: r.seen_at,
+            });
+        }
+    }
+    out
+}
+
 pub(super) async fn build_seen_map_for_messages(
     state: &AppState,
     access_token: &str,
@@ -396,46 +451,51 @@ pub(super) async fn build_seen_map_for_messages(
         .await?;
     let reader_ids: Vec<Uuid> = reads.iter().map(|r| r.user_id).collect();
     let profiles = get_profiles_cached(state, access_token, &reader_ids).await?;
+    Ok(build_seen_map_from_rows(&reads, &profiles))
+}
 
-    let mut out: HashMap<Uuid, Vec<SeenReceiptDto>> = HashMap::new();
-    for r in reads {
-        if let Some(prof) = profiles.get(&r.user_id) {
-            let avatar_url = resolve_avatar_url(&prof.avatar_path);
-            out.entry(r.message_id).or_default().push(SeenReceiptDto {
-                user_id: r.user_id.to_string(),
-                username: prof.username.clone(),
-                display_name: prof.display_name.clone(),
-                avatar_url,
-                seen_at: r.seen_at,
-            });
+pub(super) async fn decrypt_message_row_with_options(
+    state: &AppState,
+    row: MessageRow,
+    is_new_insert: bool,
+) -> Result<MessageDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let msg_id = row.id;
+    let conv_id = row.conversation_id;
+    if is_new_insert {
+        let empty_pins = HashMap::new();
+        return decrypt_message_row_with_context(
+            state,
+            &sess,
+            row,
+            &empty_pins,
+            Vec::new(),
+            true,
+        )
+        .await;
+    }
+    let single_msg_ids = [msg_id];
+    let ((_, pinned_map), seen_map, reactions_res) = tokio::join!(
+        resolve_pinned_map(state, conv_id),
+        build_seen_map_for_messages(state, &sess.supabase_access_token, conv_id, &single_msg_ids),
+        hydrate_reactions_for_message(state, &sess, conv_id, msg_id),
+    );
+    let seen_by = seen_map?.get(&msg_id).cloned().unwrap_or_default();
+    let mut dto =
+        decrypt_message_row_with_context(state, &sess, row, &pinned_map, seen_by, false).await?;
+    if !dto.is_removed && dto.status == DecryptionStatus::Verified {
+        if let Ok(reactions) = reactions_res {
+            dto.reactions = reactions;
         }
     }
-    Ok(out)
+    Ok(dto)
 }
 
 pub(super) async fn decrypt_message_row(
     state: &AppState,
     row: MessageRow,
 ) -> Result<MessageDto, AppError> {
-    let sess = state.ensure_active_session().await?;
-    let msg_id = row.id;
-    let conv_id = row.conversation_id;
-    let (_, pinned_map) = resolve_pinned_map(state, conv_id).await;
-    let seen_map = build_seen_map_for_messages(
-        state,
-        &sess.supabase_access_token,
-        conv_id,
-        &[msg_id],
-    )
-    .await?;
-    let seen_by = seen_map.get(&msg_id).cloned().unwrap_or_default();
-    let mut dto = decrypt_message_row_with_context(state, &sess, row, &pinned_map, seen_by).await?;
-    if !dto.is_removed && dto.status == DecryptionStatus::Verified {
-        if let Ok(reactions) = hydrate_reactions_for_message(state, &sess, conv_id, msg_id).await {
-            dto.reactions = reactions;
-        }
-    }
-    Ok(dto)
+    decrypt_message_row_with_options(state, row, false).await
 }
 
 async fn decrypt_message_row_with_context(
@@ -444,11 +504,11 @@ async fn decrypt_message_row_with_context(
     row: MessageRow,
     pinned_map: &HashMap<Uuid, (PinnedMessageRow, String)>,
     seen_by: Vec<SeenReceiptDto>,
+    is_new_insert: bool,
 ) -> Result<MessageDto, AppError> {
-    let sender = get_profile_cached(state, &sess.supabase_access_token, row.sender_id).await?;
-    let sender_avatar_url = resolve_avatar_url(&sender.avatar_path);
-
     if row.is_removed {
+        let sender = get_profile_cached(state, &sess.supabase_access_token, row.sender_id).await?;
+        let sender_avatar_url = resolve_avatar_url(&sender.avatar_path);
         state.media_cache.remove(row.conversation_id, row.id);
         state.media_descriptor_cache.remove(row.conversation_id, row.id);
         return Ok(MessageDto {
@@ -481,13 +541,20 @@ async fn decrypt_message_row_with_context(
         });
     }
 
+    let (sender, epoch_key_res) = tokio::join!(
+        get_profile_cached(state, &sess.supabase_access_token, row.sender_id),
+        ensure_epoch_key(state, row.conversation_id, row.epoch),
+    );
+    let sender = sender?;
+    let sender_avatar_url = resolve_avatar_url(&sender.avatar_path);
+
     let (Some(nonce), Some(ciphertext), Some(signature)) =
         (&row.nonce, &row.ciphertext, &row.signature)
     else {
         return Ok(failed_message_dto(row, sender.username, sender.display_name, sender_avatar_url, seen_by));
     };
 
-    let Ok(epoch_key) = ensure_epoch_key(state, row.conversation_id, row.epoch).await else {
+    let Ok(epoch_key) = epoch_key_res else {
         return Ok(failed_message_dto(row, sender.username, sender.display_name, sender_avatar_url, seen_by));
     };
 
@@ -569,13 +636,8 @@ async fn decrypt_message_row_with_context(
     }
 
     let poll_dto = if let Some(poll_def) = envelope.poll {
-        let convs = state
-            .supabase
-            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
-            .await?;
-        let conv_opt = convs.into_iter().find(|c| c.id == row.conversation_id);
-        let is_group = conv_opt.as_ref().is_some_and(|c| c.is_group);
-        if !is_group {
+        let meta = resolve_conversation_meta(state, sess, row.conversation_id).await?;
+        if !meta.is_group {
             return Ok(failed_message_dto(
                 row,
                 sender.username,
@@ -584,23 +646,22 @@ async fn decrypt_message_row_with_context(
                 seen_by,
             ));
         }
-        let host_id = conv_opt.and_then(|c| c.host_id);
-        let members = state
-            .supabase
-            .list_conversation_members(&sess.supabase_access_token, row.conversation_id)
+        if is_new_insert {
+            Some(build_empty_poll_state(&poll_def))
+        } else {
+            let active_member_ids: HashSet<Uuid> = meta.member_ids.into_iter().collect();
+            let mut hydrated = hydrate_polls_for_messages(
+                state,
+                sess,
+                row.conversation_id,
+                true,
+                meta.host_id,
+                &active_member_ids,
+                &[(row.id, row.sender_id, poll_def)],
+            )
             .await?;
-        let active_member_ids: HashSet<Uuid> = members.iter().map(|m| m.user_id).collect();
-        let mut hydrated = hydrate_polls_for_messages(
-            state,
-            sess,
-            row.conversation_id,
-            true,
-            host_id,
-            &active_member_ids,
-            &[(row.id, row.sender_id, poll_def)],
-        )
-        .await?;
-        hydrated.remove(&row.id)
+            hydrated.remove(&row.id)
+        }
     } else {
         None
     };
@@ -679,51 +740,65 @@ fn failed_message_dto(
     }
 }
 
-pub async fn fetch_and_decrypt_single_message(
+pub async fn fetch_and_decrypt_single_message_with_digest(
     state: &AppState,
     _conversation_id: Uuid,
     message_id: Uuid,
-) -> Result<MessageDto, AppError> {
+    is_new_insert: bool,
+) -> Result<(MessageDto, Option<[u8; 32]>), AppError> {
     let sess = state.ensure_active_session().await?;
     let row = state
         .supabase
         .get_message(&sess.supabase_access_token, message_id)
         .await?;
-    decrypt_message_row(state, row).await
+    let digest = match (&row.nonce, &row.ciphertext, &row.signature) {
+        (Some(n), Some(ct), Some(sig)) => Some(crate::state::summary_payload_digest(n, ct, sig)),
+        _ => None,
+    };
+    let dto = decrypt_message_row_with_options(state, row, is_new_insert).await?;
+    Ok((dto, digest))
 }
 
-pub(super) async fn preload_conversation_epochs(
+pub async fn fetch_and_decrypt_single_message(
+    state: &AppState,
+    conversation_id: Uuid,
+    message_id: Uuid,
+    is_new_insert: bool,
+) -> Result<MessageDto, AppError> {
+    let (dto, _) = fetch_and_decrypt_single_message_with_digest(
+        state,
+        conversation_id,
+        message_id,
+        is_new_insert,
+    )
+    .await?;
+    Ok(dto)
+}
+
+async fn unwrap_and_cache_epoch_rows(
     state: &AppState,
     sess: &DpapiProtectedSession,
-    cid: Uuid,
-    needed_epochs: &[i32],
-) -> Result<HashMap<i32, [u8; 32]>, AppError> {
+    key_rows: Vec<crate::supabase::ConversationMemberKeyRow>,
+    keys_by_conv: &mut HashMap<Uuid, HashMap<i32, [u8; 32]>>,
+) -> Result<(), AppError> {
     use crate::crypto::keys::{unwrap_epoch_key_for_recipient, WrappedEpochKeyBundle};
 
-    let mut epoch_keys: HashMap<i32, [u8; 32]> = HashMap::new();
-    let mut missing = false;
-    for &ep in needed_epochs {
-        if let Some(k) = sess.cached_epoch_keys.get(&epoch_cache_key(cid, ep)) {
-            epoch_keys.insert(ep, *k);
-        } else {
-            missing = true;
-        }
+    if key_rows.is_empty() {
+        return Ok(());
     }
-    if !missing {
-        return Ok(epoch_keys);
-    }
-
-    let key_rows = state
-        .supabase
-        .list_member_keys_for_recipient(&sess.supabase_access_token, cid, sess.user_id)
-        .await?;
-    let dist_ids: Vec<Uuid> = key_rows.iter().map(|k| k.distributor_id).collect();
+    let dist_ids: Vec<Uuid> = key_rows
+        .iter()
+        .map(|k| k.distributor_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     let dist_profiles =
         get_profiles_cached(state, &sess.supabase_access_token, &dist_ids).await?;
 
-    let mut newly_unwrapped = Vec::new();
+    let mut newly_unwrapped: Vec<(Uuid, i32, [u8; 32])> = Vec::new();
     for kr in key_rows {
-        if epoch_keys.contains_key(&kr.epoch) {
+        let conv_map = keys_by_conv.entry(kr.conversation_id).or_default();
+        if conv_map.contains_key(&kr.epoch) {
             continue;
         }
         let Some(dist) = dist_profiles.get(&kr.distributor_id) else {
@@ -747,7 +822,7 @@ pub(super) async fn preload_conversation_epochs(
             signature: sig,
         };
         if let Ok(unwrapped) = unwrap_epoch_key_for_recipient(
-            cid,
+            kr.conversation_id,
             kr.epoch,
             sess.user_id,
             &sess.x25519_private_key,
@@ -755,20 +830,86 @@ pub(super) async fn preload_conversation_epochs(
             &dist_pub,
             &bundle,
         ) {
-            epoch_keys.insert(kr.epoch, *unwrapped);
-            newly_unwrapped.push((kr.epoch, *unwrapped));
+            conv_map.insert(kr.epoch, *unwrapped);
+            newly_unwrapped.push((kr.conversation_id, kr.epoch, *unwrapped));
         }
     }
     if !newly_unwrapped.is_empty() {
-        state
-            .mutate_session_for_user(sess.user_id, move |cur| {
-                for (ep, k) in newly_unwrapped {
-                    cur.cached_epoch_keys.insert(epoch_cache_key(cid, ep), k);
+        let _ = state
+            .mutate_session_if_dirty(sess.user_id, move |cur| {
+                let mut changed = false;
+                for (cid, ep, k) in newly_unwrapped {
+                    let cache_k = epoch_cache_key(cid, ep);
+                    if !cur.cached_epoch_keys.contains_key(&cache_k) {
+                        cur.cached_epoch_keys.insert(cache_k, k);
+                        changed = true;
+                    }
                 }
+                changed
             })
             .await?;
     }
-    Ok(epoch_keys)
+    Ok(())
+}
+
+pub(super) async fn preload_multi_conversation_epochs(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    epochs_by_conv: &HashMap<Uuid, HashSet<i32>>,
+) -> Result<HashMap<Uuid, HashMap<i32, [u8; 32]>>, AppError> {
+    let mut keys_by_conv: HashMap<Uuid, HashMap<i32, [u8; 32]>> = HashMap::new();
+    let mut missing_cids: Vec<Uuid> = Vec::new();
+    for (&cid, epochs) in epochs_by_conv {
+        let conv_map = keys_by_conv.entry(cid).or_default();
+        let mut missing = false;
+        for &ep in epochs {
+            if let Some(k) = sess.cached_epoch_keys.get(&epoch_cache_key(cid, ep)) {
+                conv_map.insert(ep, *k);
+            } else {
+                missing = true;
+            }
+        }
+        if missing {
+            missing_cids.push(cid);
+        }
+    }
+    if !missing_cids.is_empty() {
+        let key_rows = state
+            .supabase
+            .list_member_keys_for_conversations(&sess.supabase_access_token, &missing_cids, sess.user_id)
+            .await?;
+        unwrap_and_cache_epoch_rows(state, sess, key_rows, &mut keys_by_conv).await?;
+    }
+    Ok(keys_by_conv)
+}
+
+pub(super) async fn preload_conversation_epochs(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    cid: Uuid,
+    needed_epochs: &[i32],
+) -> Result<HashMap<i32, [u8; 32]>, AppError> {
+    let mut epoch_keys: HashMap<i32, [u8; 32]> = HashMap::new();
+    let mut missing = false;
+    for &ep in needed_epochs {
+        if let Some(k) = sess.cached_epoch_keys.get(&epoch_cache_key(cid, ep)) {
+            epoch_keys.insert(ep, *k);
+        } else {
+            missing = true;
+        }
+    }
+    if !missing {
+        return Ok(epoch_keys);
+    }
+
+    let key_rows = state
+        .supabase
+        .list_member_keys_for_recipient(&sess.supabase_access_token, cid, sess.user_id)
+        .await?;
+    let mut by_conv = HashMap::new();
+    by_conv.insert(cid, epoch_keys);
+    unwrap_and_cache_epoch_rows(state, sess, key_rows, &mut by_conv).await?;
+    Ok(by_conv.remove(&cid).unwrap_or_default())
 }
 
 pub(super) fn decrypt_envelope_in_memory(
@@ -878,33 +1019,71 @@ fn build_reply_preview_from_parent(
     }
 }
 
-/// Shared 2-pass batched decryption + reply resolution for `message_load_initial_core`,
-/// `message_list_core`, and `message_list_pinned_core`.
-pub(super) async fn hydrate_messages_batched(
+struct Wave2HydrationData {
+    conv_meta: crate::state::ConversationMeta,
+    profiles: HashMap<Uuid, crate::supabase::ProfileRow>,
+    epoch_keys: HashMap<i32, [u8; 32]>,
+    read_rows: Vec<crate::supabase::MessageReadRow>,
+    reaction_rows: Vec<crate::supabase::MessageReactionRow>,
+    poll_votes: Vec<crate::supabase::PollVoteRow>,
+    poll_closures: Vec<crate::supabase::PollClosureRow>,
+}
+
+fn decrypt_pass1_rows(
+    rows: Vec<MessageRow>,
+    epoch_keys: &HashMap<i32, [u8; 32]>,
+    profiles: &HashMap<Uuid, crate::supabase::ProfileRow>,
+) -> (
+    Vec<(MessageRow, Option<EncryptedMessageEnvelope>, bool)>,
+    HashMap<Uuid, (MessageRow, Option<EncryptedMessageEnvelope>)>,
+    HashSet<Uuid>,
+) {
+    let in_page_ids: HashSet<Uuid> = rows.iter().map(|r| r.id).collect();
+    let mut pass1 = Vec::with_capacity(rows.len());
+    let mut in_page_decoded = HashMap::with_capacity(rows.len());
+    let mut off_page_reply_set = HashSet::new();
+
+    for row in rows {
+        let env = decrypt_envelope_in_memory(&row, epoch_keys, profiles);
+        let mut self_ref_failed = false;
+        if let Some(ref e) = env {
+            if let Some(pid) = e.reply_to_message_id {
+                if pid == row.id {
+                    self_ref_failed = true;
+                } else if !in_page_ids.contains(&pid) {
+                    off_page_reply_set.insert(pid);
+                }
+            }
+        }
+        in_page_decoded.insert(row.id, (row.clone(), env.clone()));
+        pass1.push((row, env, self_ref_failed));
+    }
+
+    (pass1, in_page_decoded, off_page_reply_set)
+}
+
+async fn hydrate_messages_with_wave2(
     state: &AppState,
     sess: &DpapiProtectedSession,
     cid: Uuid,
     rows: Vec<MessageRow>,
     pinned_map: &HashMap<Uuid, (PinnedMessageRow, String)>,
-    mut profiles: HashMap<Uuid, crate::supabase::ProfileRow>,
-    mut seen_map: HashMap<Uuid, Vec<SeenReceiptDto>>,
-    mut epoch_keys: HashMap<i32, [u8; 32]>,
+    mut wave2: Wave2HydrationData,
 ) -> Result<Vec<MessageDto>, AppError> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Ensure any sender profiles or epochs not already preloaded are batch-fetched before Pass 1.
     let missing_senders: Vec<Uuid> = rows
         .iter()
         .map(|r| r.sender_id)
-        .filter(|id| !profiles.contains_key(id))
+        .filter(|id| !wave2.profiles.contains_key(id))
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
     let missing_epochs: Vec<i32> = rows
         .iter()
-        .filter(|r| !r.is_removed && !epoch_keys.contains_key(&r.epoch))
+        .filter(|r| !r.is_removed && !wave2.epoch_keys.contains_key(&r.epoch))
         .map(|r| r.epoch)
         .collect::<HashSet<_>>()
         .into_iter()
@@ -927,97 +1106,113 @@ pub(super) async fn hydrate_messages_batched(
                 }
             }
         )?;
-        profiles.extend(extra_profs);
-        epoch_keys.extend(extra_eps);
+        wave2.profiles.extend(extra_profs);
+        wave2.epoch_keys.extend(extra_eps);
     }
 
-    // Pass 1: verify & decrypt all rows in memory, build in-page map, gather off-page reply IDs.
-    let in_page_ids: HashSet<Uuid> = rows.iter().map(|r| r.id).collect();
-    let mut pass1: Vec<(MessageRow, Option<EncryptedMessageEnvelope>, bool)> =
-        Vec::with_capacity(rows.len());
-    let mut in_page_decoded: HashMap<Uuid, (MessageRow, Option<EncryptedMessageEnvelope>)> =
-        HashMap::with_capacity(rows.len());
-    let mut off_page_reply_set: HashSet<Uuid> = HashSet::new();
+    // Pass 1: verify & decrypt all rows in memory (offload batches >= 16 to spawn_blocking).
+    let (pass1, in_page_decoded, off_page_reply_set) = if rows.len() >= 16 {
+        let eps = wave2.epoch_keys.clone();
+        let profs = wave2.profiles.clone();
+        tokio::task::spawn_blocking(move || decrypt_pass1_rows(rows, &eps, &profs))
+            .await
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Message decryption task failed"))?
+    } else {
+        decrypt_pass1_rows(rows, &wave2.epoch_keys, &wave2.profiles)
+    };
 
-    for row in rows {
-        let env = decrypt_envelope_in_memory(&row, &epoch_keys, &profiles);
-        let mut self_ref_failed = false;
-        if let Some(ref e) = env {
-            if let Some(pid) = e.reply_to_message_id {
-                if pid == row.id {
-                    self_ref_failed = true;
-                } else if !in_page_ids.contains(&pid) {
-                    off_page_reply_set.insert(pid);
-                }
-            }
-        }
-        in_page_decoded.insert(row.id, (row.clone(), env.clone()));
-        pass1.push((row, env, self_ref_failed));
-    }
-
-    // Wave 3 (conditional): batch-fetch off-page reply targets and any missing profiles/epochs.
+    // Wave 3 (conditional): fetch off-page reply rows + any missing profiles/epochs across replies, reads, reactions, polls.
     let mut off_page_decoded: HashMap<Uuid, (MessageRow, Option<EncryptedMessageEnvelope>)> =
         HashMap::new();
-    if !off_page_reply_set.is_empty() {
+    let off_rows = if off_page_reply_set.is_empty() {
+        Vec::new()
+    } else {
         let off_ids: Vec<Uuid> = off_page_reply_set.into_iter().collect();
-        let off_rows = state
+        state
             .supabase
             .get_messages_by_ids(&sess.supabase_access_token, &off_ids)
-            .await?;
+            .await?
+    };
 
-        let off_missing_senders: Vec<Uuid> = off_rows
-            .iter()
-            .filter(|r| r.conversation_id == cid && !profiles.contains_key(&r.sender_id))
-            .map(|r| r.sender_id)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let off_missing_epochs: Vec<i32> = off_rows
-            .iter()
-            .filter(|r| r.conversation_id == cid && !r.is_removed && !epoch_keys.contains_key(&r.epoch))
-            .map(|r| r.epoch)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-
-        if !off_missing_senders.is_empty() || !off_missing_epochs.is_empty() {
-            let (extra_profs, extra_eps) = tokio::try_join!(
-                async {
-                    if off_missing_senders.is_empty() {
-                        Ok(HashMap::new())
-                    } else {
-                        get_profiles_cached(
-                            state,
-                            &sess.supabase_access_token,
-                            &off_missing_senders,
-                        )
-                        .await
-                    }
-                },
-                async {
-                    if off_missing_epochs.is_empty() {
-                        Ok(HashMap::new())
-                    } else {
-                        preload_conversation_epochs(state, sess, cid, &off_missing_epochs).await
-                    }
-                }
-            )?;
-            profiles.extend(extra_profs);
-            epoch_keys.extend(extra_eps);
+    let mut w3_missing_users: HashSet<Uuid> = HashSet::new();
+    let mut w3_missing_epochs: HashSet<i32> = HashSet::new();
+    for r in &off_rows {
+        if r.conversation_id == cid {
+            if !wave2.profiles.contains_key(&r.sender_id) {
+                w3_missing_users.insert(r.sender_id);
+            }
+            if !r.is_removed && !wave2.epoch_keys.contains_key(&r.epoch) {
+                w3_missing_epochs.insert(r.epoch);
+            }
         }
-
-        for r in off_rows {
-            let decoded = if r.conversation_id == cid {
-                decrypt_envelope_in_memory(&r, &epoch_keys, &profiles)
-            } else {
-                None
-            };
-            off_page_decoded.insert(r.id, (r, decoded));
+    }
+    for r in &wave2.read_rows {
+        if !wave2.profiles.contains_key(&r.user_id) {
+            w3_missing_users.insert(r.user_id);
+        }
+    }
+    for r in &wave2.reaction_rows {
+        if !wave2.profiles.contains_key(&r.user_id) {
+            w3_missing_users.insert(r.user_id);
+        }
+        if !wave2.epoch_keys.contains_key(&r.epoch) {
+            w3_missing_epochs.insert(r.epoch);
+        }
+    }
+    for v in &wave2.poll_votes {
+        if !wave2.profiles.contains_key(&v.user_id) {
+            w3_missing_users.insert(v.user_id);
+        }
+        if !wave2.epoch_keys.contains_key(&v.epoch) {
+            w3_missing_epochs.insert(v.epoch);
+        }
+    }
+    for c in &wave2.poll_closures {
+        if !wave2.profiles.contains_key(&c.closed_by) {
+            w3_missing_users.insert(c.closed_by);
         }
     }
 
-    let id_vec: Vec<Uuid> = in_page_ids.iter().copied().collect();
-    let mut reactions_map = hydrate_reactions_for_messages(state, &sess, cid, &id_vec).await?;
+    if !w3_missing_users.is_empty() || !w3_missing_epochs.is_empty() {
+        let missing_u_vec: Vec<Uuid> = w3_missing_users.into_iter().collect();
+        let missing_e_vec: Vec<i32> = w3_missing_epochs.into_iter().collect();
+        let (extra_profs, extra_eps) = tokio::try_join!(
+            async {
+                if missing_u_vec.is_empty() {
+                    Ok(HashMap::new())
+                } else {
+                    get_profiles_cached(state, &sess.supabase_access_token, &missing_u_vec).await
+                }
+            },
+            async {
+                if missing_e_vec.is_empty() {
+                    Ok(HashMap::new())
+                } else {
+                    preload_conversation_epochs(state, sess, cid, &missing_e_vec).await
+                }
+            }
+        )?;
+        wave2.profiles.extend(extra_profs);
+        wave2.epoch_keys.extend(extra_eps);
+    }
+
+    for r in off_rows {
+        let decoded = if r.conversation_id == cid {
+            decrypt_envelope_in_memory(&r, &wave2.epoch_keys, &wave2.profiles)
+        } else {
+            None
+        };
+        off_page_decoded.insert(r.id, (r, decoded));
+    }
+
+    let mut seen_map = build_seen_map_from_rows(&wave2.read_rows, &wave2.profiles);
+    let mut reactions_map = aggregate_reaction_rows(
+        cid,
+        sess.user_id,
+        &wave2.reaction_rows,
+        &wave2.profiles,
+        &wave2.epoch_keys,
+    );
 
     let poll_defs: Vec<(Uuid, Uuid, crate::crypto::aead::PollDefinitionEnvelope)> = pass1
         .iter()
@@ -1031,38 +1226,26 @@ pub(super) async fn hydrate_messages_batched(
                 .map(|p| (r.id, r.sender_id, p))
         })
         .collect();
-    let (conv_is_group, mut polls_map) = if poll_defs.is_empty() {
-        (true, HashMap::new())
+    let conv_is_group = wave2.conv_meta.is_group;
+    let active_member_ids: HashSet<Uuid> = wave2.conv_meta.member_ids.iter().copied().collect();
+    let mut polls_map = if conv_is_group && !poll_defs.is_empty() {
+        aggregate_poll_rows(
+            cid,
+            sess.user_id,
+            true,
+            wave2.conv_meta.host_id,
+            &active_member_ids,
+            &poll_defs,
+            &wave2.poll_votes,
+            &wave2.poll_closures,
+            &wave2.profiles,
+            &wave2.epoch_keys,
+        )
     } else {
-        let convs = state
-            .supabase
-            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
-            .await?;
-        let conv_opt = convs.into_iter().find(|c| c.id == cid);
-        let is_group = conv_opt.as_ref().is_some_and(|c| c.is_group);
-        let host_id = conv_opt.and_then(|c| c.host_id);
-        if !is_group {
-            (false, HashMap::new())
-        } else {
-            let members = state
-                .supabase
-                .list_conversation_members(&sess.supabase_access_token, cid)
-                .await?;
-            let active_member_ids: HashSet<Uuid> = members.iter().map(|m| m.user_id).collect();
-            let hydrated = hydrate_polls_for_messages(
-                state,
-                sess,
-                cid,
-                true,
-                host_id,
-                &active_member_ids,
-                &poll_defs,
-            )
-            .await?;
-            (true, hydrated)
-        }
+        HashMap::new()
     };
 
+    let profiles = wave2.profiles;
     // Pass 2: assemble MessageDto list with fail-closed reply & attachment invariants.
     let mut out = Vec::with_capacity(pass1.len());
     for (row, maybe_env, self_ref_failed) in pass1 {
@@ -1244,47 +1427,85 @@ pub(super) async fn hydrate_messages_batched(
     Ok(out)
 }
 
-pub async fn message_load_initial_core(
+/// Shared batched decryption + reply resolution used by `message_list_pinned_core`.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn hydrate_messages_batched(
     state: &AppState,
-    conversation_id: &str,
-    limit: u32,
-) -> Result<InitialConversationLoadDto, AppError> {
-    let sess = state.ensure_active_session().await?;
-    let cid = Uuid::parse_str(conversation_id)
-        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
-
-    // Wave 1: messages + pinned metadata concurrently (no duplicate pinned_messages query).
-    let (page_rows, pins) = tokio::try_join!(
-        state
-            .supabase
-            .list_messages(&sess.supabase_access_token, cid, limit, None, None),
+    sess: &DpapiProtectedSession,
+    cid: Uuid,
+    rows: Vec<MessageRow>,
+    pinned_map: &HashMap<Uuid, (PinnedMessageRow, String)>,
+    profiles: HashMap<Uuid, crate::supabase::ProfileRow>,
+    seen_map: HashMap<Uuid, Vec<SeenReceiptDto>>,
+    epoch_keys: HashMap<i32, [u8; 32]>,
+) -> Result<Vec<MessageDto>, AppError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let msg_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let (conv_meta, reaction_rows) = tokio::try_join!(
+        resolve_conversation_meta(state, sess, cid),
         async {
-            Ok::<_, crate::supabase::SupabaseError>(
-                state
-                    .supabase
-                    .list_pinned_messages(&sess.supabase_access_token, sess.user_id, cid)
-                    .await
-                    .unwrap_or_default(),
-            )
-        }
+            state
+                .supabase
+                .list_reactions_for_messages(&sess.supabase_access_token, cid, &msg_ids)
+                .await
+                .map_err(AppError::from)
+        },
     )?;
+    let (poll_votes, poll_closures) = if conv_meta.is_group {
+        tokio::try_join!(
+            state
+                .supabase
+                .list_poll_votes_for_messages(&sess.supabase_access_token, cid, &msg_ids),
+            state
+                .supabase
+                .list_poll_closures_for_messages(&sess.supabase_access_token, cid, &msg_ids),
+        )?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let mut out = hydrate_messages_with_wave2(
+        state,
+        sess,
+        cid,
+        rows,
+        pinned_map,
+        Wave2HydrationData {
+            conv_meta,
+            profiles,
+            epoch_keys,
+            read_rows: Vec::new(),
+            reaction_rows,
+            poll_votes,
+            poll_closures,
+        },
+    )
+    .await?;
+    for dto in &mut out {
+        if let Ok(mid) = Uuid::parse_str(&dto.id) {
+            if let Some(seen) = seen_map.get(&mid) {
+                dto.seen_by = seen.clone();
+            }
+        }
+    }
+    Ok(out)
+}
 
-    let page_ids: HashSet<Uuid> = page_rows.iter().map(|r| r.id).collect();
-    let page_count = page_rows.len();
-
-    let off_page_pin_ids: Vec<Uuid> = pins
-        .iter()
-        .map(|p| p.message_id)
-        .filter(|id| !page_ids.contains(id))
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-
+async fn fetch_wave2_and_hydrate_page(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    cid: Uuid,
+    conv_meta: crate::state::ConversationMeta,
+    page_rows: Vec<MessageRow>,
+    pins: &[PinnedMessageRow],
+    off_page_pin_ids: &[Uuid],
+) -> Result<Vec<MessageDto>, AppError> {
     let mut all_msg_ids: Vec<Uuid> = page_rows.iter().map(|r| r.id).collect();
-    all_msg_ids.extend_from_slice(&off_page_pin_ids);
+    all_msg_ids.extend_from_slice(off_page_pin_ids);
 
     let mut preload_user_ids: HashSet<Uuid> = page_rows.iter().map(|r| r.sender_id).collect();
-    for p in &pins {
+    for p in pins {
         preload_user_ids.insert(p.pinned_by);
     }
     let preload_user_vec: Vec<Uuid> = preload_user_ids.into_iter().collect();
@@ -1296,27 +1517,94 @@ pub async fn message_load_initial_core(
         .into_iter()
         .collect();
 
-    // Wave 2: off-page pin rows + sender/pinner profiles + seen receipts + epoch keys concurrently.
-    let (off_pin_rows, profiles, seen_map, epoch_keys) = tokio::try_join!(
+    // Wave 2: off-page pin rows + sender/pinner profiles + reads + epochs + reactions + group polls concurrently.
+    let (
+        off_pin_rows,
+        profiles,
+        read_rows,
+        epoch_keys,
+        reaction_rows,
+        poll_votes,
+        poll_closures,
+    ) = tokio::try_join!(
         async {
             if off_page_pin_ids.is_empty() {
                 Ok(Vec::new())
             } else {
                 state
                     .supabase
-                    .get_messages_by_ids(&sess.supabase_access_token, &off_page_pin_ids)
+                    .get_messages_by_ids(&sess.supabase_access_token, off_page_pin_ids)
                     .await
                     .map_err(AppError::from)
             }
         },
         get_profiles_cached(state, &sess.supabase_access_token, &preload_user_vec),
-        build_seen_map_for_messages(state, &sess.supabase_access_token, cid, &all_msg_ids),
-        preload_conversation_epochs(state, &sess, cid, &needed_epochs),
+        async {
+            if all_msg_ids.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .supabase
+                    .list_message_reads_for_messages(
+                        &sess.supabase_access_token,
+                        cid,
+                        &all_msg_ids,
+                    )
+                    .await
+                    .map_err(AppError::from)
+            }
+        },
+        preload_conversation_epochs(state, sess, cid, &needed_epochs),
+        async {
+            if all_msg_ids.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .supabase
+                    .list_reactions_for_messages(
+                        &sess.supabase_access_token,
+                        cid,
+                        &all_msg_ids,
+                    )
+                    .await
+                    .map_err(AppError::from)
+            }
+        },
+        async {
+            if !conv_meta.is_group || all_msg_ids.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .supabase
+                    .list_poll_votes_for_messages(
+                        &sess.supabase_access_token,
+                        cid,
+                        &all_msg_ids,
+                    )
+                    .await
+                    .map_err(AppError::from)
+            }
+        },
+        async {
+            if !conv_meta.is_group || all_msg_ids.is_empty() {
+                Ok(Vec::new())
+            } else {
+                state
+                    .supabase
+                    .list_poll_closures_for_messages(
+                        &sess.supabase_access_token,
+                        cid,
+                        &all_msg_ids,
+                    )
+                    .await
+                    .map_err(AppError::from)
+            }
+        },
     )?;
 
     let mut pinned_map: HashMap<Uuid, (PinnedMessageRow, String)> =
         HashMap::with_capacity(pins.len());
-    for pin in &pins {
+    for pin in pins {
         let name = profiles
             .get(&pin.pinned_by)
             .map(|p| p.display_name.clone())
@@ -1331,15 +1619,74 @@ pub async fn message_load_initial_core(
         }
     }
 
-    let mut hydrated = hydrate_messages_batched(
+    hydrate_messages_with_wave2(
         state,
-        &sess,
+        sess,
         cid,
         combined_rows,
         &pinned_map,
-        profiles,
-        seen_map,
-        epoch_keys,
+        Wave2HydrationData {
+            conv_meta,
+            profiles,
+            epoch_keys,
+            read_rows,
+            reaction_rows,
+            poll_votes,
+            poll_closures,
+        },
+    )
+    .await
+}
+
+pub async fn message_load_initial_core(
+    state: &AppState,
+    conversation_id: &str,
+    limit: u32,
+) -> Result<InitialConversationLoadDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+
+    // Wave 1: messages + pinned metadata + conversation metadata concurrently.
+    let (page_rows, pins, conv_meta) = tokio::try_join!(
+        async {
+            state
+                .supabase
+                .list_messages(&sess.supabase_access_token, cid, limit, None, None)
+                .await
+                .map_err(AppError::from)
+        },
+        async {
+            Ok::<_, AppError>(
+                state
+                    .supabase
+                    .list_pinned_messages(&sess.supabase_access_token, sess.user_id, cid)
+                    .await
+                    .unwrap_or_default(),
+            )
+        },
+        resolve_conversation_meta(state, &sess, cid),
+    )?;
+
+    let page_ids: HashSet<Uuid> = page_rows.iter().map(|r| r.id).collect();
+    let page_count = page_rows.len();
+
+    let off_page_pin_ids: Vec<Uuid> = pins
+        .iter()
+        .map(|p| p.message_id)
+        .filter(|id| !page_ids.contains(id))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut hydrated = fetch_wave2_and_hydrate_page(
+        state,
+        &sess,
+        cid,
+        conv_meta,
+        page_rows,
+        &pins,
+        &off_page_pin_ids,
     )
     .await?;
 
@@ -1363,9 +1710,9 @@ pub async fn message_load_initial_core(
         if dto.is_removed || dto.status != DecryptionStatus::Verified {
             continue;
         }
-        let pinner_name = pinned_map
-            .get(&pin.message_id)
-            .map(|(_, name)| name.clone())
+        let pinner_name = dto
+            .pinned_by_display_name
+            .clone()
             .unwrap_or_else(|| "Member".to_string());
         pinned_messages.push(PinnedMessageDto {
             conversation_id: cid.to_string(),
@@ -1407,61 +1754,22 @@ pub async fn message_list_core(
         _ => None,
     };
 
-    let (rows, pins) = tokio::try_join!(
-        state
-            .supabase
-            .list_messages(&sess.supabase_access_token, cid, limit, before_dt, before_uuid),
+    // Wave 1 (scroll-up pagination skips redundant list_pinned_messages).
+    let (rows, conv_meta) = tokio::try_join!(
         async {
-            Ok::<_, crate::supabase::SupabaseError>(
-                state
-                    .supabase
-                    .list_pinned_messages(&sess.supabase_access_token, sess.user_id, cid)
-                    .await
-                    .unwrap_or_default(),
-            )
-        }
+            state
+                .supabase
+                .list_messages(&sess.supabase_access_token, cid, limit, before_dt, before_uuid)
+                .await
+                .map_err(AppError::from)
+        },
+        resolve_conversation_meta(state, &sess, cid),
     )?;
-
-    let mut user_ids: HashSet<Uuid> = rows.iter().map(|r| r.sender_id).collect();
-    for p in &pins {
-        user_ids.insert(p.pinned_by);
-    }
-    let user_vec: Vec<Uuid> = user_ids.into_iter().collect();
-    let msg_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
-    let needed_epochs: Vec<i32> = rows
-        .iter()
-        .filter(|r| !r.is_removed)
-        .map(|r| r.epoch)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-
-    let (profiles, seen_map, epoch_keys) = tokio::try_join!(
-        get_profiles_cached(state, &sess.supabase_access_token, &user_vec),
-        build_seen_map_for_messages(state, &sess.supabase_access_token, cid, &msg_ids),
-        preload_conversation_epochs(state, &sess, cid, &needed_epochs),
-    )?;
-
-    let mut pinned_map = HashMap::with_capacity(pins.len());
-    for pin in &pins {
-        let name = profiles
-            .get(&pin.pinned_by)
-            .map(|p| p.display_name.clone())
-            .unwrap_or_else(|| "Member".to_string());
-        pinned_map.insert(pin.message_id, (pin.clone(), name));
+    if rows.is_empty() {
+        return Ok(Vec::new());
     }
 
-    hydrate_messages_batched(
-        state,
-        &sess,
-        cid,
-        rows,
-        &pinned_map,
-        profiles,
-        seen_map,
-        epoch_keys,
-    )
-    .await
+    fetch_wave2_and_hydrate_page(state, &sess, cid, conv_meta, rows, &[], &[]).await
 }
 
 pub async fn message_send_core(
@@ -1519,6 +1827,70 @@ pub async fn message_send_with_options_core(
     reply_quote_text: Option<String>,
     attachment_is_spoiler: bool,
 ) -> Result<MessageDto, AppError> {
+    message_send_with_media_dims_core(
+        state,
+        conversation_id,
+        text,
+        attachment_path,
+        reply_to_message_id,
+        pasted_attachment,
+        link_preview,
+        reply_quote_text,
+        attachment_is_spoiler,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn message_send_with_media_dims_core(
+    state: &AppState,
+    conversation_id: &str,
+    text: Option<String>,
+    attachment_path: Option<String>,
+    reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
+    link_preview: Option<LinkPreviewDto>,
+    reply_quote_text: Option<String>,
+    attachment_is_spoiler: bool,
+    attachment_width: Option<u32>,
+    attachment_height: Option<u32>,
+) -> Result<MessageDto, AppError> {
+    message_send_full_core(
+        state,
+        conversation_id,
+        text,
+        attachment_path,
+        reply_to_message_id,
+        pasted_attachment,
+        None,
+        None,
+        link_preview,
+        reply_quote_text,
+        attachment_is_spoiler,
+        attachment_width,
+        attachment_height,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn message_send_full_core(
+    state: &AppState,
+    conversation_id: &str,
+    text: Option<String>,
+    attachment_path: Option<String>,
+    reply_to_message_id: Option<String>,
+    pasted_attachment: Option<PastedAttachmentInput>,
+    pasted_blob_id: Option<String>,
+    preloaded_pasted: Option<(String, String, Zeroizing<Vec<u8>>)>,
+    link_preview: Option<LinkPreviewDto>,
+    reply_quote_text: Option<String>,
+    attachment_is_spoiler: bool,
+    attachment_width: Option<u32>,
+    attachment_height: Option<u32>,
+) -> Result<MessageDto, AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
@@ -1532,14 +1904,20 @@ pub async fn message_send_with_options_core(
     };
     let sanitized_reply_quote = sanitize_and_validate_reply_quote(reply_quote_text, reply_uuid.is_some())?;
 
-    if attachment_is_spoiler && attachment_path.is_none() && pasted_attachment.is_none() {
+    let has_any_pasted = pasted_attachment.is_some()
+        || pasted_blob_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || preloaded_pasted.is_some();
+
+    if attachment_is_spoiler && attachment_path.is_none() && !has_any_pasted {
         return Err(AppError::new(
             "VALIDATION_ERROR",
             "Spoiler flag requires a photo or video attachment.",
         ));
     }
 
-    if attachment_path.is_some() && pasted_attachment.is_some() {
+    if attachment_path.is_some() && has_any_pasted {
         return Err(AppError::new(
             "INVALID_ATTACHMENT",
             "Cannot provide both attachment_path and pasted_attachment.",
@@ -1550,7 +1928,7 @@ pub async fn message_send_with_options_core(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    if trimmed_text.is_none() && attachment_path.is_none() && pasted_attachment.is_none() {
+    if trimmed_text.is_none() && attachment_path.is_none() && !has_any_pasted {
         return Err(AppError::new(
             "EMPTY_MESSAGE",
             "Message cannot be empty without an attachment.",
@@ -1706,7 +2084,71 @@ pub async fn message_send_with_options_core(
                     .and_then(|n| n.to_str())
                     .unwrap_or("attachment");
                 let file_name = sanitize_download_filename(raw_name);
-                Ok::<_, AppError>((mime_type, file_name, raw_bytes.len() as u64, raw_bytes, enc_media))
+                let dims = if mime_type.starts_with("image/") {
+                    extract_image_dimensions(&raw_bytes)
+                } else if is_inline_media_mime(mime_type) {
+                    validate_media_dimensions(attachment_width, attachment_height)
+                } else {
+                    None
+                };
+                Ok::<_, AppError>((
+                    mime_type.to_string(),
+                    file_name,
+                    raw_bytes.len() as u64,
+                    raw_bytes,
+                    enc_media,
+                    dims,
+                ))
+            })
+            .await
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??,
+        )
+    } else if let Some((file_name, mime_type, raw_bytes)) = preloaded_pasted {
+        Some(
+            tokio::task::spawn_blocking(move || {
+                let (detected_mime, safe_name, dims) =
+                    validate_pasted_image_bytes(&raw_bytes, &file_name, &mime_type)?;
+                let enc_media =
+                    encrypt_media_attachment(cid, msg_id, active_epoch, &epoch_key, &raw_bytes)
+                        .map_err(|_| AppError::new("CRYPTO_ERROR", "Media encryption failed"))?;
+                let size_bytes = raw_bytes.len() as u64;
+                Ok::<_, AppError>((
+                    detected_mime,
+                    safe_name,
+                    size_bytes,
+                    raw_bytes,
+                    enc_media,
+                    dims,
+                ))
+            })
+            .await
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??,
+        )
+    } else if let Some(blob_id_raw) = pasted_blob_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let pid = Uuid::parse_str(blob_id_raw.trim())
+            .map_err(|_| AppError::new("INVALID_ID", "Invalid staged paste ID"))?;
+        let entry = state.staged_paste_cache.take(pid).ok_or_else(|| {
+            AppError::new("NOT_FOUND", "Pasted image is no longer in memory; please paste again.")
+        })?;
+        Some(
+            tokio::task::spawn_blocking(move || {
+                let (detected_mime, safe_name, dims) = validate_pasted_image_bytes(
+                    &entry.bytes,
+                    &entry.file_name,
+                    &entry.mime_type,
+                )?;
+                let enc_media =
+                    encrypt_media_attachment(cid, msg_id, active_epoch, &epoch_key, &entry.bytes)
+                        .map_err(|_| AppError::new("CRYPTO_ERROR", "Media encryption failed"))?;
+                let size_bytes = entry.bytes.len() as u64;
+                Ok::<_, AppError>((
+                    detected_mime,
+                    safe_name,
+                    size_bytes,
+                    entry.bytes,
+                    enc_media,
+                    dims.or_else(|| validate_media_dimensions(entry.width, entry.height)),
+                ))
             })
             .await
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??,
@@ -1732,40 +2174,20 @@ pub async fn message_send_with_options_core(
                         AppError::new("INVALID_ATTACHMENT", "Invalid base64 image payload.")
                     })?,
                 );
-                if raw_bytes.is_empty() {
-                    return Err(AppError::new(
-                        "INVALID_ATTACHMENT",
-                        "Pasted image payload is empty.",
-                    ));
-                }
-                if raw_bytes.len() > MAX_CHAT_MEDIA_BYTES {
-                    return Err(AppError::new(
-                        "FILE_TOO_LARGE",
-                        "Attachment exceeds the 50 MB limit.",
-                    ));
-                }
-                let detected_mime = detect_pasted_image_mime(&raw_bytes).ok_or_else(|| {
-                    AppError::new(
-                        "UNSUPPORTED_MEDIA",
-                        "Allowed pasted image formats: PNG, JPG, WEBP, GIF.",
-                    )
-                })?;
-                let claimed = match pasted.mime_type.trim().to_ascii_lowercase().as_str() {
-                    "image/jpg" => "image/jpeg".to_string(),
-                    other => other.to_string(),
-                };
-                if claimed != detected_mime {
-                    return Err(AppError::new(
-                        "UNSUPPORTED_MEDIA",
-                        "Pasted image bytes do not match declared MIME type.",
-                    ));
-                }
+                let (detected_mime, safe_name, dims) =
+                    validate_pasted_image_bytes(&raw_bytes, &pasted.file_name, &pasted.mime_type)?;
                 let enc_media =
                     encrypt_media_attachment(cid, msg_id, active_epoch, &epoch_key, &raw_bytes)
                         .map_err(|_| AppError::new("CRYPTO_ERROR", "Media encryption failed"))?;
                 let size_bytes = raw_bytes.len() as u64;
-                let file_name = sanitize_download_filename(&pasted.file_name);
-                Ok::<_, AppError>((detected_mime, file_name, size_bytes, raw_bytes, enc_media))
+                Ok::<_, AppError>((
+                    detected_mime,
+                    safe_name,
+                    size_bytes,
+                    raw_bytes,
+                    enc_media,
+                    dims,
+                ))
             })
             .await
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Media preparation task failed"))??,
@@ -1774,7 +2196,7 @@ pub async fn message_send_with_options_core(
         None
     };
 
-    if let Some((mime_type, file_name, size_bytes, raw_bytes, enc_media)) = prepared_media {
+    if let Some((mime_type, file_name, size_bytes, raw_bytes, enc_media, dims)) = prepared_media {
         if attachment_is_spoiler && !is_inline_media_mime(&mime_type) {
             return Err(AppError::new(
                 "VALIDATION_ERROR",
@@ -1804,6 +2226,8 @@ pub async fn message_send_with_options_core(
             media_nonce: B64.encode(enc_media.media_nonce),
             media_sha256: B64.encode(enc_media.media_sha256),
             is_spoiler: attachment_is_spoiler,
+            width: dims.map(|d| d.0),
+            height: dims.map(|d| d.1),
         });
         media_object_path = Some(obj_path);
     }
@@ -2065,7 +2489,50 @@ pub async fn message_edit_core(
         )
         .await?;
 
+    state
+        .recent_sent_ids
+        .lock()
+        .expect("recent_sent_ids")
+        .put(mid, Instant::now());
+
     decrypt_message_row(state, updated_row).await
+}
+
+fn build_removed_message_dto(
+    existing: &MessageRow,
+    sender_username: String,
+    sender_display_name: String,
+    sender_avatar_url: Option<String>,
+    removed_at: DateTime<Utc>,
+) -> MessageDto {
+    MessageDto {
+        id: existing.id.to_string(),
+        conversation_id: existing.conversation_id.to_string(),
+        sender_id: existing.sender_id.to_string(),
+        sender_username,
+        sender_display_name,
+        sender_avatar_url,
+        epoch: existing.epoch,
+        status: DecryptionStatus::Removed,
+        text: None,
+        attachment: None,
+        reply_to: None,
+        is_forwarded: false,
+        is_pinned: false,
+        pinned_at: None,
+        pinned_by_display_name: None,
+        is_edited: existing.is_edited,
+        edited_at: existing.edited_at,
+        is_removed: true,
+        removed_at: Some(removed_at),
+        created_at: existing.created_at,
+        seen_by: Vec::new(),
+        reactions: Vec::new(),
+        poll: None,
+        link_preview: None,
+        expires_at: None,
+        system_notice: None,
+    }
 }
 
 pub async fn message_remove_core(
@@ -2093,8 +2560,10 @@ pub async fn message_remove_core(
         .await?;
 
     let _ = state
-        .mutate_session_for_user(sess.user_id, move |cur| {
+        .mutate_session_if_dirty(sess.user_id, move |cur| {
+            let before = cur.saved_bookmarks.len();
             cur.saved_bookmarks.retain(|b| b.message_id != mid);
+            cur.saved_bookmarks.len() != before
         })
         .await;
 
@@ -2111,45 +2580,174 @@ pub async fn message_remove_core(
     state.media_cache.remove(existing.conversation_id, mid);
     state.media_descriptor_cache.remove(existing.conversation_id, mid);
     state.search_index.remove_message(existing.conversation_id, mid);
+    state
+        .conversation_summary_cache
+        .remove_conversation(existing.conversation_id);
+    state
+        .recent_sent_ids
+        .lock()
+        .expect("recent_sent_ids")
+        .put(mid, Instant::now());
 
     let sender_profile =
-        get_profile_cached(state, &sess.supabase_access_token, existing.sender_id).await.ok();
+        get_profile_cached(state, &sess.supabase_access_token, existing.sender_id)
+            .await
+            .ok();
     let (sender_username, sender_display_name, sender_avatar_url) = match sender_profile {
         Some(p) => (
             p.username,
             p.display_name,
             resolve_avatar_url(&p.avatar_path),
         ),
-        None => (sess.username.clone(), sess.display_name.clone(), resolve_avatar_url(&sess.avatar_path)),
+        None => (
+            sess.username.clone(),
+            sess.display_name.clone(),
+            resolve_avatar_url(&sess.avatar_path),
+        ),
     };
 
-    Ok(MessageDto {
-        id: mid.to_string(),
-        conversation_id: existing.conversation_id.to_string(),
-        sender_id: existing.sender_id.to_string(),
+    Ok(build_removed_message_dto(
+        &existing,
         sender_username,
         sender_display_name,
         sender_avatar_url,
-        epoch: existing.epoch,
-        status: DecryptionStatus::Removed,
-        text: None,
-        attachment: None,
-        reply_to: None,
-        is_forwarded: false,
-        is_pinned: false,
-        pinned_at: None,
-        pinned_by_display_name: None,
-        is_edited: existing.is_edited,
-        edited_at: existing.edited_at,
-        is_removed: true,
-        removed_at: Some(Utc::now()),
-        created_at: existing.created_at,
-        seen_by: Vec::new(),
-        reactions: Vec::new(),
-        poll: None,
-        link_preview: None,
-        expires_at: None,
-        system_notice: None,
+        Utc::now(),
+    ))
+}
+
+pub async fn message_remove_batch_core(
+    state: &AppState,
+    conversation_id: &str,
+    message_ids: Vec<String>,
+) -> Result<BatchRemoveMessagesDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id.trim())
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    if message_ids.is_empty() || message_ids.len() > 100 {
+        return Err(AppError::new(
+            "INVALID_BATCH",
+            "Batch must contain between 1 and 100 message IDs.",
+        ));
+    }
+
+    let mut unique_ids = Vec::with_capacity(message_ids.len());
+    let mut seen = HashSet::with_capacity(message_ids.len());
+    for raw in &message_ids {
+        let mid = Uuid::parse_str(raw.trim())
+            .map_err(|_| AppError::new("INVALID_ID", "Invalid message ID"))?;
+        if seen.insert(mid) {
+            unique_ids.push(mid);
+        }
+    }
+
+    let existing_rows = state
+        .supabase
+        .get_messages_by_ids(&sess.supabase_access_token, &unique_ids)
+        .await?;
+    let existing_map: HashMap<Uuid, MessageRow> =
+        existing_rows.into_iter().map(|r| (r.id, r)).collect();
+
+    for &mid in &unique_ids {
+        let Some(row) = existing_map.get(&mid) else {
+            return Err(AppError::new("NOT_FOUND", "Message not found."));
+        };
+        if row.conversation_id != cid {
+            return Err(AppError::new(
+                "NOT_FOUND",
+                "Message does not belong to this conversation.",
+            ));
+        }
+        if row.sender_id != sess.user_id {
+            return Err(AppError::new(
+                "FORBIDDEN",
+                "You can only remove your own messages.",
+            ));
+        }
+    }
+
+    let removed_pairs = state
+        .supabase
+        .rpc_remove_sent_messages_batch(&sess.supabase_access_token, sess.user_id, cid, &unique_ids)
+        .await?;
+    let removed_set: HashSet<Uuid> = removed_pairs.iter().map(|(id, _)| *id).collect();
+    if removed_set.len() != unique_ids.len() {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "One or more messages could not be removed.",
+        ));
+    }
+
+    let removed_for_bm = removed_set.clone();
+    let _ = state
+        .mutate_session_if_dirty(sess.user_id, move |cur| {
+            let before = cur.saved_bookmarks.len();
+            cur.saved_bookmarks
+                .retain(|b| !removed_for_bm.contains(&b.message_id));
+            cur.saved_bookmarks.len() != before
+        })
+        .await;
+
+    let delete_futs: Vec<_> = removed_pairs
+        .iter()
+        .filter_map(|(_, obj_path)| obj_path.as_ref())
+        .map(|obj_path| {
+            state
+                .supabase
+                .delete_storage_object(&sess.supabase_access_token, "chat-media", obj_path)
+        })
+        .collect();
+    if !delete_futs.is_empty() {
+        let _ = futures_util::future::join_all(delete_futs).await;
+    }
+
+    let now = Utc::now();
+    {
+        let mut recent = state.recent_sent_ids.lock().expect("recent_sent_ids");
+        let stamp = Instant::now();
+        for &mid in &unique_ids {
+            recent.put(mid, stamp);
+            state.media_cache.remove(cid, mid);
+            state.media_descriptor_cache.remove(cid, mid);
+            state.search_index.remove_message(cid, mid);
+        }
+    }
+    state.conversation_summary_cache.remove_conversation(cid);
+
+    let sender_profile =
+        get_profile_cached(state, &sess.supabase_access_token, sess.user_id)
+            .await
+            .ok();
+    let (sender_username, sender_display_name, sender_avatar_url) = match sender_profile {
+        Some(p) => (
+            p.username,
+            p.display_name,
+            resolve_avatar_url(&p.avatar_path),
+        ),
+        None => (
+            sess.username.clone(),
+            sess.display_name.clone(),
+            resolve_avatar_url(&sess.avatar_path),
+        ),
+    };
+
+    let mut removed_ids = Vec::with_capacity(unique_ids.len());
+    let mut updated_messages = Vec::with_capacity(unique_ids.len());
+    for mid in unique_ids {
+        if let Some(row) = existing_map.get(&mid) {
+            removed_ids.push(mid.to_string());
+            updated_messages.push(build_removed_message_dto(
+                row,
+                sender_username.clone(),
+                sender_display_name.clone(),
+                sender_avatar_url.clone(),
+                now,
+            ));
+        }
+    }
+
+    Ok(BatchRemoveMessagesDto {
+        removed_ids,
+        updated_messages,
     })
 }
 
@@ -2184,7 +2782,7 @@ pub async fn message_mark_seen_core(
                 message_id: target_row.id,
             };
             state
-                .mutate_session_for_user(sess.user_id, move |cur| {
+                .mutate_session_if_dirty(sess.user_id, move |cur| {
                     let should_update = cur
                         .local_read_watermarks
                         .get(&cid)
@@ -2196,9 +2794,13 @@ pub async fn message_mark_seen_core(
                     if should_update {
                         cur.local_read_watermarks.insert(cid, wm);
                     }
+                    should_update
                 })
                 .await?;
         }
+        state
+            .conversation_summary_cache
+            .clear_unread_attention(cid);
         return Ok(false);
     }
 
@@ -2206,6 +2808,9 @@ pub async fn message_mark_seen_core(
         .supabase
         .rpc_mark_conversation_read_up_to(&sess.supabase_access_token, sess.user_id, cid, target_mid)
         .await?;
+    state
+        .conversation_summary_cache
+        .clear_unread_attention(cid);
     Ok(inserted > 0)
 }
 
@@ -2241,64 +2846,30 @@ pub async fn message_list_around_core(
     let target_mid = Uuid::parse_str(target_message_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid target message ID"))?;
 
-    let (rows, pins) = tokio::try_join!(
-        state
-            .supabase
-            .list_messages_around(&sess.supabase_access_token, cid, target_mid, window),
+    let (rows, pins, conv_meta) = tokio::try_join!(
         async {
-            Ok::<_, crate::supabase::SupabaseError>(
+            state
+                .supabase
+                .list_messages_around(&sess.supabase_access_token, cid, target_mid, window)
+                .await
+                .map_err(AppError::from)
+        },
+        async {
+            Ok::<_, AppError>(
                 state
                     .supabase
                     .list_pinned_messages(&sess.supabase_access_token, sess.user_id, cid)
                     .await
                     .unwrap_or_default(),
             )
-        }
+        },
+        resolve_conversation_meta(state, &sess, cid),
     )?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut user_ids: HashSet<Uuid> = rows.iter().map(|r| r.sender_id).collect();
-    for p in &pins {
-        user_ids.insert(p.pinned_by);
-    }
-    let user_vec: Vec<Uuid> = user_ids.into_iter().collect();
-    let msg_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
-    let needed_epochs: Vec<i32> = rows
-        .iter()
-        .filter(|r| !r.is_removed)
-        .map(|r| r.epoch)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-
-    let (profiles, seen_map, epoch_keys) = tokio::try_join!(
-        get_profiles_cached(state, &sess.supabase_access_token, &user_vec),
-        build_seen_map_for_messages(state, &sess.supabase_access_token, cid, &msg_ids),
-        preload_conversation_epochs(state, &sess, cid, &needed_epochs),
-    )?;
-
-    let mut pinned_map = HashMap::with_capacity(pins.len());
-    for pin in &pins {
-        let name = profiles
-            .get(&pin.pinned_by)
-            .map(|p| p.display_name.clone())
-            .unwrap_or_else(|| "Member".to_string());
-        pinned_map.insert(pin.message_id, (pin.clone(), name));
-    }
-
-    hydrate_messages_batched(
-        state,
-        &sess,
-        cid,
-        rows,
-        &pinned_map,
-        profiles,
-        seen_map,
-        epoch_keys,
-    )
-    .await
+    fetch_wave2_and_hydrate_page(state, &sess, cid, conv_meta, rows, &pins, &[]).await
 }
 
 #[tauri::command]
@@ -2418,7 +2989,7 @@ pub async fn message_forward_core(
 
     struct VerifiedForwardItem {
         text: Option<String>,
-        attachment: Option<(AttachmentMetadata, Zeroizing<Vec<u8>>)>,
+        attachment: Option<(AttachmentMetadata, std::sync::Arc<Zeroizing<Vec<u8>>>)>,
     }
 
     let mut verified_items = Vec::with_capacity(ordered_rows.len());
@@ -2517,7 +3088,7 @@ pub async fn message_forward_core(
                 new_mid,
                 target_epoch,
                 &target_epoch_key,
-                &raw_bytes,
+                raw_bytes.as_slice(),
             )
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Forwarded media encryption failed"))?;
             let obj_path = format!("{target_cid}/{new_mid}.enc");
@@ -2545,6 +3116,8 @@ pub async fn message_forward_core(
                 media_nonce: B64.encode(enc_media.media_nonce),
                 media_sha256: B64.encode(enc_media.media_sha256),
                 is_spoiler: orig_meta.is_spoiler,
+                width: orig_meta.width,
+                height: orig_meta.height,
             });
             new_media_path = Some(obj_path);
         }
@@ -2673,20 +3246,27 @@ pub async fn message_send<R: Runtime>(
     attachment_path: Option<String>,
     reply_to_message_id: Option<String>,
     pasted_attachment: Option<PastedAttachmentInput>,
+    pasted_blob_id: Option<String>,
     link_preview: Option<LinkPreviewDto>,
     reply_quote_text: Option<String>,
     attachment_is_spoiler: Option<bool>,
+    attachment_width: Option<u32>,
+    attachment_height: Option<u32>,
 ) -> Result<MessageDto, AppError> {
-    let dto = message_send_with_options_core(
+    let dto = message_send_full_core(
         &state,
         &conversation_id,
         text,
         attachment_path,
         reply_to_message_id,
         pasted_attachment,
+        pasted_blob_id,
+        None,
         link_preview,
         reply_quote_text,
         attachment_is_spoiler.unwrap_or(false),
+        attachment_width,
+        attachment_height,
     )
     .await?;
     let _ = app.emit("realtime:message_upsert", &dto);
@@ -2721,6 +3301,26 @@ pub async fn message_remove<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn message_remove_batch<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_ids: Vec<String>,
+) -> Result<BatchRemoveMessagesDto, AppError> {
+    let res = message_remove_batch_core(&state, &conversation_id, message_ids).await?;
+    for dto in &res.updated_messages {
+        let _ = app.emit("realtime:message_upsert", dto);
+    }
+    if !res.updated_messages.is_empty() {
+        let _ = app.emit(
+            "realtime:pins_changed",
+            serde_json::json!({ "conversation_id": conversation_id }),
+        );
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 pub async fn message_mark_seen<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
@@ -2731,6 +3331,37 @@ pub async fn message_mark_seen<R: Runtime>(
         refresh_taskbar_badge(&app, &state).await;
     }
     Ok(())
+}
+
+pub async fn resolve_typing_is_self_note(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    cid: Uuid,
+) -> Result<bool, AppError> {
+    if let Some(meta) = state.conversation_summary_cache.get_meta(cid) {
+        return Ok(meta.is_self_note);
+    }
+    let self_dpk = format!("{}:{}", sess.user_id, sess.user_id);
+    if let Ok(conv) = state
+        .supabase
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await
+    {
+        let is_self_note =
+            !conv.is_group && conv.direct_pair_key.as_deref() == Some(self_dpk.as_str());
+        state.conversation_summary_cache.insert_meta(
+            cid,
+            ConversationMeta {
+                is_group: conv.is_group,
+                is_self_note,
+                host_id: conv.host_id,
+                member_ids: Vec::new(),
+                updated_at: conv.updated_at,
+            },
+        );
+        return Ok(is_self_note);
+    }
+    Ok(false)
 }
 
 /// Resolves, downloads (on cache miss), cryptographically verifies, and caches decrypted attachment bytes in RAM.
@@ -2752,15 +3383,8 @@ pub async fn typing_set_status<R: Runtime>(
     }
     let cid = Uuid::parse_str(&conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
-    if let Ok(conv) = state
-        .supabase
-        .get_conversation_by_id(&sess.supabase_access_token, cid)
-        .await
-    {
-        let self_dpk = format!("{}:{}", sess.user_id, sess.user_id);
-        if !conv.is_group && conv.direct_pair_key.as_deref() == Some(self_dpk.as_str()) {
-            return Ok(());
-        }
+    if resolve_typing_is_self_note(&state, &sess, cid).await? {
+        return Ok(());
     }
     state
         .realtime

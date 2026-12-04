@@ -1,4 +1,12 @@
-import type { MessageDto, PinnedMessageDto, SharedMediaItemDto, UserProfileDto } from "./types";
+import type {
+  MessageDto,
+  PinnedMessageDto,
+  SavedBookmarkDto,
+  SeenReceiptDto,
+  SharedMediaItemDto,
+  TypingUserDto,
+  UserProfileDto,
+} from "./types";
 import { formatCalendarDateDivider } from "./formatting";
 
 export interface TimelineMessageItem {
@@ -129,17 +137,185 @@ export function mergeOlderMessages(
   return [...newOlder, ...existing];
 }
 
+function sameSeenBy(a: SeenReceiptDto[], b: SeenReceiptDto[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].user_id !== b[i].user_id || a[i].seen_at !== b[i].seen_at) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameMessageSurface(a: MessageDto, b: MessageDto): boolean {
+  if (a === b) return true;
+  if (
+    a.text !== b.text ||
+    a.status !== b.status ||
+    a.is_edited !== b.is_edited ||
+    a.edited_at !== b.edited_at ||
+    a.is_removed !== b.is_removed ||
+    a.removed_at !== b.removed_at ||
+    a.is_pinned !== b.is_pinned ||
+    a.pinned_at !== b.pinned_at ||
+    a.pinned_by_display_name !== b.pinned_by_display_name ||
+    a.expires_at !== b.expires_at ||
+    a.attachment?.mime_type !== b.attachment?.mime_type ||
+    a.attachment?.is_spoiler !== b.attachment?.is_spoiler ||
+    a.attachment?.width !== b.attachment?.width ||
+    a.attachment?.height !== b.attachment?.height ||
+    a.reactions.length !== b.reactions.length ||
+    !sameSeenBy(a.seen_by, b.seen_by)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.reactions.length; i += 1) {
+    const ar = a.reactions[i];
+    const br = b.reactions[i];
+    if (ar.emoji !== br.emoji || ar.count !== br.count || ar.reacted_by_me !== br.reacted_by_me) {
+      return false;
+    }
+  }
+  if (a.poll !== b.poll && JSON.stringify(a.poll) !== JSON.stringify(b.poll)) return false;
+  if (a.reply_to !== b.reply_to && JSON.stringify(a.reply_to) !== JSON.stringify(b.reply_to)) {
+    return false;
+  }
+  return true;
+}
+
+export function applyReadReceiptsBatch(
+  messages: MessageDto[],
+  receipts: Array<{ message_id: string; seen_by: SeenReceiptDto[] }>
+): MessageDto[] {
+  if (receipts.length === 0 || messages.length === 0) return messages;
+  const byId = new Map<string, SeenReceiptDto[]>();
+  for (const r of receipts) {
+    byId.set(r.message_id, r.seen_by);
+  }
+  let changed = false;
+  const next = messages.map((m) => {
+    const nextSeen = byId.get(m.id);
+    if (!nextSeen || sameSeenBy(m.seen_by, nextSeen)) return m;
+    changed = true;
+    return { ...m, seen_by: nextSeen };
+  });
+  return changed ? next : messages;
+}
+
+export function pruneExpiredMessageUiState<TToast extends { id?: string; conversationId: string }>(
+  input: {
+    bookmarks: SavedBookmarkDto[];
+    replyingTo: MessageDto | null;
+    toasts: TToast[];
+    lightboxMessageId: string | null;
+  },
+  expiredBatches: Array<{ conversation_id: string; message_ids: string[] }>
+): {
+  bookmarks: SavedBookmarkDto[];
+  replyingTo: MessageDto | null;
+  toasts: TToast[];
+  lightboxMessageId: string | null;
+} {
+  const expiredIds = new Set<string>();
+  for (const batch of expiredBatches) {
+    for (const mid of batch.message_ids) {
+      expiredIds.add(mid);
+    }
+  }
+  if (expiredIds.size === 0) return input;
+  return {
+    bookmarks: input.bookmarks.filter((b) => !expiredIds.has(b.message_id)),
+    replyingTo: input.replyingTo && expiredIds.has(input.replyingTo.id) ? null : input.replyingTo,
+    toasts: input.toasts.filter((t) => !(t.id && expiredIds.has(t.id))),
+    lightboxMessageId:
+      input.lightboxMessageId && expiredIds.has(input.lightboxMessageId)
+        ? null
+        : input.lightboxMessageId,
+  };
+}
+
+export function pruneConversationRemovalState<TToast extends { conversationId: string }>(
+  input: {
+    typingByConv: Record<string, TypingUserDto[]>;
+    bookmarks: SavedBookmarkDto[];
+    toasts: TToast[];
+    replyingTo: MessageDto | null;
+  },
+  conversationId: string
+): {
+  typingByConv: Record<string, TypingUserDto[]>;
+  bookmarks: SavedBookmarkDto[];
+  toasts: TToast[];
+  replyingTo: MessageDto | null;
+} {
+  const nextTyping =
+    conversationId in input.typingByConv ? { ...input.typingByConv } : input.typingByConv;
+  if (conversationId in nextTyping) {
+    delete nextTyping[conversationId];
+  }
+  return {
+    typingByConv: nextTyping,
+    bookmarks: input.bookmarks.filter((b) => b.conversation_id !== conversationId),
+    toasts: input.toasts.filter((t) => t.conversationId !== conversationId),
+    replyingTo:
+      input.replyingTo && input.replyingTo.conversation_id === conversationId
+        ? null
+        : input.replyingTo,
+  };
+}
+
 export function upsertMessageWithReplySync(
   messages: MessageDto[],
   updated: MessageDto
 ): MessageDto[] {
-  const exists = messages.some((m) => m.id === updated.id);
-  const base = exists
-    ? messages.map((m) => (m.id === updated.id ? updated : m))
-    : [...messages, updated];
+  const existingIdx = messages.findIndex((m) => m.id === updated.id);
+  const targetUnchanged =
+    existingIdx !== -1 && sameMessageSurface(messages[existingIdx], updated);
 
   const isRemoved = updated.is_removed || updated.status === "removed";
   const nextStatus = isRemoved ? "removed" : updated.status;
+
+  let anyReplyChanged = false;
+  for (const m of messages) {
+    if (!m.reply_to || m.reply_to.message_id !== updated.id) continue;
+    if (nextStatus !== "verified") {
+      if (
+        m.reply_to.status !== nextStatus ||
+        m.reply_to.text !== null ||
+        m.reply_to.quoted_text !== null ||
+        m.reply_to.has_attachment !== false
+      ) {
+        anyReplyChanged = true;
+        break;
+      }
+    } else if (
+      m.reply_to.status !== "verified" ||
+      m.reply_to.text !== updated.text ||
+      m.reply_to.has_attachment !== Boolean(updated.attachment) ||
+      m.reply_to.attachment_mime !== (updated.attachment?.mime_type ?? null) ||
+      m.reply_to.attachment_is_spoiler !== Boolean(updated.attachment?.is_spoiler) ||
+      m.reply_to.is_edited !== updated.is_edited
+    ) {
+      anyReplyChanged = true;
+      break;
+    }
+  }
+
+  if (targetUnchanged && !anyReplyChanged) {
+    return messages;
+  }
+
+  const base =
+    existingIdx !== -1
+      ? targetUnchanged
+        ? messages
+        : messages.map((m) => (m.id === updated.id ? updated : m))
+      : [...messages, updated];
+
+  if (!anyReplyChanged) {
+    return base;
+  }
 
   return base.map((m) => {
     if (!m.reply_to || m.reply_to.message_id !== updated.id) return m;
@@ -254,6 +430,9 @@ export function syncPinnedMessage(
   pinned: PinnedMessageDto[],
   updated: MessageDto
 ): PinnedMessageDto[] {
+  if (!pinned.some((p) => p.message_id === updated.id)) {
+    return pinned;
+  }
   if (updated.is_removed || updated.status !== "verified") {
     return pinned.filter((p) => p.message_id !== updated.id);
   }

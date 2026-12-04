@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Lock, NotebookPen, PanelRight, Search, Settings2, Tag, Timer, Users } from "lucide-react";
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { formatDisappearingTimerLabel, formatLastActiveLabel } from "../../lib/formatting";
@@ -21,9 +21,10 @@ interface ChatHeaderProps {
     originalDisplayName: string;
     username: string;
   }) => void;
+  isWindowFocused?: boolean;
 }
 
-export function ChatHeader({
+export const ChatHeader = memo(function ChatHeader({
   conversation,
   currentUserId,
   onlineUserIds,
@@ -36,11 +37,13 @@ export function ChatHeader({
   onOpenGroupDrawer,
   contactNicknames,
   onEditNickname,
+  isWindowFocused = true,
 }: ChatHeaderProps) {
   const peer = !conversation.is_group
     ? conversation.members.find((m) => m.user_id !== currentUserId)
     : undefined;
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [, setRelativeTimeTick] = useState(0);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -81,6 +84,16 @@ export function ChatHeader({
       ? formatLastActiveLabel(peerPresence?.last_active_at ?? peer?.last_active_at)
       : null;
 
+  useEffect(() => {
+    if (conversation.is_group || conversation.is_self || isOnline || !isWindowFocused) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setRelativeTimeTick((t) => (t + 1) % 1_000_000);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [conversation.is_group, conversation.is_self, isOnline, isWindowFocused]);
+
   const subtitle = conversation.is_self
     ? "Personal encrypted space"
     : conversation.is_group
@@ -109,6 +122,7 @@ export function ChatHeader({
             <img
               src={conversation.avatar_url}
               alt=""
+              decoding="async"
               onError={() => setAvatarFailed(true)}
               className="w-9 h-9 rounded-full object-cover"
             />
@@ -116,6 +130,7 @@ export function ChatHeader({
             <img
               src={peer.avatar_url}
               alt=""
+              decoding="async"
               onError={() => setAvatarFailed(true)}
               className="w-9 h-9 rounded-full object-cover"
             />
@@ -248,4 +263,4 @@ export function ChatHeader({
       </div>
     </header>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
@@ -6,24 +6,80 @@ import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
 import { Titlebar } from "./components/layout/Titlebar";
 import { UserStatusDock } from "./components/layout/UserStatusDock";
 import { playNotificationChime } from "./lib/sound";
-import { ChatHeader } from "./components/chat/ChatHeader";
-import { PinnedMessageBanner } from "./components/chat/PinnedMessageBanner";
-import { MessageTimeline } from "./components/chat/MessageTimeline";
-import { MediaLightbox } from "./components/chat/MediaViewer";
-import { VaultInspector } from "./components/chat/VaultInspector";
-import { TypingIndicator } from "./components/chat/TypingIndicator";
-import { MessageComposer } from "./components/chat/MessageComposer";
-import { MessageSearchBar } from "./components/chat/MessageSearchBar";
-import { MessageToastStack } from "./components/chat/MessageToastStack";
-import { AuthScreen } from "./components/modals/AuthScreen";
-import { LockScreen } from "./components/modals/LockScreen";
-import { ProfileModal } from "./components/modals/ProfileModal";
-import { GroupManageDrawer } from "./components/modals/GroupManageDrawer";
-import { KeyboardShortcutsModal } from "./components/modals/KeyboardShortcutsModal";
-import { ForwardMessageModal } from "./components/modals/ForwardMessageModal";
-import { PollCreatorModal } from "./components/modals/PollCreatorModal";
-import { QuickSwitcherModal } from "./components/modals/QuickSwitcherModal";
-import { ContactNicknameModal } from "./components/modals/ContactNicknameModal";
+import { applyHydratedSessionRestore, nextFocusTransition } from "./lib/window-focus";
+
+const ChatHeader = lazy(() =>
+  import("./components/chat/ChatHeader").then((m) => ({ default: m.ChatHeader }))
+);
+const PinnedMessageBanner = lazy(() =>
+  import("./components/chat/PinnedMessageBanner").then((m) => ({
+    default: m.PinnedMessageBanner,
+  }))
+);
+const MessageTimeline = lazy(() =>
+  import("./components/chat/MessageTimeline").then((m) => ({
+    default: m.MessageTimeline,
+  }))
+);
+const TypingIndicator = lazy(() =>
+  import("./components/chat/TypingIndicator").then((m) => ({
+    default: m.TypingIndicator,
+  }))
+);
+const MessageComposer = lazy(() =>
+  import("./components/chat/MessageComposer").then((m) => ({
+    default: m.MessageComposer,
+  }))
+);
+const MessageToastStack = lazy(() =>
+  import("./components/chat/MessageToastStack").then((m) => ({
+    default: m.MessageToastStack,
+  }))
+);
+const MediaLightbox = lazy(() =>
+  import("./components/chat/MediaLightbox").then((m) => ({ default: m.MediaLightbox }))
+);
+const VaultInspector = lazy(() =>
+  import("./components/chat/VaultInspector").then((m) => ({ default: m.VaultInspector }))
+);
+const MessageSearchBar = lazy(() =>
+  import("./components/chat/MessageSearchBar").then((m) => ({ default: m.MessageSearchBar }))
+);
+const AuthScreen = lazy(() =>
+  import("./components/modals/AuthScreen").then((m) => ({ default: m.AuthScreen }))
+);
+const LockScreen = lazy(() =>
+  import("./components/modals/LockScreen").then((m) => ({ default: m.LockScreen }))
+);
+const ProfileModal = lazy(() =>
+  import("./components/modals/ProfileModal").then((m) => ({ default: m.ProfileModal }))
+);
+const GroupManageDrawer = lazy(() =>
+  import("./components/modals/GroupManageDrawer").then((m) => ({ default: m.GroupManageDrawer }))
+);
+const KeyboardShortcutsModal = lazy(() =>
+  import("./components/modals/KeyboardShortcutsModal").then((m) => ({
+    default: m.KeyboardShortcutsModal,
+  }))
+);
+const ForwardMessageModal = lazy(() =>
+  import("./components/modals/ForwardMessageModal").then((m) => ({
+    default: m.ForwardMessageModal,
+  }))
+);
+const PollCreatorModal = lazy(() =>
+  import("./components/modals/PollCreatorModal").then((m) => ({ default: m.PollCreatorModal }))
+);
+const QuickSwitcherModal = lazy(() =>
+  import("./components/modals/QuickSwitcherModal").then((m) => ({
+    default: m.QuickSwitcherModal,
+  }))
+);
+const ContactNicknameModal = lazy(() =>
+  import("./components/modals/ContactNicknameModal").then((m) => ({
+    default: m.ContactNicknameModal,
+  }))
+);
 import { tauriClient } from "./lib/tauri-client";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
@@ -69,6 +125,7 @@ import {
   DEFAULT_APP_ZOOM,
   applyMessageUpsertToConversations,
   clearAllAttentionIds,
+  getConversationTitle,
   removeAttentionMessageId,
 } from "./lib/ui-polish";
 import {
@@ -95,6 +152,7 @@ import type {
 import {
   buildConversationMediaGallery,
   type MessageNotificationToast,
+  pruneExpiredMessageUiState,
   reconcileLightboxAfterRemoval,
 } from "./lib/ui-polish";
 
@@ -196,7 +254,6 @@ export function App() {
   const [myAvailability, setMyAvailability] = useState<AvailabilityStatus>("available");
   const [myStatusNote, setMyStatusNote] = useState<string | null>(null);
   const [myStatusExpiresAt, setMyStatusExpiresAt] = useState<string | null>(null);
-  const [, setLastActiveTick] = useState(0);
   const [savedBookmarks, setSavedBookmarks] = useState<SavedBookmarkDto[]>([]);
   const [bookmarkedMessageIds, setBookmarkedMessageIds] = useState<Set<string>>(() => new Set());
   const [archivedConversationIds, setArchivedConversationIds] = useState<string[]>([]);
@@ -223,9 +280,12 @@ export function App() {
   const conversationAlertModesRef = useRef<Record<string, ConversationAlertMode>>(conversationAlertModes);
   const notificationSoundEnabledRef = useRef<boolean>(desktopPreferences.notification_sound_enabled);
   const isWindowFocusedRef = useRef<boolean>(isWindowFocused);
+  const wasFocusedRef = useRef<boolean>(isWindowFocused);
   const contactNicknamesRef = useRef<Record<string, string>>(contactNicknames);
   contactNicknamesRef.current = contactNicknames;
   const pinnedConversationIdsRef = useRef<string[]>(pinnedConversationIds);
+  const archivedConversationIdsRef = useRef<string[]>(archivedConversationIds);
+  const timedMutesRef = useRef<Record<string, TimedMuteDto>>(timedMutes);
   const userRef = useRef<UserProfileDto | null>(user);
   const selectedConversationIdRef = useRef<string | null>(selectedConversationId);
   const manuallyUnreadConversationIdsRef = useRef<string[]>(manuallyUnreadConversationIds);
@@ -237,6 +297,8 @@ export function App() {
   notificationSoundEnabledRef.current = desktopPreferences.notification_sound_enabled;
   isWindowFocusedRef.current = isWindowFocused;
   pinnedConversationIdsRef.current = pinnedConversationIds;
+  archivedConversationIdsRef.current = archivedConversationIds;
+  timedMutesRef.current = timedMutes;
   manuallyUnreadConversationIdsRef.current = manuallyUnreadConversationIds;
 
   const handleCheckUpdate = useCallback(() => {
@@ -356,6 +418,8 @@ export function App() {
     setContactRequests({ incoming: [], outgoing: [], blocked: [] });
     setConversations([]);
     setConversationAlertModes({});
+    setMutedConversationIds([]);
+    setLightboxMessageId(null);
     setForwardingMessageIds(null);
     clearDrafts();
     setMessageToasts([]);
@@ -534,18 +598,18 @@ export function App() {
   }, [selectedConversationId]);
 
   useEffect(() => {
-    const onFocus = () => setIsWindowFocused(!document.hidden);
-    const onBlur = () => {
-      setIsWindowFocused(false);
-      setSpoilerResetVersion((v) => v + 1);
-    };
-    const onVisibilityChange = () => {
-      const focused = !document.hidden && document.hasFocus();
-      setIsWindowFocused(focused);
-      if (!focused) {
+    const applyFocus = (nextFocused: boolean) => {
+      const { shouldResetSpoilers } = nextFocusTransition(wasFocusedRef.current, nextFocused);
+      wasFocusedRef.current = nextFocused;
+      setIsWindowFocused(nextFocused);
+      if (shouldResetSpoilers) {
         setSpoilerResetVersion((v) => v + 1);
       }
     };
+
+    const onFocus = () => applyFocus(!document.hidden);
+    const onBlur = () => applyFocus(false);
+    const onVisibilityChange = () => applyFocus(!document.hidden && document.hasFocus());
 
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
@@ -555,11 +619,14 @@ export function App() {
     const unlistenPromise = tauriClient
       .onWindowFocusChanged(({ focused }) => {
         if (active) {
-          const nextFocused = focused && !document.hidden;
-          setIsWindowFocused(nextFocused);
-          if (!nextFocused) {
-            setSpoilerResetVersion((v) => v + 1);
-          }
+          applyFocus(focused && !document.hidden);
+        }
+      })
+      .catch(() => null);
+    const unlistenProfilePromise = tauriClient
+      .onSessionProfileUpdated((profile) => {
+        if (active) {
+          setUser((prev) => (prev && prev.id === profile.id ? profile : prev));
         }
       })
       .catch(() => null);
@@ -570,6 +637,7 @@ export function App() {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       unlistenPromise.then((fn) => fn?.());
+      unlistenProfilePromise.then((fn) => fn?.());
     };
   }, []);
 
@@ -880,15 +948,19 @@ export function App() {
         if (active) setUpdateStatus(status);
       })
       .catch(() => {});
-    tauriClient
-      .updateCheck(true)
-      .then((status) => {
-        if (active) setUpdateStatus(status);
-      })
-      .catch(() => {});
+    const deferTimer = window.setTimeout(() => {
+      if (!active) return;
+      tauriClient
+        .updateCheck(true)
+        .then((status) => {
+          if (active) setUpdateStatus(status);
+        })
+        .catch(() => {});
+    }, 1500);
 
     return () => {
       active = false;
+      window.clearTimeout(deferTimer);
       unlistenPromise.then((fn) => fn());
     };
   }, []);
@@ -944,6 +1016,7 @@ export function App() {
     setHistoricalNewCount,
     handleJumpToPresent,
     replyingTo,
+    setReplyingTo,
     replyQuoteText,
     handleStartReply,
     highlightedMessageId,
@@ -956,6 +1029,7 @@ export function App() {
     handleSendMessage,
     handleEditMessage,
     handleRemoveMessage,
+    handleRemoveMessagesBatch,
     handleTogglePinMessage,
     handleUnpinMessage,
     handleToggleReaction,
@@ -964,6 +1038,11 @@ export function App() {
     handleCancelReply,
     handleAutoEditConsumed,
     resetOnLogout,
+    loadingMessages,
+    liveMessageIds,
+    markLiveMessage,
+    evictConversationCache,
+    evictExpiredFromConversationCache,
   } = useConversationMessages({
     user,
     selectedConversationId,
@@ -1044,14 +1123,39 @@ export function App() {
     [handleSelectConversation]
   );
 
+  const handleConversationRemoved = useCallback((cid: string) => {
+    evictConversationCache(cid);
+    flushDraft(cid, "");
+    setTypingByConv((prev) => {
+      if (!(cid in prev)) return prev;
+      const next = { ...prev };
+      delete next[cid];
+      return next;
+    });
+    setSavedBookmarks((prev) => prev.filter((b) => b.conversation_id !== cid));
+    setMessageToasts((prev) => prev.filter((t) => t.conversationId !== cid));
+    setReplyingTo((cur) => (cur && cur.conversation_id === cid ? null : cur));
+    setMutedConversationIds((prev) => {
+      const next = prev.filter((id) => id !== cid);
+      return next.length === prev.length ? prev : next;
+    });
+    if (selectedConversationIdRef.current === cid) {
+      setSelectedConversationId(null);
+      setActiveModal((m) => (m === "group_manage" ? null : m));
+      setForwardingMessageIds(null);
+      setLightboxMessageId(null);
+      setSearchOpen(false);
+      setSearchQuery("");
+    }
+  }, [evictConversationCache, flushDraft, setReplyingTo]);
+
   const handleLeaveGroup = useCallback(
     async (conversationId: string) => {
       await tauriClient.conversationLeaveGroup(conversationId);
-      setSelectedConversationId((cur) => (cur === conversationId ? null : cur));
-      flushDraft(conversationId, "");
-      await refreshContactsAndConversations();
+      setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+      handleConversationRemoved(conversationId);
     },
-    [flushDraft, refreshContactsAndConversations]
+    [handleConversationRemoved]
   );
 
   const handleDraftChangeForActive = useCallback(
@@ -1086,31 +1190,99 @@ export function App() {
     handleSelectConversation(conv.id);
   }, [handleSelectConversation]);
 
-  const handleConversationRemoved = useCallback((cid: string) => {
-    setTypingByConv((prev) => {
-      if (!(cid in prev)) return prev;
-      const next = { ...prev };
-      delete next[cid];
-      return next;
-    });
-    if (selectedConversationIdRef.current === cid) {
-      setSelectedConversationId(null);
-      setActiveModal((m) => (m === "group_manage" ? null : m));
-      setForwardingMessageIds(null);
-    }
-  }, []);
-
   const handleHistoricalNewMessage = useCallback(() => {
     setHistoricalNewCount((c) => c + 1);
   }, [setHistoricalNewCount]);
 
-  useEffect(() => {
-    if (!user?.id) return;
-    const id = window.setInterval(() => {
-      setLastActiveTick((t) => (t + 1) % 1_000_000);
-    }, 30_000);
-    return () => window.clearInterval(id);
-  }, [user?.id]);
+  const handleOpenGroupDrawer = useCallback(() => setActiveModal("group_manage"), []);
+  const handleCloseInspector = useCallback(() => {
+    setInspectorOpen(false);
+    saveVaultInspectorOpen(false);
+  }, []);
+  const handleJumpToAttention = useCallback(
+    (messageId: string) => {
+      scrollToMessage(messageId);
+      const cid = selectedConversationIdRef.current;
+      if (!cid) return;
+      setConversations((prev) => removeAttentionMessageId(prev, cid, messageId));
+    },
+    [scrollToMessage]
+  );
+  const handleAttentionMessageViewed = useCallback((messageId: string) => {
+    const cid = selectedConversationIdRef.current;
+    if (!cid) return;
+    setConversations((prev) => removeAttentionMessageId(prev, cid, messageId));
+  }, []);
+  const handleRetryOutbox = useCallback((cid: string) => void tauriClient.outboxRetry(cid), []);
+  const handleCancelOutbox = useCallback((cid: string) => void tauriClient.outboxCancel(cid), []);
+  const handleForwardMessages = useCallback((ids: string[]) => setForwardingMessageIds(ids), []);
+  const handleJumpToPresentCallback = useCallback(() => void handleJumpToPresent(), [handleJumpToPresent]);
+  const handleCustomizeQuickReactions = useCallback(() => setActiveModal("profile"), []);
+  const handleToggleSearch = useCallback(() => {
+    setSearchOpen((v) => !v);
+    setSearchQuery("");
+  }, []);
+  const handleRemoveMessagesBatchWithCleanup = useCallback(
+    async (messageIds: string[]) => {
+      const removed = await handleRemoveMessagesBatch(messageIds);
+      if (removed.length > 0) {
+        const removedSet = new Set(removed);
+        setBookmarkedMessageIds((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const id of removedSet) {
+            if (next.delete(id)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+        setSavedBookmarks((prev) => prev.filter((b) => !removedSet.has(b.message_id)));
+      }
+    },
+    [handleRemoveMessagesBatch]
+  );
+  const handleToggleBookmarkMessage = useCallback(
+    async (msg: MessageDto) => {
+      const wasBookmarked = bookmarkedMessageIds.has(msg.id);
+      const prevIds = new Set(bookmarkedMessageIds);
+      const prevSaved = savedBookmarks;
+      setBookmarkedMessageIds((prev) => {
+        const next = new Set(prev);
+        if (wasBookmarked) next.delete(msg.id);
+        else next.add(msg.id);
+        return next;
+      });
+      if (wasBookmarked) {
+        setSavedBookmarks((prev) => prev.filter((b) => b.message_id !== msg.id));
+      } else {
+        const conv = conversationsRef.current.find((c) => c.id === msg.conversation_id);
+        const convTitle = conv && user ? getConversationTitle(conv, user.id, contactNicknamesRef.current) : "Conversation";
+        const optimisticEntry: SavedBookmarkDto = {
+          conversation_id: msg.conversation_id,
+          conversation_title: convTitle,
+          message_id: msg.id,
+          sender_id: msg.sender_id,
+          sender_display_name: msg.sender_display_name,
+          text_preview: msg.text ? msg.text.slice(0, 240) : null,
+          attachment_file_name: msg.attachment?.file_name ?? null,
+          message_created_at: msg.created_at,
+          saved_at: new Date().toISOString(),
+        };
+        setSavedBookmarks((prev) => [
+          optimisticEntry,
+          ...prev.filter((b) => b.message_id !== msg.id),
+        ]);
+      }
+      try {
+        const res = await tauriClient.bookmarkToggle(msg.conversation_id, msg.id);
+        setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
+      } catch (err) {
+        setBookmarkedMessageIds(prevIds);
+        setSavedBookmarks(prevSaved);
+        throw err;
+      }
+    },
+    [bookmarkedMessageIds, savedBookmarks, user]
+  );
 
   useRealtimeEvents({
     userId: user?.id ?? null,
@@ -1126,23 +1298,34 @@ export function App() {
     setOnlineUserIds,
     setPresenceByUser,
     onLastActiveMap: (lastActiveByUser) => {
-      setContacts((prev) =>
-        prev.map((c) =>
-          Object.prototype.hasOwnProperty.call(lastActiveByUser, c.id)
-            ? { ...c, last_active_at: lastActiveByUser[c.id] }
-            : c
-        )
-      );
-      setConversations((prev) =>
-        prev.map((conv) => ({
-          ...conv,
-          members: conv.members.map((m) =>
-            Object.prototype.hasOwnProperty.call(lastActiveByUser, m.user_id)
-              ? { ...m, last_active_at: lastActiveByUser[m.user_id] }
-              : m
-          ),
-        }))
-      );
+      setContacts((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (!Object.prototype.hasOwnProperty.call(lastActiveByUser, c.id)) return c;
+          const nextVal = lastActiveByUser[c.id];
+          if ((c.last_active_at ?? null) === (nextVal ?? null)) return c;
+          changed = true;
+          return { ...c, last_active_at: nextVal };
+        });
+        return changed ? next : prev;
+      });
+      setConversations((prev) => {
+        let anyChanged = false;
+        const next = prev.map((conv) => {
+          let convChanged = false;
+          const nextMembers = conv.members.map((m) => {
+            if (!Object.prototype.hasOwnProperty.call(lastActiveByUser, m.user_id)) return m;
+            const nextVal = lastActiveByUser[m.user_id];
+            if ((m.last_active_at ?? null) === (nextVal ?? null)) return m;
+            convChanged = true;
+            return { ...m, last_active_at: nextVal };
+          });
+          if (!convChanged) return conv;
+          anyChanged = true;
+          return { ...conv, members: nextMembers };
+        });
+        return anyChanged ? next : prev;
+      });
     },
     onLocalPresenceSync: (local) => {
       setMyAvailability(local.availability);
@@ -1160,6 +1343,7 @@ export function App() {
     onConversationRemoved: handleConversationRemoved,
     isViewingHistoricalRef,
     onHistoricalNewMessage: handleHistoricalNewMessage,
+    onLiveMessageArrived: markLiveMessage,
     onConversationOrganizationUpdated: (payload) => {
       setConversationAlertModes(payload.conversation_alert_modes);
       setMutedConversationIds(payload.muted_conversation_ids);
@@ -1169,6 +1353,7 @@ export function App() {
     onMessagesExpired: ({ conversation_id, message_ids }) => {
       const expiredSet = new Set(message_ids);
       if (expiredSet.size === 0) return;
+      evictExpiredFromConversationCache(conversation_id, message_ids);
       if (conversation_id === selectedConversationIdRef.current) {
         setMessages((prev) =>
           prev
@@ -1201,7 +1386,22 @@ export function App() {
         }
         return changed ? next : prev;
       });
-      setSavedBookmarks((prev) => prev.filter((b) => !expiredSet.has(b.message_id)));
+      setSavedBookmarks((prev) =>
+        pruneExpiredMessageUiState(
+          { bookmarks: prev, replyingTo: null, toasts: [], lightboxMessageId: null },
+          [{ conversation_id, message_ids }]
+        ).bookmarks
+      );
+      setMessageToasts((prev) =>
+        prev.length === 0
+          ? prev
+          : pruneExpiredMessageUiState(
+              { bookmarks: [], replyingTo: null, toasts: prev, lightboxMessageId: null },
+              [{ conversation_id, message_ids }]
+            ).toasts
+      );
+      setReplyingTo((cur) => (cur && expiredSet.has(cur.id) ? null : cur));
+      setLightboxMessageId((cur) => (cur && expiredSet.has(cur) ? null : cur));
       setConversations((prev) =>
         prev.map((c) =>
           c.id === conversation_id
@@ -1214,19 +1414,148 @@ export function App() {
             : c
         )
       );
-      void refreshContactsAndConversations();
+      if (
+        conversationsRef.current.some(
+          (c) => c.id === conversation_id && (c.unread_count > 0 || c.latest_preview !== null)
+        )
+      ) {
+        void tauriClient
+          .conversationList()
+          .then(setConversations)
+          .catch(() => {});
+      }
     },
   });
+
+  const handleChangePresence = useCallback(
+    async (availability: AvailabilityStatus, statusNote: string | null, expiresAt?: string | null) => {
+      const res = await tauriClient.presenceSetStatus(availability, statusNote, expiresAt);
+      setMyAvailability(res.availability);
+      setMyStatusNote(res.status_note);
+      setMyStatusExpiresAt(res.status_expires_at ?? null);
+    },
+    []
+  );
+  const handleToggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
+  const handleOpenShortcuts = useCallback(() => setActiveModal("shortcuts"), []);
+  const handleOpenProfile = useCallback(() => setActiveModal("profile"), []);
+
+  const statusDockNode = useMemo(
+    () =>
+      user ? (
+        <UserStatusDock
+          user={user}
+          darkMode={darkMode}
+          myAvailability={myAvailability}
+          myStatusNote={myStatusNote}
+          myStatusExpiresAt={myStatusExpiresAt}
+          onChangePresence={handleChangePresence}
+          onToggleDarkMode={handleToggleDarkMode}
+          onLockSession={handleLockSession}
+          onOpenShortcuts={handleOpenShortcuts}
+          onOpenProfile={handleOpenProfile}
+        />
+      ) : null,
+    [
+      user,
+      darkMode,
+      myAvailability,
+      myStatusNote,
+      myStatusExpiresAt,
+      handleChangePresence,
+      handleToggleDarkMode,
+      handleLockSession,
+      handleOpenShortcuts,
+      handleOpenProfile,
+    ]
+  );
+
+  const handleJumpToBookmark = useCallback(
+    (cid: string, mid: string) => {
+      if (cid === selectedConversationIdRef.current) {
+        scrollToMessage(mid);
+      } else {
+        scheduleJumpToMessage(cid, mid);
+        setSelectedConversationId(cid);
+      }
+    },
+    [scrollToMessage, scheduleJumpToMessage]
+  );
+
+  const handleRemoveBookmark = useCallback((cid: string, mid: string) => {
+    void tauriClient
+      .bookmarkToggle(cid, mid)
+      .then((res) => {
+        setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
+        setSavedBookmarks((prev) => prev.filter((b) => b.message_id !== mid));
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleToggleArchived = useCallback((cid: string) => {
+    const cur = archivedConversationIdsRef.current;
+    const next = cur.includes(cid) ? cur.filter((id) => id !== cid) : [...cur, cid];
+    setArchivedConversationIds(next);
+    void tauriClient.preferencesUpdate({ archivedConversationIds: next }).catch(() => {});
+  }, []);
+
+  const handleSetTimedMute = useCallback((cid: string, durationHours: number | null) => {
+    const uid = userRef.current?.id;
+    if (!uid) return;
+    const curTimed = timedMutesRef.current;
+    const curModes = conversationAlertModesRef.current;
+    const curMuted = mutedConversationIdsRef.current;
+    if (durationHours === null) {
+      const nextTimed = { ...curTimed };
+      const prevMode = nextTimed[cid]?.previous_mode ?? "all";
+      delete nextTimed[cid];
+      const nextModes = { ...curModes, [cid]: prevMode };
+      const nextMuted = Object.entries(nextModes).filter(([, m]) => m === "muted").map(([id]) => id);
+      setTimedMutes(nextTimed);
+      setConversationAlertModes(nextModes);
+      setMutedConversationIds(nextMuted);
+      saveConversationAlertModes(uid, nextModes);
+      saveMutedConversationIds(uid, nextMuted);
+      void tauriClient
+        .preferencesUpdate({
+          timedMutes: nextTimed,
+          conversationAlertModes: nextModes,
+          mutedConversationIds: nextMuted,
+        })
+        .catch(() => {});
+      return;
+    }
+    const curMode = curModes[cid] ?? (curMuted.includes(cid) ? "muted" : "all");
+    const entry: TimedMuteDto = {
+      muted_until: new Date(Date.now() + durationHours * 3600_000).toISOString(),
+      previous_mode: curMode === "muted" ? "all" : curMode,
+    };
+    const nextTimed = { ...curTimed, [cid]: entry };
+    const nextModes = { ...curModes, [cid]: "muted" as const };
+    const nextMuted = Array.from(new Set([...curMuted, cid]));
+    setTimedMutes(nextTimed);
+    setConversationAlertModes(nextModes);
+    setMutedConversationIds(nextMuted);
+    saveConversationAlertModes(uid, nextModes);
+    saveMutedConversationIds(uid, nextMuted);
+    void tauriClient
+      .preferencesUpdate({
+        timedMutes: nextTimed,
+        conversationAlertModes: nextModes,
+        mutedConversationIds: nextMuted,
+      })
+      .catch(() => {});
+  }, []);
 
   const activeConversation =
     conversations.find((c) => c.id === selectedConversationId) || null;
 
   const galleryItems = useMemo(
     () =>
-      activeConversation
+      lightboxMessageId !== null && activeConversation
         ? buildConversationMediaGallery(messages, hydratedSharedMedia, activeConversation.id)
         : [],
-    [activeConversation, messages, hydratedSharedMedia]
+    [lightboxMessageId, activeConversation, messages, hydratedSharedMedia]
   );
 
   useEffect(() => {
@@ -1246,6 +1575,16 @@ export function App() {
       reconcileLightboxAfterRemoval(galleryItems, prev, lastLightboxIndexRef.current)
     );
   }, [galleryItems, lightboxMessageId]);
+
+  const activeTypingUsers = useMemo(
+    () =>
+      user && activeConversation
+        ? (typingByConv[activeConversation.id] || []).filter(
+            (t) => t.user_id !== user.id
+          )
+        : [],
+    [user, activeConversation, typingByConv]
+  );
 
   if (booting) {
     return (
@@ -1274,19 +1613,24 @@ export function App() {
 
   if (!user && lockedSession) {
     return (
-      <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <div
+        data-window-blurred={!isWindowFocused ? "true" : undefined}
+        className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      >
         <Titlebar unlocked={false} />
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <div
             className={!isWindowFocused ? "h-full w-full select-none pointer-events-none" : "h-full w-full"}
             aria-hidden={!isWindowFocused}
           >
-            <LockScreen
-              username={lockedSession.username}
-              displayName={lockedSession.displayName}
-              onUnlock={handleUnlockSession}
-              onSignOut={handleSignOut}
-            />
+            <Suspense fallback={null}>
+              <LockScreen
+                username={lockedSession.username}
+                displayName={lockedSession.displayName}
+                onUnlock={handleUnlockSession}
+                onSignOut={handleSignOut}
+              />
+            </Suspense>
           </div>
           {privacyShieldOverlay}
         </div>
@@ -1296,7 +1640,10 @@ export function App() {
 
   if (!user) {
     return (
-      <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <div
+        data-window-blurred={!isWindowFocused ? "true" : undefined}
+        className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      >
         <Titlebar unlocked={false} />
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <div
@@ -1330,54 +1677,44 @@ export function App() {
                 </button>
               </div>
             )}
-            <AuthScreen
-              updateStatus={updateStatus}
-              onCheckUpdate={handleCheckUpdate}
-              onInstallUpdate={handleInstallUpdate}
-              onLogin={async (u, p) => {
-                const prof = await tauriClient.authLogin(u, p);
-                setUser(prof);
-                void tauriClient
-                  .authRestoreSession()
-                  .then((restored) => {
-                    setContactNicknames(restored.contact_nicknames ?? {});
-                    setQuickSendEmojis(restored.quick_send_emojis ?? {});
-                    setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
-                    hydrateAlertModes(
-                      prof.id,
-                      restored.conversation_alert_modes ?? {},
-                      restored.muted_conversation_ids
-                    );
-                  })
-                  .catch(() => {
-                    hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
+            <Suspense fallback={null}>
+              <AuthScreen
+                updateStatus={updateStatus}
+                onCheckUpdate={handleCheckUpdate}
+                onInstallUpdate={handleInstallUpdate}
+                onLogin={async (u, p) => {
+                  const restored = await tauriClient.authLogin(u, p);
+                  applyHydratedSessionRestore(restored, {
+                    setUser,
+                    setContactNicknames,
+                    setQuickSendEmojis,
+                    setQuickReactionEmojis,
+                    setBookmarkedMessageIds,
+                    setArchivedConversationIds,
+                    setTimedMutes,
+                    hydrateAlertModes,
                   });
-              }}
-              onRegister={async (u, p, dn) => {
-                const prof = await tauriClient.authRegister(u, p, dn);
-                setUser(prof);
-                hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
-              }}
-              onRecoverAccount={async (u, rk, np) => {
-                const prof = await tauriClient.authRecoverAccount(u, rk, np);
-                setUser(prof);
-                void tauriClient
-                  .authRestoreSession()
-                  .then((restored) => {
-                    setContactNicknames(restored.contact_nicknames ?? {});
-                    setQuickSendEmojis(restored.quick_send_emojis ?? {});
-                    setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
-                    hydrateAlertModes(
-                      prof.id,
-                      restored.conversation_alert_modes ?? {},
-                      restored.muted_conversation_ids
-                    );
-                  })
-                  .catch(() => {
-                    hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
+                }}
+                onRegister={async (u, p, dn) => {
+                  const prof = await tauriClient.authRegister(u, p, dn);
+                  setUser(prof);
+                  hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
+                }}
+                onRecoverAccount={async (u, rk, np) => {
+                  const restored = await tauriClient.authRecoverAccount(u, rk, np);
+                  applyHydratedSessionRestore(restored, {
+                    setUser,
+                    setContactNicknames,
+                    setQuickSendEmojis,
+                    setQuickReactionEmojis,
+                    setBookmarkedMessageIds,
+                    setArchivedConversationIds,
+                    setTimedMutes,
+                    hydrateAlertModes,
                   });
-              }}
-            />
+                }}
+              />
+            </Suspense>
           </div>
           {privacyShieldOverlay}
         </div>
@@ -1385,14 +1722,11 @@ export function App() {
     );
   }
 
-  const activeTypingUsers = activeConversation
-    ? (typingByConv[activeConversation.id] || []).filter(
-        (t) => t.user_id !== user.id
-      )
-    : [];
-
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div
+      data-window-blurred={!isWindowFocused ? "true" : undefined}
+      className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+    >
       <Titlebar
         unlocked={true}
         onOpenSearch={() => setActiveModal("quick_switcher")}
@@ -1422,31 +1756,7 @@ export function App() {
             manuallyUnreadConversationIds={manuallyUnreadConversationIds}
             drafts={drafts}
             use24Hour={use24Hour}
-            statusDock={
-              <UserStatusDock
-                user={user}
-                darkMode={darkMode}
-                myAvailability={myAvailability}
-                myStatusNote={myStatusNote}
-                myStatusExpiresAt={myStatusExpiresAt}
-                onChangePresence={async (availability, statusNote, expiresAt) => {
-                  const res = await tauriClient.presenceSetStatus(
-                    availability,
-                    statusNote,
-                    expiresAt
-                  );
-                  setMyAvailability(res.availability);
-                  setMyStatusNote(res.status_note);
-                  setMyStatusExpiresAt(res.status_expires_at ?? null);
-                }}
-                onToggleDarkMode={() => setDarkMode((d) => !d)}
-                onLockSession={() => {
-                  void handleLockSession();
-                }}
-                onOpenShortcuts={() => setActiveModal("shortcuts")}
-                onOpenProfile={() => setActiveModal("profile")}
-              />
-            }
+            statusDock={statusDockNode}
             activeTab={sidebarTab}
             onTabChange={setSidebarTab}
             onToggleMuted={handleToggleMutedConversation}
@@ -1467,85 +1777,23 @@ export function App() {
             onOpenGroupSettings={handleOpenGroupSettings}
             onLeaveGroup={handleLeaveGroup}
             savedBookmarks={savedBookmarks}
-            onJumpToBookmark={(cid, mid) => {
-              if (cid === selectedConversationId) {
-                scrollToMessage(mid);
-              } else {
-                scheduleJumpToMessage(cid, mid);
-                setSelectedConversationId(cid);
-              }
-            }}
-            onRemoveBookmark={(cid, mid) => {
-              void tauriClient
-                .bookmarkToggle(cid, mid)
-                .then((res) => {
-                  setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
-                  setSavedBookmarks((prev) => prev.filter((b) => b.message_id !== mid));
-                })
-                .catch(() => {});
-            }}
+            onJumpToBookmark={handleJumpToBookmark}
+            onRemoveBookmark={handleRemoveBookmark}
             archivedConversationIds={archivedConversationIds}
             timedMutes={timedMutes}
-            onToggleArchived={(cid) => {
-              const next = archivedConversationIds.includes(cid)
-                ? archivedConversationIds.filter((id) => id !== cid)
-                : [...archivedConversationIds, cid];
-              setArchivedConversationIds(next);
-              void tauriClient.preferencesUpdate({ archivedConversationIds: next }).catch(() => {});
-            }}
+            onToggleArchived={handleToggleArchived}
             onOpenNoteToSelf={handleOpenNoteToSelf}
             contactNicknames={contactNicknames}
             onEditNickname={setNicknameTarget}
-            onSetTimedMute={(cid, durationHours) => {
-              if (!user) return;
-              if (durationHours === null) {
-                const nextTimed = { ...timedMutes };
-                const prevMode = nextTimed[cid]?.previous_mode ?? "all";
-                delete nextTimed[cid];
-                const nextModes = { ...conversationAlertModes, [cid]: prevMode };
-                const nextMuted = Object.entries(nextModes).filter(([, m]) => m === "muted").map(([id]) => id);
-                setTimedMutes(nextTimed);
-                setConversationAlertModes(nextModes);
-                setMutedConversationIds(nextMuted);
-                saveConversationAlertModes(user.id, nextModes);
-                saveMutedConversationIds(user.id, nextMuted);
-                void tauriClient
-                  .preferencesUpdate({
-                    timedMutes: nextTimed,
-                    conversationAlertModes: nextModes,
-                    mutedConversationIds: nextMuted,
-                  })
-                  .catch(() => {});
-                return;
-              }
-              const curMode = conversationAlertModes[cid] ?? (mutedConversationIds.includes(cid) ? "muted" : "all");
-              const entry: TimedMuteDto = {
-                muted_until: new Date(Date.now() + durationHours * 3600_000).toISOString(),
-                previous_mode: curMode === "muted" ? "all" : curMode,
-              };
-              const nextTimed = { ...timedMutes, [cid]: entry };
-              const nextModes = { ...conversationAlertModes, [cid]: "muted" as const };
-              const nextMuted = Array.from(new Set([...mutedConversationIds, cid]));
-              setTimedMutes(nextTimed);
-              setConversationAlertModes(nextModes);
-              setMutedConversationIds(nextMuted);
-              saveConversationAlertModes(user.id, nextModes);
-              saveMutedConversationIds(user.id, nextMuted);
-              void tauriClient
-                .preferencesUpdate({
-                  timedMutes: nextTimed,
-                  conversationAlertModes: nextModes,
-                  mutedConversationIds: nextMuted,
-                })
-                .catch(() => {});
-            }}
+            onSetTimedMute={handleSetTimedMute}
           />
         }
         inspector={
-          activeConversation ? (
-            <VaultInspector
-              open={inspectorOpen}
-              conversation={activeConversation}
+          activeConversation && inspectorOpen ? (
+            <Suspense fallback={null}>
+              <VaultInspector
+                open={inspectorOpen}
+                conversation={activeConversation}
               currentUserId={user.id}
               onlineUserIds={onlineUserIds}
               presenceByUser={presenceByUser}
@@ -1555,13 +1803,10 @@ export function App() {
               spoilerResetVersion={spoilerResetVersion}
               contactNicknames={contactNicknames}
               onEditNickname={setNicknameTarget}
-              onClose={() => {
-                setInspectorOpen(false);
-                saveVaultInspectorOpen(false);
-              }}
+              onClose={handleCloseInspector}
               onJumpToMessage={scrollToMessage}
               onUnpinMessage={handleUnpinMessage}
-              onOpenGroupDrawer={() => setActiveModal("group_manage")}
+              onOpenGroupDrawer={handleOpenGroupDrawer}
               onOpenLightbox={setLightboxMessageId}
               onSharedMediaLoaded={setHydratedSharedMedia}
               onSetDisappearingTimer={async (ttlSeconds) => {
@@ -1618,7 +1863,8 @@ export function App() {
                   })
                   .catch(() => {});
               }}
-            />
+              />
+            </Suspense>
           ) : undefined
         }
         stage={
@@ -1671,7 +1917,7 @@ export function App() {
               </div>
             )}
             {activeConversation ? (
-              <>
+              <Suspense fallback={null}>
                 <ChatHeader
                   conversation={activeConversation}
                   currentUserId={user.id}
@@ -1681,24 +1927,24 @@ export function App() {
                   pinnedCount={pinnedMessages.length}
                   searchOpen={searchOpen}
                   onToggleInspector={handleToggleInspector}
-                  onToggleSearch={() => {
-                    setSearchOpen((v) => !v);
-                    setSearchQuery("");
-                  }}
-                  onOpenGroupDrawer={() => setActiveModal("group_manage")}
+                  onToggleSearch={handleToggleSearch}
+                  onOpenGroupDrawer={handleOpenGroupDrawer}
                   contactNicknames={contactNicknames}
                   onEditNickname={setNicknameTarget}
+                  isWindowFocused={isWindowFocused}
                 />
-                <PinnedMessageBanner
-                  conversationId={activeConversation.id}
-                  pinnedMessages={pinnedMessages}
-                  contactNicknames={contactNicknames}
-                  onJumpToMessage={scrollToMessage}
-                  onOpenAllPins={() => {
-                    setInspectorOpen(true);
-                    saveVaultInspectorOpen(true);
-                  }}
-                />
+                {pinnedMessages.length > 0 && (
+                  <PinnedMessageBanner
+                    conversationId={activeConversation.id}
+                    pinnedMessages={pinnedMessages}
+                    contactNicknames={contactNicknames}
+                    onJumpToMessage={scrollToMessage}
+                    onOpenAllPins={() => {
+                      setInspectorOpen(true);
+                      saveVaultInspectorOpen(true);
+                    }}
+                  />
+                )}
                 {searchOpen && (
                   <MessageSearchBar
                     conversationId={activeConversation.id}
@@ -1714,97 +1960,87 @@ export function App() {
                     onQueryChange={setSearchQuery}
                   />
                 )}
-                <>
-                  <MessageTimeline
-                      key={`timeline-${activeConversation.id}`}
-                      messages={messages}
-                      currentUserId={user.id}
-                      highlightedMessageId={highlightedMessageId}
-                      unreadDividerMessageId={unreadDividerMessageId}
-                      searchQuery={searchOpen ? searchQuery : ""}
-                      currentUsername={user.username}
-                      use24Hour={use24Hour}
-                      spoilerResetVersion={spoilerResetVersion}
-                      hasMoreHistory={hasMoreHistory}
-                      loadingEarlier={loadingEarlierMessages}
-                      onLoadEarlier={handleLoadEarlierMessages}
-                      onEditMessage={handleEditMessage}
-                      onRemoveMessage={handleRemoveMessage}
-                      onReplyMessage={handleStartReply}
-                      onTogglePinMessage={handleTogglePinMessage}
-                      onToggleReaction={handleToggleReaction}
-                      bookmarkedMessageIds={bookmarkedMessageIds}
-                      onToggleBookmarkMessage={async (msg) => {
-                        const res = await tauriClient.bookmarkToggle(msg.conversation_id, msg.id);
-                        setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
-                        const list = await tauriClient.bookmarkList().catch(() => null);
-                        if (list) setSavedBookmarks(list);
-                      }}
-                      onJumpToMessage={scrollToMessage}
-                      unreadAttentionMessageIds={activeConversation.unread_attention_message_ids}
-                      onJumpToAttention={(messageId) => {
-                        scrollToMessage(messageId);
-                        setConversations((prev) =>
-                          removeAttentionMessageId(prev, activeConversation.id, messageId)
-                        );
-                      }}
-                      onAttentionMessageViewed={(messageId) =>
-                        setConversations((prev) =>
-                          removeAttentionMessageId(prev, activeConversation.id, messageId)
-                        )
-                      }
-                      contactNicknames={contactNicknames}
-                      autoEditMessageId={autoEditMessageId}
-                      onAutoEditConsumed={handleAutoEditConsumed}
-                      onRetryOutbox={(cid) => void tauriClient.outboxRetry(cid)}
-                      onCancelOutbox={(cid) => void tauriClient.outboxCancel(cid)}
-                      onForwardMessages={(ids) => setForwardingMessageIds(ids)}
-                      isViewingHistorical={isViewingHistorical}
-                      historicalNewCount={historicalNewCount}
-                      onJumpToPresent={() => void handleJumpToPresent()}
-                      isGroup={activeConversation.is_group}
-                      groupHostId={activeConversation.host_id}
-                      onOpenLightbox={setLightboxMessageId}
-                      quickReactionEmojis={quickReactionEmojis}
-                      onCustomizeQuickReactions={() => setActiveModal("profile")}
-                      onVotePoll={handleVotePoll}
-                      onClosePoll={handleClosePoll}
-                    />
-                    <TypingIndicator
-                      typingUsers={activeTypingUsers}
-                      contactNicknames={contactNicknames}
-                    />
-                    <MessageComposer
-                      key={`composer-${activeConversation.id}`}
-                      initialText={getDraft(activeConversation.id)}
-                      members={activeConversation.members}
-                      isGroup={activeConversation.is_group}
-                      contactNicknames={contactNicknames}
-                      generateLinkPreviews={desktopPreferences?.generate_link_previews ?? true}
-                      onOpenPollCreator={
-                        activeConversation.is_group
-                          ? () => setActiveModal("poll_create")
-                          : undefined
-                      }
-                      onEditLastMessage={handleEditLastMessage}
-                      onDraftChange={handleDraftChangeForActive}
-                      replyingTo={replyingTo}
-                      replyQuoteText={replyQuoteText}
-                      quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
-                      onChangeQuickSendEmoji={async (emoji) => {
-                        const prefs = await tauriClient.conversationQuickEmojiSet(
-                          activeConversation.id,
-                          emoji
-                        );
-                        setQuickSendEmojis(prefs.quick_send_emojis);
-                        setQuickReactionEmojis(prefs.quick_reaction_emojis);
-                      }}
-                      onCancelReply={handleCancelReply}
-                      onSend={handleSendMessage}
-                      onTypingChange={handleTypingChangeForActive}
-                    />
-                </>
-              </>
+                <MessageTimeline
+                  key={`timeline-${activeConversation.id}`}
+                  messages={messages}
+                  currentUserId={user.id}
+                  highlightedMessageId={highlightedMessageId}
+                  unreadDividerMessageId={unreadDividerMessageId}
+                  liveMessageIds={liveMessageIds}
+                  loadingMessages={loadingMessages}
+                  searchQuery={searchOpen ? searchQuery : ""}
+                  currentUsername={user.username}
+                  use24Hour={use24Hour}
+                  spoilerResetVersion={spoilerResetVersion}
+                  hasMoreHistory={hasMoreHistory}
+                  loadingEarlier={loadingEarlierMessages}
+                  onLoadEarlier={handleLoadEarlierMessages}
+                  onEditMessage={handleEditMessage}
+                  onRemoveMessage={handleRemoveMessage}
+                  onRemoveMessagesBatch={handleRemoveMessagesBatchWithCleanup}
+                  onReplyMessage={handleStartReply}
+                  onTogglePinMessage={handleTogglePinMessage}
+                  onToggleReaction={handleToggleReaction}
+                  bookmarkedMessageIds={bookmarkedMessageIds}
+                  onToggleBookmarkMessage={handleToggleBookmarkMessage}
+                  onJumpToMessage={scrollToMessage}
+                  unreadAttentionMessageIds={activeConversation.unread_attention_message_ids}
+                  onJumpToAttention={handleJumpToAttention}
+                  onAttentionMessageViewed={handleAttentionMessageViewed}
+                  contactNicknames={contactNicknames}
+                  autoEditMessageId={autoEditMessageId}
+                  onAutoEditConsumed={handleAutoEditConsumed}
+                  onRetryOutbox={handleRetryOutbox}
+                  onCancelOutbox={handleCancelOutbox}
+                  onForwardMessages={handleForwardMessages}
+                  isViewingHistorical={isViewingHistorical}
+                  historicalNewCount={historicalNewCount}
+                  onJumpToPresent={handleJumpToPresentCallback}
+                  isGroup={activeConversation.is_group}
+                  groupHostId={activeConversation.host_id}
+                  onOpenLightbox={setLightboxMessageId}
+                  quickReactionEmojis={quickReactionEmojis}
+                  onCustomizeQuickReactions={handleCustomizeQuickReactions}
+                  onVotePoll={handleVotePoll}
+                  onClosePoll={handleClosePoll}
+                  isWindowFocused={isWindowFocused}
+                />
+                {activeTypingUsers.length > 0 && (
+                  <TypingIndicator
+                    typingUsers={activeTypingUsers}
+                    contactNicknames={contactNicknames}
+                  />
+                )}
+                <MessageComposer
+                  key={`composer-${activeConversation.id}`}
+                  initialText={getDraft(activeConversation.id)}
+                  members={activeConversation.members}
+                  isGroup={activeConversation.is_group}
+                  contactNicknames={contactNicknames}
+                  generateLinkPreviews={desktopPreferences?.generate_link_previews ?? true}
+                  onOpenPollCreator={
+                    activeConversation.is_group
+                      ? () => setActiveModal("poll_create")
+                      : undefined
+                  }
+                  onEditLastMessage={handleEditLastMessage}
+                  onDraftChange={handleDraftChangeForActive}
+                  replyingTo={replyingTo}
+                  replyQuoteText={replyQuoteText}
+                  quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
+                  onChangeQuickSendEmoji={async (emoji) => {
+                    const prefs = await tauriClient.conversationQuickEmojiSet(
+                      activeConversation.id,
+                      emoji
+                    );
+                    setQuickSendEmojis(prefs.quick_send_emojis);
+                    setQuickReactionEmojis(prefs.quick_reaction_emojis);
+                  }}
+                  onCancelReply={handleCancelReply}
+                  onSend={handleSendMessage}
+                  onTypingChange={handleTypingChangeForActive}
+                />
+              </Suspense>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
                 <img
@@ -1825,8 +2061,9 @@ export function App() {
         }
       />
 
-      {activeModal === "profile" && (
-        <ProfileModal
+      <Suspense fallback={null}>
+        {activeModal === "profile" && (
+          <ProfileModal
           user={user}
           updateStatus={updateStatus}
           contactNicknames={contactNicknames}
@@ -1871,28 +2108,28 @@ export function App() {
               avatarFilePath,
               topic
             );
-            await refreshContactsAndConversations();
+            setConversations((prev) => mergeConversationUpdate(prev, created));
             setSelectedConversationId(created.id);
           }}
           onRenameGroup={async (cid, name) => {
-            await tauriClient.conversationRenameGroup(cid, name);
-            await refreshContactsAndConversations();
+            const updated = await tauriClient.conversationRenameGroup(cid, name);
+            setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onUpdateGroupAvatar={async (cid, avatarFilePath) => {
-            await tauriClient.conversationUpdateGroupAvatar(cid, avatarFilePath);
-            await refreshContactsAndConversations();
+            const updated = await tauriClient.conversationUpdateGroupAvatar(cid, avatarFilePath);
+            setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onUpdateGroupTopic={async (cid, topic) => {
-            await tauriClient.conversationUpdateGroupTopic(cid, topic);
-            await refreshContactsAndConversations();
+            const updated = await tauriClient.conversationUpdateGroupTopic(cid, topic);
+            setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onAddMember={async (cid, uid) => {
-            await tauriClient.conversationAddGroupMember(cid, uid);
-            await refreshContactsAndConversations();
+            const updated = await tauriClient.conversationAddGroupMember(cid, uid);
+            setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onRemoveMember={async (cid, uid) => {
-            await tauriClient.conversationRemoveGroupMember(cid, uid);
-            await refreshContactsAndConversations();
+            const updated = await tauriClient.conversationRemoveGroupMember(cid, uid);
+            setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onLeaveGroup={handleLeaveGroup}
           contactNicknames={contactNicknames}
@@ -1970,13 +2207,12 @@ export function App() {
               setMessages((prev) => upsertMessageWithReplySync(prev, created));
             }
             handleMessageCommitted(created);
-            await refreshContactsAndConversations();
           }}
           onClose={() => setActiveModal(null)}
         />
       )}
 
-      {activeConversation && (
+      {activeConversation && lightboxMessageId !== null && (
         <MediaLightbox
           items={galleryItems}
           activeMessageId={lightboxMessageId}
@@ -1984,14 +2220,19 @@ export function App() {
           onSelectMessageId={setLightboxMessageId}
         />
       )}
+      </Suspense>
 
-      <MessageToastStack
-        toasts={messageToasts}
-        onOpenConversation={handleSelectConversation}
-        onDismiss={(toastId) =>
-          setMessageToasts((prev) => dismissMessageToast(prev, toastId))
-        }
-      />
+      {messageToasts.length > 0 && (
+        <Suspense fallback={null}>
+          <MessageToastStack
+            toasts={messageToasts}
+            onOpenConversation={handleSelectConversation}
+            onDismiss={(toastId) =>
+              setMessageToasts((prev) => dismissMessageToast(prev, toastId))
+            }
+          />
+        </Suspense>
+      )}
         </div>
         {privacyShieldOverlay}
       </div>

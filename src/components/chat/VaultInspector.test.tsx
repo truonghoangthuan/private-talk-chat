@@ -262,4 +262,49 @@ describe("VaultInspector", () => {
     expect(html).toContain("[Spoiler photo]");
     expect(html).not.toContain("private-passport.png");
   });
+
+  it("computes sharedMediaRevision from only messages with attachments or links", async () => {
+    const { computeSharedMediaRevision } = await import("./VaultInspector");
+    const plainMsg: MessageDto = {
+      ...makeMediaMsg(1),
+      id: "plain-1",
+      attachment: null,
+      text: "Just plain text",
+    };
+    const mediaMsg = makeMediaMsg(2);
+    const rev1 = computeSharedMediaRevision([mediaMsg]);
+    const rev2 = computeSharedMediaRevision([mediaMsg, plainMsg]);
+    expect(rev1).toBe(rev2);
+
+    const linkMsg: MessageDto = {
+      ...plainMsg,
+      id: "link-1",
+      text: "Visit https://example.com",
+    };
+    const rev3 = computeSharedMediaRevision([mediaMsg, plainMsg, linkMsg]);
+    expect(rev3).not.toBe(rev2);
+  });
+
+  it("renders empty when closed and preserves messageRemoveBatch IPC contract", async () => {
+    const closedHtml = renderToStaticMarkup(
+      <VaultInspector
+        open={false}
+        conversation={baseConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[makeMediaMsg(1)]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(closedHtml).toBe("");
+
+    const { tauriClient } = await import("../../lib/tauri-client");
+    expect(typeof tauriClient.messageRemoveBatch).toBe("function");
+    expect(typeof tauriClient.messageToggleReaction).toBe("function");
+    expect(typeof tauriClient.pollVote).toBe("function");
+  });
 });

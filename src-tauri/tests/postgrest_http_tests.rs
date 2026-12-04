@@ -617,7 +617,9 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
     let peer_sign_hex = format!("\\x{}", hex::encode(peer_keys.ed25519_public));
 
     let (url, recorded) = spawn_recording_http(move |line, _| {
-        if line.starts_with("GET /rest/v1/conversations?") {
+        if line.starts_with("POST /rest/v1/rpc/list_conversations_for_user")
+            || line.starts_with("GET /rest/v1/conversations?")
+        {
             return (
                 200,
                 serde_json::json!([

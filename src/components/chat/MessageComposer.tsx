@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   Bold,
@@ -18,8 +18,11 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
-import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
-import { searchEmojiShortcodes, type EmojiCatalogEntry } from "../../lib/emoji-catalog";
+import type { EmojiCatalogEntry } from "../../lib/emoji-catalog";
+
+const EmojiPickerPopover = lazy(() =>
+  import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
+);
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { formatSpoilerMediaLabel, maskSpoilersInText } from "../../lib/formatting";
 import type {
@@ -37,7 +40,6 @@ import {
   detectEmojiShortcodeQuery,
   detectMentionQuery,
   disambiguateAttachmentFileName,
-  encodeBytesToBase64,
   type EmojiShortcodeTriggerState,
   extractFirstHttpUrl,
   extractPastedImageFiles,
@@ -47,13 +49,14 @@ import {
   insertTextAtCursor,
   loadComposerSendShortcutPreference,
   loadRecentEmojis,
-  MAX_ATTACHMENT_BYTES,
   MAX_STAGED_ATTACHMENTS,
+  probeVideoDimensionsFromUrl,
   recordRecentEmoji,
   resolveComposerEscapeAction,
   resolveComposerFormatShortcut,
   saveComposerSendShortcutPreference,
   saveRecentEmojis,
+  scheduleTextareaResize,
   shouldSubmitComposerOnEnterKeyPress,
   shouldTriggerEditLastMessage,
   stageAttachmentBatch,
@@ -90,6 +93,27 @@ interface MessageComposerProps {
   quickSendEmoji?: string;
   onChangeQuickSendEmoji?: (emoji: string | null) => Promise<void>;
 }
+
+export async function stagePastedImageViaIpc(
+  file: File,
+  fileName: string,
+  mimeType: string
+) {
+  const buffer = await file.arrayBuffer();
+  const staged = await tauriClient.attachmentStagePastedBytes(buffer, fileName, mimeType);
+  return {
+    pastedBlobId: staged.paste_id,
+    fileName: staged.file_name,
+    mimeType: staged.mime_type,
+    sizeBytes: staged.size_bytes,
+    kind: staged.kind,
+    isExecutable: staged.is_executable,
+    width: staged.width ?? null,
+    height: staged.height ?? null,
+  };
+}
+
+export { scheduleTextareaResize };
 
 export function MessageComposer({
   replyingTo,
@@ -130,7 +154,10 @@ export function MessageComposer({
   const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
   const [showQuickSendCustomizer, setShowQuickSendCustomizer] = useState(false);
   const lastTypingPingRef = useRef<number>(0);
+  const isTypingSentRef = useRef<boolean>(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastTextareaHeightRef = useRef<number>(0);
+  const resizeCancelRef = useRef<(() => void) | null>(null);
   const emojiPickerRef = useRef<HTMLDivElement | null>(null);
   const emojiButtonRef = useRef<HTMLButtonElement | null>(null);
   const mentionListRef = useRef<HTMLDivElement | null>(null);
@@ -172,16 +199,23 @@ export function MessageComposer({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      resizeCancelRef.current?.();
+      resizeCancelRef.current = null;
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onTypingChange(false);
+      }
       flushDraftNow(latestTextRef.current);
-      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
-        for (const item of stagedAttachmentsRef.current) {
-          if (item.previewUrl?.startsWith("blob:")) {
-            URL.revokeObjectURL(item.previewUrl);
-          }
+      for (const item of stagedAttachmentsRef.current) {
+        if (item.previewUrl?.startsWith("blob:") && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+        if (item.pastedBlobId) {
+          void tauriClient.attachmentDiscardStagedPaste(item.pastedBlobId).catch(() => {});
         }
       }
     };
-  }, [flushDraftNow]);
+  }, [flushDraftNow, onTypingChange]);
 
   useEffect(() => {
     if (!replyingTo?.id) return;
@@ -264,12 +298,31 @@ export function MessageComposer({
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [emojiShortcodeState]);
 
+  const [emojiShortcodeSearchFn, setEmojiShortcodeSearchFn] = useState<
+    ((query: string, recents: string[], limit: number) => EmojiCatalogEntry[]) | null
+  >(null);
+
+  useEffect(() => {
+    if (!emojiShortcodeState || emojiShortcodeSearchFn) return;
+    let cancelled = false;
+    void import("../../lib/emoji-catalog").then((mod) => {
+      if (!cancelled) {
+        setEmojiShortcodeSearchFn(() => mod.searchEmojiShortcodes);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [emojiShortcodeState, emojiShortcodeSearchFn]);
+
   const emojiShortcodeCandidates = useMemo(
     () =>
-      emojiShortcodeState && !(isGroup && mentionState && mentionCandidates.length > 0)
-        ? searchEmojiShortcodes(emojiShortcodeState.query, recentEmojis, 8)
+      emojiShortcodeState &&
+      emojiShortcodeSearchFn &&
+      !(isGroup && mentionState && mentionCandidates.length > 0)
+        ? emojiShortcodeSearchFn(emojiShortcodeState.query, recentEmojis, 8)
         : [],
-    [emojiShortcodeState, isGroup, mentionState, mentionCandidates.length, recentEmojis]
+    [emojiShortcodeState, emojiShortcodeSearchFn, isGroup, mentionState, mentionCandidates.length, recentEmojis]
   );
 
   const revokePreviewUrl = (url: string | null) => {
@@ -278,9 +331,12 @@ export function MessageComposer({
     }
   };
 
-  const clearAttachment = () => {
+  const clearAttachment = (discardRemoteBlobs = true) => {
     for (const item of stagedAttachmentsRef.current) {
       revokePreviewUrl(item.previewUrl);
+      if (discardRemoteBlobs && item.pastedBlobId) {
+        void tauriClient.attachmentDiscardStagedPaste(item.pastedBlobId).catch(() => {});
+      }
     }
     setStagedAttachments([]);
   };
@@ -288,7 +344,12 @@ export function MessageComposer({
   const removeStagedAttachment = (id: string) => {
     setStagedAttachments((prev) => {
       const target = prev.find((item) => item.id === id);
-      if (target) revokePreviewUrl(target.previewUrl);
+      if (target) {
+        revokePreviewUrl(target.previewUrl);
+        if (target.pastedBlobId) {
+          void tauriClient.attachmentDiscardStagedPaste(target.pastedBlobId).catch(() => {});
+        }
+      }
       return prev.filter((item) => item.id !== id);
     });
   };
@@ -319,6 +380,15 @@ export function MessageComposer({
           if (p.error) {
             incoming.push({ error: `${p.file_name}: ${p.error}` });
           } else {
+            let width = p.width ?? null;
+            let height = p.height ?? null;
+            if (p.kind === "video" && (width == null || height == null) && p.preview_data_url) {
+              const probed = await probeVideoDimensionsFromUrl(p.preview_data_url);
+              if (probed) {
+                width = probed.width;
+                height = probed.height;
+              }
+            }
             incoming.push({
               item: {
                 id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -330,6 +400,8 @@ export function MessageComposer({
                 kind: p.kind,
                 previewUrl: p.preview_data_url,
                 isExecutable: p.is_executable,
+                width,
+                height,
               },
             });
           }
@@ -393,19 +465,22 @@ export function MessageComposer({
     };
   }, [stageFilePaths]);
 
-  const resizeTextarea = useCallback(() => {
+  const resizeTextarea = useCallback((shouldShrinkCheck = false) => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.overflowY = "hidden";
-    el.style.height = "auto";
-    const borderY = el.offsetHeight - el.clientHeight;
-    const nextHeight = el.scrollHeight + borderY;
-    el.style.height = `${Math.min(nextHeight, 120)}px`;
-    el.style.overflowY = nextHeight > 120 ? "auto" : "hidden";
+    resizeCancelRef.current?.();
+    resizeCancelRef.current = scheduleTextareaResize(
+      el,
+      lastTextareaHeightRef,
+      window.requestAnimationFrame.bind(window),
+      window.cancelAnimationFrame.bind(window),
+      120,
+      shouldShrinkCheck
+    );
   }, []);
 
   useEffect(() => {
-    resizeTextarea();
+    resizeTextarea(true);
   }, [resizeTextarea]);
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -423,14 +498,13 @@ export function MessageComposer({
         continue;
       }
       try {
-        const buffer = await result.file.arrayBuffer();
-        if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
-          incoming.push({ error: "Attachment exceeds the 50 MB limit." });
-          continue;
-        }
         const uniqueName = disambiguateAttachmentFileName(result.fileName, takenNames);
         takenNames.add(uniqueName);
-        const bytes_base64 = encodeBytesToBase64(new Uint8Array(buffer));
+        const staged = await stagePastedImageViaIpc(result.file, uniqueName, result.mimeType);
+        if (!mountedRef.current) {
+          void tauriClient.attachmentDiscardStagedPaste(staged.pastedBlobId).catch(() => {});
+          return;
+        }
         const previewUrl =
           typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
             ? URL.createObjectURL(result.file)
@@ -439,25 +513,31 @@ export function MessageComposer({
           item: {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             source: "pasted",
-            pasted: {
-              file_name: uniqueName,
-              mime_type: result.mimeType,
-              bytes_base64,
-            },
-            fileName: uniqueName,
-            mimeType: result.mimeType,
-            sizeBytes: buffer.byteLength,
-            kind: "image",
+            pastedBlobId: staged.pastedBlobId,
+            fileName: staged.fileName,
+            mimeType: staged.mimeType,
+            sizeBytes: staged.sizeBytes,
+            kind: staged.kind,
             previewUrl,
-            isExecutable: false,
+            isExecutable: staged.isExecutable,
+            width: staged.width,
+            height: staged.height,
           },
         });
-      } catch {
-        incoming.push({ error: "Unable to read pasted image." });
+      } catch (err) {
+        incoming.push({ error: extractErrorMessage(err) || "Unable to read pasted image." });
       }
     }
 
-    if (!mountedRef.current) return;
+    if (!mountedRef.current) {
+      for (const entry of incoming) {
+        if (entry.item?.pastedBlobId) {
+          void tauriClient.attachmentDiscardStagedPaste(entry.item.pastedBlobId).catch(() => {});
+        }
+        revokePreviewUrl(entry.item?.previewUrl ?? null);
+      }
+      return;
+    }
     const { items, errors } = stageAttachmentBatch(stagedAttachmentsRef.current, incoming);
     setStagedAttachments(items);
     if (errors.length > 0) {
@@ -466,15 +546,20 @@ export function MessageComposer({
   };
 
   const handleTextChange = (val: string, cursor: number = val.length) => {
+    const shrank = val.length < latestTextRef.current.length;
     latestTextRef.current = val;
     setText(val);
     scheduleDraftSync(val);
-    resizeTextarea();
+    resizeTextarea(shrank);
     const now = Date.now();
-    if (val.trim().length > 0 && now - lastTypingPingRef.current > 2000) {
-      lastTypingPingRef.current = now;
-      onTypingChange(true);
-    } else if (val.trim().length === 0) {
+    if (val.trim().length > 0) {
+      if (!isTypingSentRef.current || now - lastTypingPingRef.current > 2000) {
+        lastTypingPingRef.current = now;
+        isTypingSentRef.current = true;
+        onTypingChange(true);
+      }
+    } else if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
       onTypingChange(false);
     }
     const nextMention = detectMentionQuery(val, cursor);
@@ -545,8 +630,12 @@ export function MessageComposer({
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
         textareaRef.current.style.overflowY = "hidden";
+        lastTextareaHeightRef.current = 0;
       }
-      onTypingChange(false);
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onTypingChange(false);
+      }
       flushDraftNow("");
       setMentionState(null);
       setEmojiShortcodeState(null);
@@ -589,9 +678,13 @@ export function MessageComposer({
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
         textareaRef.current.style.overflowY = "hidden";
+        lastTextareaHeightRef.current = 0;
       }
-      clearAttachment();
-      onTypingChange(false);
+      clearAttachment(false);
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onTypingChange(false);
+      }
       flushDraftNow("");
       setMentionState(null);
       setEmojiShortcodeState(null);
@@ -866,7 +959,7 @@ export function MessageComposer({
             </span>
             <button
               type="button"
-              onClick={clearAttachment}
+              onClick={() => clearAttachment(true)}
               className="hover:text-[var(--text-primary)] transition-colors"
             >
               Clear all
@@ -1079,11 +1172,13 @@ export function MessageComposer({
           </button>
           {showEmojiPicker && (
             <div ref={emojiPickerRef} className="absolute bottom-full left-0 mb-2 z-20">
-              <EmojiPickerPopover
-                onSelect={handleEmojiPick}
-                onClose={() => setShowEmojiPicker(false)}
-                align="left"
-              />
+              <Suspense fallback={null}>
+                <EmojiPickerPopover
+                  onSelect={handleEmojiPick}
+                  onClose={() => setShowEmojiPicker(false)}
+                  align="left"
+                />
+              </Suspense>
             </div>
           )}
         </div>
@@ -1173,14 +1268,16 @@ export function MessageComposer({
                 >
                   Reset to 👍
                 </button>
-                <EmojiPickerPopover
-                  onSelect={(emoji) => {
-                    setShowQuickSendCustomizer(false);
-                    void onChangeQuickSendEmoji(emoji);
-                  }}
-                  onClose={() => setShowQuickSendCustomizer(false)}
-                  align="right"
-                />
+                <Suspense fallback={null}>
+                  <EmojiPickerPopover
+                    onSelect={(emoji) => {
+                      setShowQuickSendCustomizer(false);
+                      void onChangeQuickSendEmoji(emoji);
+                    }}
+                    onClose={() => setShowQuickSendCustomizer(false)}
+                    align="right"
+                  />
+                </Suspense>
               </div>
             )}
             <button

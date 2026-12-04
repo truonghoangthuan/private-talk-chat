@@ -1,12 +1,15 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, X } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto } from "../../lib/types";
-import { extractSelectedMessageQuote } from "../../lib/composer";
+import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
 import { formatReactionTooltip, resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
-import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
+
+const EmojiPickerPopover = lazy(() =>
+  import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
+);
 import { formatDisappearingTimerLongLabel, formatRemainingExpiryLabel, formatSpoilerMediaLabel, maskSpoilersInText, messageMentionsAll } from "../../lib/formatting";
 import {
   formatAttachmentSize,
@@ -63,8 +66,137 @@ interface MessageBubbleProps {
   onCustomizeQuickReactions?: () => void;
   onVotePoll?: (messageId: string, optionIndices: number[]) => Promise<void>;
   onClosePoll?: (messageId: string) => Promise<void>;
+  isLiveArrival?: boolean;
+  expiryNowMs?: number;
   spoilerResetVersion?: number;
   contactNicknames?: Record<string, string>;
+}
+
+export interface BuildMessageContextMenuParams {
+  menuOpen: boolean;
+  isOwn: boolean;
+  message: MessageDto;
+  isBookmarked?: boolean;
+  isSelected?: boolean;
+  selectedQuote?: string | null;
+  copyText?: string | null;
+  hasReactionHandler?: boolean;
+  onReact?: () => void;
+  onReply?: (message: MessageDto, quotedText?: string | null) => void;
+  onQuoteReply?: () => void;
+  onCopy?: () => void;
+  onTogglePin?: (message: MessageDto) => Promise<void> | void;
+  onToggleBookmark?: (message: MessageDto) => Promise<void> | void;
+  onForwardMessage?: (message: MessageDto) => void;
+  onToggleSelect?: (messageId: string) => void;
+  onEditStart?: () => void;
+  onConfirmRemove?: () => void;
+}
+
+export function buildMessageContextMenuItems({
+  menuOpen,
+  isOwn,
+  message,
+  isBookmarked = false,
+  isSelected = false,
+  selectedQuote = null,
+  copyText = null,
+  hasReactionHandler = false,
+  onReact,
+  onReply,
+  onQuoteReply,
+  onCopy,
+  onTogglePin,
+  onToggleBookmark,
+  onForwardMessage,
+  onToggleSelect,
+  onEditStart,
+  onConfirmRemove,
+}: BuildMessageContextMenuParams): ContextMenuItem[] {
+  if (!menuOpen) return [];
+  const items: ContextMenuItem[] = [];
+  if (hasReactionHandler && onReact) {
+    items.push({
+      id: "react",
+      label: "Add reaction",
+      icon: <SmilePlus className="w-3.5 h-3.5" />,
+      onSelect: onReact,
+    });
+  }
+  if (onReply) {
+    items.push({
+      id: "reply",
+      label: "Reply",
+      icon: <Reply className="w-3.5 h-3.5" />,
+      onSelect: () => onReply(message),
+    });
+  }
+  if (selectedQuote && onQuoteReply) {
+    items.push({
+      id: "quote_reply",
+      label: "Quote & Reply",
+      icon: <Quote className="w-3.5 h-3.5" />,
+      onSelect: onQuoteReply,
+    });
+  }
+  if (copyText && onCopy) {
+    items.push({
+      id: "copy",
+      label: "Copy text",
+      icon: <Copy className="w-3.5 h-3.5" />,
+      onSelect: onCopy,
+    });
+  }
+  if (onTogglePin) {
+    items.push({
+      id: "pin",
+      label: message.is_pinned ? "Unpin message" : "Pin message",
+      icon: message.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />,
+      onSelect: () => void onTogglePin(message),
+    });
+  }
+  if (onToggleBookmark) {
+    items.push({
+      id: "bookmark",
+      label: isBookmarked ? "Unsave message" : "Save message",
+      icon: <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? "fill-current" : ""}`} />,
+      onSelect: () => void onToggleBookmark(message),
+    });
+  }
+  if (onForwardMessage && !message.poll) {
+    items.push({
+      id: "forward",
+      label: "Forward",
+      icon: <Forward className="w-3.5 h-3.5" />,
+      onSelect: () => onForwardMessage(message),
+    });
+  }
+  if (onToggleSelect) {
+    items.push({
+      id: "select",
+      label: isSelected ? "Deselect" : "Select",
+      icon: <Check className="w-3.5 h-3.5" />,
+      onSelect: () => onToggleSelect(message.id),
+    });
+  }
+  if (isOwn && message.text && !message.poll && onEditStart) {
+    items.push({
+      id: "edit",
+      label: "Edit message",
+      icon: <Pencil className="w-3.5 h-3.5" />,
+      onSelect: onEditStart,
+    });
+  }
+  if (isOwn && onConfirmRemove) {
+    items.push({
+      id: "remove",
+      label: "Remove message",
+      icon: <Trash2 className="w-3.5 h-3.5" />,
+      danger: true,
+      onSelect: onConfirmRemove,
+    });
+  }
+  return items;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -100,6 +232,8 @@ export const MessageBubble = memo(function MessageBubble({
   onCustomizeQuickReactions,
   onVotePoll,
   onClosePoll,
+  isLiveArrival = false,
+  expiryNowMs,
   spoilerResetVersion = 0,
   contactNicknames,
 }: MessageBubbleProps) {
@@ -123,8 +257,9 @@ export const MessageBubble = memo(function MessageBubble({
   const [confirmExecSave, setConfirmExecSave] = useState(false);
   const [fileSaveError, setFileSaveError] = useState<string | null>(null);
   const [selectedQuote, setSelectedQuote] = useState<string | null>(null);
-  const [expiryNowMs, setExpiryNowMs] = useState(() => Date.now());
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastEditHeightRef = useRef<number>(0);
+  const editResizeCancelRef = useRef<(() => void) | null>(null);
   const reactionPickerRef = useRef<HTMLDivElement | null>(null);
   const reactionTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -193,36 +328,41 @@ export const MessageBubble = memo(function MessageBubble({
     onAutoEditConsumed?.();
   }, [isAutoEdit, message.text, onAutoEditConsumed]);
 
-  const resizeEditTextarea = () => {
+  const resizeEditTextarea = (shouldShrinkCheck = false) => {
     const el = editTextareaRef.current;
     if (!el) return;
-    el.style.overflowY = "hidden";
-    el.style.height = "auto";
-    const borderY = el.offsetHeight - el.clientHeight;
-    const nextHeight = el.scrollHeight + borderY;
-    el.style.height = `${Math.min(nextHeight, 160)}px`;
-    el.style.overflowY = nextHeight > 160 ? "auto" : "hidden";
+    editResizeCancelRef.current?.();
+    editResizeCancelRef.current = scheduleTextareaResize(
+      el,
+      lastEditHeightRef,
+      window.requestAnimationFrame.bind(window),
+      window.cancelAnimationFrame.bind(window),
+      160,
+      shouldShrinkCheck
+    );
   };
 
   // Autosize once the textarea mounts (editing starts) so an existing
   // multi-line message doesn't open clipped to a single row.
   useEffect(() => {
-    if (editing) resizeEditTextarea();
+    if (editing) {
+      resizeEditTextarea(true);
+    } else {
+      lastEditHeightRef.current = 0;
+    }
+    return () => {
+      editResizeCancelRef.current?.();
+      editResizeCancelRef.current = null;
+    };
   }, [editing]);
 
-  useEffect(() => {
-    if (!message.expires_at) return;
-    setExpiryNowMs(Date.now());
-    const id = window.setInterval(() => setExpiryNowMs(Date.now()), 15_000);
-    return () => window.clearInterval(id);
-  }, [message.expires_at]);
-
+  const effectiveExpiryNowMs = expiryNowMs && expiryNowMs > 0 ? expiryNowMs : Date.now();
   const expiryLabel = useMemo(
     () =>
       message.expires_at
-        ? formatRemainingExpiryLabel(message.expires_at, new Date(expiryNowMs))
+        ? formatRemainingExpiryLabel(message.expires_at, new Date(effectiveExpiryNowMs))
         : null,
-    [message.expires_at, expiryNowMs]
+    [message.expires_at, effectiveExpiryNowMs]
   );
 
   const handleCopy = async () => {
@@ -334,7 +474,7 @@ export const MessageBubble = memo(function MessageBubble({
   if (message.is_removed || message.status === "removed") {
     return (
       <div className={`${spacingClass} flex flex-col ${isOwn ? "items-end" : "items-start"}`}>
-        <div className="px-3.5 py-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 backdrop-blur-xs text-xs italic text-[var(--text-muted)]">
+        <div className="px-3.5 py-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 text-xs italic text-[var(--text-muted)]">
           Message removed
         </div>
         <span className="mt-1 text-xs text-[var(--text-muted)]">
@@ -363,113 +503,40 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  const menuItems: ContextMenuItem[] = [
-    ...(onToggleReaction
-      ? [
-          {
-            id: "react",
-            label: "Add reaction",
-            icon: <SmilePlus className="w-3.5 h-3.5" />,
-            onSelect: () => {
-              setShowAllReactions(false);
-              setReactionPickerOpen(true);
-            },
-          },
-        ]
-      : []),
-    {
-      id: "reply",
-      label: "Reply",
-      icon: <Reply className="w-3.5 h-3.5" />,
-      onSelect: () => onReply(message),
-    },
-    ...(selectedQuote
-      ? [
-          {
-            id: "quote_reply",
-            label: "Quote & Reply",
-            icon: <Quote className="w-3.5 h-3.5" />,
-            onSelect: () => {
-              onReply(message, selectedQuote);
-              setSelectedQuote(null);
-              if (typeof window !== "undefined") {
-                window.getSelection()?.removeAllRanges();
-              }
-            },
-          },
-        ]
-      : []),
-    ...(copyText
-      ? [
-          {
-            id: "copy",
-            label: "Copy text",
-            icon: <Copy className="w-3.5 h-3.5" />,
-            onSelect: () => void handleCopy(),
-          },
-        ]
-      : []),
-    {
-      id: "pin",
-      label: message.is_pinned ? "Unpin message" : "Pin message",
-      icon: message.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />,
-      onSelect: () => void onTogglePin(message),
-    },
-    ...(onToggleBookmark
-      ? [
-          {
-            id: "bookmark",
-            label: isBookmarked ? "Unsave message" : "Save message",
-            icon: <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? "fill-current" : ""}`} />,
-            onSelect: () => void onToggleBookmark(message),
-          },
-        ]
-      : []),
-    ...(onForwardMessage && !message.poll
-      ? [
-          {
-            id: "forward",
-            label: "Forward",
-            icon: <Forward className="w-3.5 h-3.5" />,
-            onSelect: () => onForwardMessage(message),
-          },
-        ]
-      : []),
-    ...(onToggleSelect
-      ? [
-          {
-            id: "select",
-            label: isSelected ? "Deselect" : "Select",
-            icon: <Check className="w-3.5 h-3.5" />,
-            onSelect: () => onToggleSelect(message.id),
-          },
-        ]
-      : []),
-    ...(isOwn && message.text && !message.poll
-      ? [
-          {
-            id: "edit",
-            label: "Edit message",
-            icon: <Pencil className="w-3.5 h-3.5" />,
-            onSelect: () => {
-              setDraftText(message.text || "");
-              setEditing(true);
-            },
-          },
-        ]
-      : []),
-    ...(isOwn
-      ? [
-          {
-            id: "remove",
-            label: "Remove message",
-            icon: <Trash2 className="w-3.5 h-3.5" />,
-            danger: true,
-            onSelect: () => setConfirmingRemove(true),
-          },
-        ]
-      : []),
-  ];
+  const menuItems: ContextMenuItem[] = menuPos
+    ? buildMessageContextMenuItems({
+        menuOpen: true,
+        isOwn,
+        message,
+        isBookmarked,
+        isSelected,
+        selectedQuote,
+        copyText,
+        hasReactionHandler: Boolean(onToggleReaction),
+        onReact: () => {
+          setShowAllReactions(false);
+          setReactionPickerOpen(true);
+        },
+        onReply,
+        onQuoteReply: () => {
+          onReply(message, selectedQuote);
+          setSelectedQuote(null);
+          if (typeof window !== "undefined") {
+            window.getSelection()?.removeAllRanges();
+          }
+        },
+        onCopy: () => void handleCopy(),
+        onTogglePin,
+        onToggleBookmark,
+        onForwardMessage,
+        onToggleSelect,
+        onEditStart: () => {
+          setDraftText(message.text || "");
+          setEditing(true);
+        },
+        onConfirmRemove: () => setConfirmingRemove(true),
+      })
+    : [];
 
   const isOutbox = Boolean(message.outboxStatus);
   const deliveryState = resolveMessageDeliveryState(message, isOwn);
@@ -527,7 +594,7 @@ export const MessageBubble = memo(function MessageBubble({
         refreshSelectionQuote();
         setMenuPos({ x: e.clientX, y: e.clientY });
       }}
-      className={`relative ${spacingClass} timeline-message-row animate-message-in group flex flex-col focus:outline-none ${isOwn ? "items-end" : "items-start"}`}
+      className={`relative ${spacingClass} timeline-message-row ${isLiveArrival ? "animate-message-in " : ""}group flex flex-col focus:outline-none ${isOwn ? "items-end" : "items-start"}`}
     >
       {selectedQuote && (
         <div
@@ -572,12 +639,13 @@ export const MessageBubble = memo(function MessageBubble({
           <div className="w-7 shrink-0 flex justify-center">
             {!isGroupedWithNext &&
               (message.sender_avatar_url && !senderAvatarFailed ? (
-                <img
-                  src={message.sender_avatar_url}
-                  alt=""
-                  onError={() => setSenderAvatarFailed(true)}
-                  className="w-7 h-7 rounded-full object-cover"
-                />
+                  <img
+                    src={message.sender_avatar_url}
+                    alt=""
+                    decoding="async"
+                    onError={() => setSenderAvatarFailed(true)}
+                    className="w-7 h-7 rounded-full object-cover"
+                  />
               ) : (
                 <div
                   aria-hidden="true"
@@ -738,8 +806,9 @@ export const MessageBubble = memo(function MessageBubble({
                 ref={editTextareaRef}
                 value={draftText}
                 onChange={(e) => {
-                  setDraftText(e.target.value);
-                  resizeEditTextarea();
+                  const next = e.target.value;
+                  setDraftText(next);
+                  resizeEditTextarea(next.length < draftText.length);
                 }}
                 onKeyDown={handleEditKeyDown}
                 autoFocus
@@ -1197,14 +1266,16 @@ export const MessageBubble = memo(function MessageBubble({
             className="fixed z-50"
           >
             {showAllReactions ? (
-              <EmojiPickerPopover
-                onSelect={(emoji) => {
-                  setReactionPickerOpen(false);
-                  void onToggleReaction(message.id, emoji);
-                }}
-                onClose={() => setReactionPickerOpen(false)}
-                align={isOwn ? "right" : "left"}
-              />
+              <Suspense fallback={null}>
+                <EmojiPickerPopover
+                  onSelect={(emoji) => {
+                    setReactionPickerOpen(false);
+                    void onToggleReaction(message.id, emoji);
+                  }}
+                  onClose={() => setReactionPickerOpen(false)}
+                  align={isOwn ? "right" : "left"}
+                />
+              </Suspense>
             ) : (
               <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs">
                 {resolveQuickReactionEmojis(quickReactionEmojis).map((emoji) => (
@@ -1379,6 +1450,7 @@ export const MessageBubble = memo(function MessageBubble({
                     key={s.user_id}
                     src={s.avatar_url}
                     alt={seenName}
+                    decoding="async"
                     onError={() =>
                       setFailedSeenAvatars((prev) => {
                         const url = s.avatar_url!;

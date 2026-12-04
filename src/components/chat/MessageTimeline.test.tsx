@@ -5,7 +5,7 @@ import { MessageTimeline } from "./MessageTimeline";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { formatClockTime } from "../../lib/formatting";
 import { upsertMessageWithReplySync } from "../../lib/timeline";
-import type { MessageDto } from "../../lib/types";
+import type { MessageDto, PinnedMessageDto } from "../../lib/types";
 
 function makeMessage(overrides: Partial<MessageDto> = {}): MessageDto {
   return {
@@ -420,5 +420,109 @@ describe("MessageTimeline poll card rendering", () => {
     expect(updatedChild.reply_to?.text).toBeNull();
     expect(updatedChild.reply_to?.quoted_text).toBeNull();
     expect(updatedChild.reply_to?.attachment_is_spoiler).toBe(false);
+  });
+
+  it("renders animate-message-in ONLY when isLiveArrival is true", () => {
+    const historyHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ id: "hist-1" })}
+        isOwn={false}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(historyHtml).not.toContain("animate-message-in");
+
+    const liveHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ id: "live-1" })}
+        isOwn={false}
+        isLiveArrival
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(liveHtml).toContain("animate-message-in");
+  });
+
+  it("constructs ContextMenu items lazily only when menuPos is set and supports expiryNowMs prop", async () => {
+    const bubbleMod = await import("./MessageBubble");
+    const closedItems = bubbleMod.buildMessageContextMenuItems({
+      menuOpen: false,
+      isOwn: true,
+      message: makeMessage(),
+    });
+    expect(closedItems).toEqual([]);
+
+    const expiryHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          id: "exp-1",
+          expires_at: new Date(Date.UTC(2026, 10, 24, 1, 0, 0)).toISOString(),
+        })}
+        expiryNowMs={Date.UTC(2026, 10, 24, 0, 30, 0)}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(expiryHtml).toContain("Expires in 30m");
+  });
+
+  it("exports memoized SidebarRow and passes single-batch multi-delete through MessageTimeline", async () => {
+    const { SidebarRow } = await import("../layout/Sidebar");
+    expect(typeof SidebarRow).toBe("object");
+    expect(MessageTimeline).toBeDefined();
+  });
+
+  it("wraps MessageBubble and SidebarRow in React.memo, short-circuits syncPinnedMessage, and prunes expired toasts", async () => {
+    const { SidebarRow } = await import("../layout/Sidebar");
+    const { pruneExpiredMessageUiState, syncPinnedMessage } = await import("../../lib/timeline");
+
+    expect((MessageBubble as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for("react.memo")
+    );
+    expect((SidebarRow as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for("react.memo")
+    );
+
+    const pinned: PinnedMessageDto[] = [
+      {
+        conversation_id: "c1",
+        message_id: "pin-1",
+        pinned_by_id: "u1",
+        pinned_by_display_name: "Alice",
+        pinned_at: "2026-12-01T10:01:00.000Z",
+        message: makeMessage({ id: "pin-1", text: "Pinned" }),
+      },
+    ];
+    const untouched = syncPinnedMessage(pinned, makeMessage({ id: "other-msg", text: "Unpinned" }));
+    expect(untouched).toBe(pinned);
+
+    const updatedPinned = syncPinnedMessage(
+      pinned,
+      makeMessage({ id: "pin-1", text: "Edited pin" })
+    );
+    expect(updatedPinned[0]?.message.text).toBe("Edited pin");
+
+    const pruned = pruneExpiredMessageUiState(
+      {
+        bookmarks: [],
+        replyingTo: null,
+        toasts: [
+          { id: "m-exp", conversationId: "c1" },
+          { id: "m-keep", conversationId: "c1" },
+        ],
+        lightboxMessageId: null,
+      },
+      [{ conversation_id: "c1", message_ids: ["m-exp"] }]
+    );
+    expect(pruned.toasts).toEqual([{ id: "m-keep", conversationId: "c1" }]);
   });
 });

@@ -285,7 +285,7 @@ pub async fn message_unpin<R: Runtime>(
         Uuid::parse_str(&conversation_id),
         Uuid::parse_str(&message_id),
     ) {
-        if let Ok(dto) = fetch_and_decrypt_single_message(&state, cid, mid).await {
+        if let Ok(dto) = fetch_and_decrypt_single_message(&state, cid, mid, false).await {
             let _ = app.emit("realtime:message_upsert", &dto);
         }
     }

@@ -452,17 +452,31 @@ export function applyMessageUpsertToConversations(
     !alreadyCounted &&
     isStrictlyNewer;
 
+  const nextLatestPreview = isLatestOrNewer ? nextPreview : target.latest_preview;
+  const nextLatestTimestamp = isLatestOrNewer ? msg.created_at : target.latest_timestamp;
+  const nextUpdatedAt =
+    msg.created_at > target.updated_at ? msg.created_at : target.updated_at;
+  const nextUnreadCount = shouldIncrementUnread
+    ? target.unread_count + 1
+    : msg.conversation_id === selectedConversationId && msg.sender_id !== currentUserId
+    ? 0
+    : target.unread_count;
+
+  if (
+    nextLatestPreview === target.latest_preview &&
+    nextLatestTimestamp === target.latest_timestamp &&
+    nextUpdatedAt === target.updated_at &&
+    nextUnreadCount === target.unread_count
+  ) {
+    return { next: conversations, found: true, incrementedUnread: false };
+  }
+
   const updated: ConversationDto = {
     ...target,
-    latest_preview: isLatestOrNewer ? nextPreview : target.latest_preview,
-    latest_timestamp: isLatestOrNewer ? msg.created_at : target.latest_timestamp,
-    updated_at:
-      msg.created_at > target.updated_at ? msg.created_at : target.updated_at,
-    unread_count: shouldIncrementUnread
-      ? target.unread_count + 1
-      : msg.conversation_id === selectedConversationId && msg.sender_id !== currentUserId
-      ? 0
-      : target.unread_count,
+    latest_preview: nextLatestPreview,
+    latest_timestamp: nextLatestTimestamp,
+    updated_at: nextUpdatedAt,
+    unread_count: nextUnreadCount,
   };
 
   const next = [...conversations];

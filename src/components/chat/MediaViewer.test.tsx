@@ -271,4 +271,43 @@ describe("MediaLightbox & gallery helpers", () => {
     expect(fallbackSpoilerLightboxHtml).toContain("Spoiler · Click to view");
     expect(fallbackSpoilerLightboxHtml).not.toContain('alt="fallback-secret.png"');
   });
+
+  it("reserves exact aspect-ratio when width/height exist, falls back to bounded aspect-[4/3] on legacy media, and sets decoding=async", () => {
+    initialState.mockImplementation((v: unknown) => v);
+    const sizedHtml = renderToStaticMarkup(
+      <MediaViewer
+        conversationId="c1"
+        messageId="m-sized"
+        attachment={{
+          mime_type: "image/png",
+          file_name: "sized.png",
+          size_bytes: 4096,
+          kind: "image",
+          is_executable: false,
+          width: 1600,
+          height: 900,
+          media_url: "/sized.png",
+        }}
+      />,
+    );
+    expect(sizedHtml).toContain("aspect-ratio:1600 / 900");
+    expect(sizedHtml).toContain('decoding="async"');
+
+    const legacyHtml = renderToStaticMarkup(
+      <MediaViewer
+        conversationId="c1"
+        messageId="m-legacy"
+        attachment={{
+          mime_type: "image/png",
+          file_name: "legacy.png",
+          size_bytes: 2048,
+          kind: "image",
+          is_executable: false,
+          media_url: "/legacy.png",
+        }}
+      />,
+    );
+    expect(legacyHtml).toContain("aspect-[4/3]");
+    expect(legacyHtml).toContain('decoding="async"');
+  });
 });

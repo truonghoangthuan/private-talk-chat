@@ -19,6 +19,93 @@ use crate::commands::{
 
 use super::{ensure_group_rekeyed_for_send, preload_conversation_epochs};
 
+pub(super) fn aggregate_reaction_rows(
+    conversation_id: Uuid,
+    current_user_id: Uuid,
+    rows: &[MessageReactionRow],
+    profiles: &HashMap<Uuid, crate::supabase::ProfileRow>,
+    epoch_keys: &HashMap<i32, [u8; 32]>,
+) -> HashMap<Uuid, Vec<ReactionSummaryDto>> {
+    // Aggregate per (message_id, emoji) -> (count, reacted_by_me, reactors_by_user_id)
+    let mut by_msg: HashMap<Uuid, HashMap<String, (u32, bool, HashMap<Uuid, String>)>> =
+        HashMap::new();
+    for row in rows {
+        let Some(epoch_key) = epoch_keys.get(&row.epoch) else {
+            continue;
+        };
+        let Some(profile) = profiles.get(&row.user_id) else {
+            continue;
+        };
+        let Ok(pub_sign): Result<[u8; 32], _> = profile.public_sign_key.as_slice().try_into() else {
+            continue;
+        };
+        let Ok(env) = verify_and_decrypt_reaction(
+            conversation_id,
+            row.message_id,
+            row.user_id,
+            row.epoch,
+            epoch_key,
+            &pub_sign,
+            &row.nonce,
+            &row.ciphertext,
+            &row.signature,
+        ) else {
+            continue;
+        };
+        let counts = by_msg.entry(row.message_id).or_default();
+        let is_me = row.user_id == current_user_id;
+        for emoji in env.emojis {
+            let entry = counts
+                .entry(emoji)
+                .or_insert_with(|| (0, false, HashMap::new()));
+            if !entry.2.contains_key(&row.user_id) {
+                entry.0 += 1;
+                entry.2.insert(row.user_id, profile.display_name.clone());
+            }
+            if is_me {
+                entry.1 = true;
+            }
+        }
+    }
+
+    let mut out = HashMap::new();
+    let my_id_str = current_user_id.to_string();
+    for (msg_id, counts) in by_msg {
+        let mut keyed: Vec<(usize, ReactionSummaryDto)> = counts
+            .into_iter()
+            .filter_map(|(emoji, (count, reacted_by_me, reactor_map))| {
+                let cat_idx = reaction_emoji_index(&emoji)?;
+                let mut reactors: Vec<ReactionReactorDto> = reactor_map
+                    .into_iter()
+                    .map(|(uid, display_name)| ReactionReactorDto {
+                        user_id: uid.to_string(),
+                        display_name,
+                    })
+                    .collect();
+                reactors.sort_by(|a, b| {
+                    let a_me = a.user_id == my_id_str;
+                    let b_me = b.user_id == my_id_str;
+                    b_me.cmp(&a_me)
+                        .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+                        .then_with(|| a.user_id.cmp(&b.user_id))
+                });
+                Some((
+                    cat_idx,
+                    ReactionSummaryDto {
+                        emoji,
+                        count,
+                        reacted_by_me,
+                        reactors,
+                    },
+                ))
+            })
+            .collect();
+        keyed.sort_by_key(|(idx, _)| *idx);
+        out.insert(msg_id, keyed.into_iter().map(|(_, dto)| dto).collect());
+    }
+    out
+}
+
 pub async fn hydrate_reactions_for_messages(
     state: &AppState,
     sess: &DpapiProtectedSession,
@@ -54,84 +141,13 @@ pub async fn hydrate_reactions_for_messages(
         preload_conversation_epochs(state, sess, conversation_id, &epochs),
     )?;
 
-    // Aggregate per (message_id, emoji) -> (count, reacted_by_me, reactors_by_user_id)
-    let mut by_msg: HashMap<Uuid, HashMap<String, (u32, bool, HashMap<Uuid, String>)>> =
-        HashMap::new();
-    for row in rows {
-        let Some(epoch_key) = epoch_keys.get(&row.epoch) else {
-            continue;
-        };
-        let Some(profile) = profiles.get(&row.user_id) else {
-            continue;
-        };
-        let Ok(pub_sign): Result<[u8; 32], _> = profile.public_sign_key.as_slice().try_into() else {
-            continue;
-        };
-        let Ok(env) = verify_and_decrypt_reaction(
-            conversation_id,
-            row.message_id,
-            row.user_id,
-            row.epoch,
-            epoch_key,
-            &pub_sign,
-            &row.nonce,
-            &row.ciphertext,
-            &row.signature,
-        ) else {
-            continue;
-        };
-        let counts = by_msg.entry(row.message_id).or_default();
-        let is_me = row.user_id == sess.user_id;
-        for emoji in env.emojis {
-            let entry = counts
-                .entry(emoji)
-                .or_insert_with(|| (0, false, HashMap::new()));
-            if !entry.2.contains_key(&row.user_id) {
-                entry.0 += 1;
-                entry.2.insert(row.user_id, profile.display_name.clone());
-            }
-            if is_me {
-                entry.1 = true;
-            }
-        }
-    }
-
-    let mut out = HashMap::new();
-    for (msg_id, counts) in by_msg {
-        let mut keyed: Vec<(usize, ReactionSummaryDto)> = counts
-            .into_iter()
-            .filter_map(|(emoji, (count, reacted_by_me, reactor_map))| {
-                let cat_idx = reaction_emoji_index(&emoji)?;
-                let mut reactors: Vec<ReactionReactorDto> = reactor_map
-                    .into_iter()
-                    .map(|(uid, display_name)| ReactionReactorDto {
-                        user_id: uid.to_string(),
-                        display_name,
-                    })
-                    .collect();
-                let my_id_str = sess.user_id.to_string();
-                reactors.sort_by(|a, b| {
-                    let a_me = a.user_id == my_id_str;
-                    let b_me = b.user_id == my_id_str;
-                    b_me.cmp(&a_me)
-                        .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
-                        .then_with(|| a.user_id.cmp(&b.user_id))
-                });
-                Some((
-                    cat_idx,
-                    ReactionSummaryDto {
-                        emoji,
-                        count,
-                        reacted_by_me,
-                        reactors,
-                    },
-                ))
-            })
-            .collect();
-        keyed.sort_by_key(|(idx, _)| *idx);
-        out.insert(msg_id, keyed.into_iter().map(|(_, dto)| dto).collect());
-    }
-    Ok(out)
+    Ok(aggregate_reaction_rows(
+        conversation_id,
+        sess.user_id,
+        &rows,
+        &profiles,
+        &epoch_keys,
+    ))
 }
 
 pub async fn hydrate_reactions_for_message(
@@ -163,27 +179,21 @@ pub async fn message_toggle_reaction_core(
         .map_err(|_| AppError::new("INVALID_ID", "Invalid message ID"))?;
     let sess = state.ensure_active_session().await?;
 
-    let conv = state
-        .supabase
-        .get_conversation_by_id(&sess.supabase_access_token, cid)
-        .await?;
-    let members = state
-        .supabase
-        .list_conversation_members(&sess.supabase_access_token, cid)
-        .await?;
-    if !members.iter().any(|m| m.user_id == sess.user_id) {
-        return Err(AppError::new(
-            "FORBIDDEN",
-            "You are not a member of this conversation.",
-        ));
-    }
+    let mids = [mid];
+    let (conv, msg_rows, mut existing_rows) = tokio::try_join!(
+        state
+            .supabase
+            .get_conversation_by_id(&sess.supabase_access_token, cid),
+        state
+            .supabase
+            .get_messages_by_ids(&sess.supabase_access_token, &mids),
+        state
+            .supabase
+            .list_reactions_for_messages(&sess.supabase_access_token, cid, &mids),
+    )?;
 
     let (active_epoch, active_epoch_key) = ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
 
-    let msg_rows = state
-        .supabase
-        .get_messages_by_ids(&sess.supabase_access_token, &[mid])
-        .await?;
     let target_msg = msg_rows
         .into_iter()
         .find(|m| m.id == mid && m.conversation_id == cid)
@@ -231,57 +241,51 @@ pub async fn message_toggle_reaction_core(
         ));
     }
 
-    let existing_rows = state
-        .supabase
-        .list_reactions_for_messages(&sess.supabase_access_token, cid, &[mid])
-        .await?;
     let mut distinct_emojis: HashSet<String> = HashSet::new();
     let mut my_emojis: Vec<String> = Vec::new();
+    let mut user_ids_set: HashSet<Uuid> = HashSet::new();
+    user_ids_set.insert(sess.user_id);
+    let mut needed_epochs_set: HashSet<i32> = HashSet::new();
+    needed_epochs_set.insert(active_epoch);
+    for r in &existing_rows {
+        user_ids_set.insert(r.user_id);
+        needed_epochs_set.insert(r.epoch);
+    }
+    let user_ids: Vec<Uuid> = user_ids_set.into_iter().collect();
+    let needed_epochs: Vec<i32> = needed_epochs_set.into_iter().collect();
 
-    if !existing_rows.is_empty() {
-        let user_ids: Vec<Uuid> = existing_rows
-            .iter()
-            .map(|r| r.user_id)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let needed_epochs: Vec<i32> = existing_rows
-            .iter()
-            .map(|r| r.epoch)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let (profs, epoch_keys) = tokio::try_join!(
-            get_profiles_cached(state, &sess.supabase_access_token, &user_ids),
-            preload_conversation_epochs(state, &sess, cid, &needed_epochs),
-        )?;
-        for row in existing_rows {
-            let Some(ep_key) = epoch_keys.get(&row.epoch) else {
-                continue;
-            };
-            let Some(prof) = profs.get(&row.user_id) else {
-                continue;
-            };
-            let Ok(pub_k): Result<[u8; 32], _> = prof.public_sign_key.as_slice().try_into() else {
-                continue;
-            };
-            if let Ok(env) = verify_and_decrypt_reaction(
-                cid,
-                mid,
-                row.user_id,
-                row.epoch,
-                &ep_key,
-                &pub_k,
-                &row.nonce,
-                &row.ciphertext,
-                &row.signature,
-            ) {
-                for e in &env.emojis {
-                    distinct_emojis.insert(e.clone());
-                }
-                if row.user_id == sess.user_id {
-                    my_emojis = env.emojis;
-                }
+    let (profs, mut epoch_keys) = tokio::try_join!(
+        get_profiles_cached(state, &sess.supabase_access_token, &user_ids),
+        preload_conversation_epochs(state, &sess, cid, &needed_epochs),
+    )?;
+    epoch_keys.entry(active_epoch).or_insert(active_epoch_key);
+
+    for row in &existing_rows {
+        let Some(ep_key) = epoch_keys.get(&row.epoch) else {
+            continue;
+        };
+        let Some(prof) = profs.get(&row.user_id) else {
+            continue;
+        };
+        let Ok(pub_k): Result<[u8; 32], _> = prof.public_sign_key.as_slice().try_into() else {
+            continue;
+        };
+        if let Ok(env) = verify_and_decrypt_reaction(
+            cid,
+            mid,
+            row.user_id,
+            row.epoch,
+            ep_key,
+            &pub_k,
+            &row.nonce,
+            &row.ciphertext,
+            &row.signature,
+        ) {
+            for e in &env.emojis {
+                distinct_emojis.insert(e.clone());
+            }
+            if row.user_id == sess.user_id {
+                my_emojis = env.emojis;
             }
         }
     }
@@ -298,6 +302,7 @@ pub async fn message_toggle_reaction_core(
         my_emojis.push(emoji.to_string());
     }
 
+    existing_rows.retain(|r| r.user_id != sess.user_id);
     if my_emojis.is_empty() {
         state
             .supabase
@@ -328,9 +333,12 @@ pub async fn message_toggle_reaction_core(
             .supabase
             .upsert_message_reaction(&sess.supabase_access_token, &row)
             .await?;
+        existing_rows.push(row);
     }
 
-    hydrate_reactions_for_message(state, &sess, cid, mid).await
+    let mut aggregated =
+        aggregate_reaction_rows(cid, sess.user_id, &existing_rows, &profs, &epoch_keys);
+    Ok(aggregated.remove(&mid).unwrap_or_default())
 }
 
 #[tauri::command]

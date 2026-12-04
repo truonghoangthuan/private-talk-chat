@@ -154,13 +154,21 @@ impl SupabaseClient {
         if let Some(cfg) = &self.config {
             let resp = self
                 .http
-                .get(format!("{}/rest/v1/conversations?order=updated_at.desc", cfg.url))
+                .post(format!("{}/rest/v1/rpc/list_conversations_for_user", cfg.url))
                 .header("apikey", &cfg.anon_key)
                 .bearer_auth(access_token)
+                .json(&serde_json::json!({}))
                 .send()
                 .await
                 .map_err(|_| SupabaseError::NetworkError)?;
             if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
                 return Err(SupabaseError::InvalidResponse);
             }
             let rows: Vec<RemoteConversationDto> = resp
@@ -183,7 +191,7 @@ impl SupabaseClient {
             .filter(|c| my_conv_ids.contains(&c.id))
             .cloned()
             .collect();
-        convs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        convs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
         Ok(convs)
     }
 
@@ -489,6 +497,9 @@ impl SupabaseClient {
             store.messages.retain(|m| m.conversation_id != conversation_id);
             store.reads.retain(|r| r.conversation_id != conversation_id);
             store.pinned_messages.retain(|p| p.conversation_id != conversation_id);
+            store.reactions.retain(|r| r.conversation_id != conversation_id);
+            store.poll_votes.retain(|v| v.conversation_id != conversation_id);
+            store.poll_closures.retain(|c| c.conversation_id != conversation_id);
             return Ok(());
         }
 

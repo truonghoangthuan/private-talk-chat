@@ -123,10 +123,17 @@ pub async fn reconcile_expired_timed_mutes(
     user_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<bool, AppError> {
+    let has_expired = state
+        .inspect_session(|s| s.user_id == user_id && s.timed_mutes.values().any(|e| now >= e.muted_until))
+        .unwrap_or(false);
+    if !has_expired {
+        return Ok(false);
+    }
+
     let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let changed_ref = std::sync::Arc::clone(&changed);
     let updated = state
-        .mutate_session_for_user(user_id, move |cur| {
+        .mutate_session_if_dirty(user_id, move |cur| {
             let expired_cids: Vec<(Uuid, ConversationAlertMode)> = cur
                 .timed_mutes
                 .iter()
@@ -134,7 +141,7 @@ pub async fn reconcile_expired_timed_mutes(
                 .map(|(cid, entry)| (*cid, entry.previous_mode))
                 .collect();
             if expired_cids.is_empty() {
-                return;
+                return false;
             }
             changed_ref.store(true, Ordering::SeqCst);
             for (cid, prev_mode) in expired_cids {
@@ -146,6 +153,7 @@ pub async fn reconcile_expired_timed_mutes(
                 .iter()
                 .filter_map(|(cid, m)| (*m == ConversationAlertMode::Muted).then_some(*cid))
                 .collect();
+            true
         })
         .await?;
 
@@ -316,9 +324,15 @@ pub async fn preferences_update_extended_core(
                     .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
             }
             state
-                .mutate_session_for_user(sess.user_id, move |cur| {
+                .mutate_session_if_dirty(sess.user_id, move |cur| {
+                    if cur.conversation_alert_modes == parsed_modes
+                        && cur.muted_conversation_ids == parsed_muted
+                    {
+                        return false;
+                    }
                     cur.conversation_alert_modes = parsed_modes;
                     cur.muted_conversation_ids = parsed_muted;
+                    true
                 })
                 .await?;
         }
@@ -333,16 +347,24 @@ pub async fn preferences_update_extended_core(
         }
         if let Ok(sess) = state.active_session() {
             let updated_session = state
-                .mutate_session_for_user(sess.user_id, move |cur| {
-                    cur.muted_conversation_ids = parsed_muted.clone();
-                    for (_, m) in cur.conversation_alert_modes.iter_mut() {
+                .mutate_session_if_dirty(sess.user_id, move |cur| {
+                    let mut next_modes = cur.conversation_alert_modes.clone();
+                    for (_, m) in next_modes.iter_mut() {
                         if *m == ConversationAlertMode::Muted {
                             *m = ConversationAlertMode::All;
                         }
                     }
-                    for cid in parsed_muted {
-                        cur.conversation_alert_modes.insert(cid, ConversationAlertMode::Muted);
+                    for cid in &parsed_muted {
+                        next_modes.insert(*cid, ConversationAlertMode::Muted);
                     }
+                    if cur.muted_conversation_ids == parsed_muted
+                        && cur.conversation_alert_modes == next_modes
+                    {
+                        return false;
+                    }
+                    cur.muted_conversation_ids = parsed_muted;
+                    cur.conversation_alert_modes = next_modes;
+                    true
                 })
                 .await?;
             if let Some(s) = updated_session {
@@ -380,13 +402,21 @@ pub async fn preferences_update_extended_core(
                     .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
             }
             state
-                .mutate_session_for_user(sess.user_id, move |cur| {
+                .mutate_session_if_dirty(sess.user_id, move |cur| {
+                    let mut dirty = false;
                     if let Some(arch) = parsed_archived {
-                        cur.archived_conversation_ids = arch;
+                        if cur.archived_conversation_ids != arch {
+                            cur.archived_conversation_ids = arch;
+                            dirty = true;
+                        }
                     }
                     if let Some(tm) = parsed_timed_mutes {
-                        cur.timed_mutes = tm;
+                        if cur.timed_mutes != tm {
+                            cur.timed_mutes = tm;
+                            dirty = true;
+                        }
                     }
+                    dirty
                 })
                 .await?;
         }
@@ -630,21 +660,25 @@ pub async fn conversation_quick_emoji_set_core(
     }
 
     let updated = state
-        .mutate_session_for_user(sess.user_id, move |cur| {
+        .mutate_session_if_dirty(sess.user_id, move |cur| {
             match cleaned {
                 Some(val) => {
+                    if cur.quick_send_emojis.get(&cid) == Some(&val) {
+                        return false;
+                    }
                     cur.quick_send_emojis.insert(cid, val);
+                    true
                 }
-                None => {
-                    cur.quick_send_emojis.remove(&cid);
-                }
+                None => cur.quick_send_emojis.remove(&cid).is_some(),
             }
         })
-        .await?
-        .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
-
-    persist_emoji_prefs(state, &updated).await?;
-    Ok(build_emoji_preferences_dto(&updated))
+        .await?;
+    if let Some(ref updated) = updated {
+        persist_emoji_prefs(state, updated).await?;
+        return Ok(build_emoji_preferences_dto(updated));
+    }
+    let cur = state.active_session()?;
+    Ok(build_emoji_preferences_dto(&cur))
 }
 
 pub async fn quick_reactions_set_core(
@@ -684,14 +718,20 @@ pub async fn quick_reactions_set_core(
     };
 
     let updated = state
-        .mutate_session_for_user(sess.user_id, move |cur| {
+        .mutate_session_if_dirty(sess.user_id, move |cur| {
+            if cur.quick_reaction_emojis == next_list {
+                return false;
+            }
             cur.quick_reaction_emojis = next_list;
+            true
         })
-        .await?
-        .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
-
-    persist_emoji_prefs(state, &updated).await?;
-    Ok(build_emoji_preferences_dto(&updated))
+        .await?;
+    if let Some(ref updated) = updated {
+        persist_emoji_prefs(state, updated).await?;
+        return Ok(build_emoji_preferences_dto(updated));
+    }
+    let cur = state.active_session()?;
+    Ok(build_emoji_preferences_dto(&cur))
 }
 
 #[tauri::command]
