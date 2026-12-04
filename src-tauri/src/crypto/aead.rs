@@ -68,6 +68,10 @@ pub struct AttachmentMetadata {
     pub media_sha256: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_spoiler: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -485,6 +489,19 @@ pub fn verify_and_decrypt_message(
     if let Some(att) = &envelope.attachment {
         if att.is_spoiler && !is_inline_media_mime(&att.mime_type) {
             return Err(DecryptionStatus::VerificationFailed);
+        }
+        if att.width.is_some() != att.height.is_some() {
+            return Err(DecryptionStatus::VerificationFailed);
+        }
+        if let (Some(w), Some(h)) = (att.width, att.height) {
+            if !is_inline_media_mime(&att.mime_type)
+                || w == 0
+                || h == 0
+                || w > 16_384
+                || h > 16_384
+            {
+                return Err(DecryptionStatus::VerificationFailed);
+            }
         }
     }
     if let Some(q) = &envelope.reply_quote_text {

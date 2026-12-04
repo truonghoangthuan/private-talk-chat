@@ -4,7 +4,7 @@ use std::path::Path;
 
 use chrono::Utc;
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -276,69 +276,64 @@ pub async fn auth_register_core(
     Ok(profile_to_dto(&profile))
 }
 
-pub async fn auth_login_core(
+async fn clear_session_fail_closed(state: &AppState) {
+    state.realtime.disconnect();
+    state.clear_ephemeral_caches();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let session_arc = std::sync::Arc::clone(&state.session);
+    let session_path = state.session_path.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _file_guard = file_lock.lock().expect("session file lock");
+        *session_arc.lock().expect("session mutex") = None;
+        let _ = delete_session_at_path(&session_path);
+    })
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_unlocked_session_and_persist(
     state: &AppState,
-    args: LoginArgs,
-) -> Result<UserProfileDto, AppError> {
-    let username = validate_username(&args.username)?;
-    if args.password.is_empty() {
-        return Err(AppError::new("INVALID_CREDENTIALS", "Password is required."));
-    }
-
-    let uname_kdf = username.clone();
-    let pw_kdf = args.password.clone();
-    let auth_pw = tokio::task::spawn_blocking(move || {
-        derive_supabase_auth_password(&uname_kdf, &pw_kdf)
-            .map(Zeroizing::new)
-            .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))
-    })
-    .await
-    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
-
-    let tokens = state.supabase.auth_signin(&username, &auth_pw).await?;
-    let profile = state
-        .supabase
-        .get_profile(&tokens.access_token, tokens.user_id)
-        .await?;
-    let backup = state
-        .supabase
-        .get_profile_key_backup(&tokens.access_token, tokens.user_id)
-        .await?;
-
-    let pw_unwrap = args.password.clone();
-    let wrapped_bytes = backup.wrapped_priv_keys.clone();
-    let salt_bytes = backup.kdf_salt.clone();
-    let keys = tokio::task::spawn_blocking(move || {
-        let wrapping_key = derive_key_wrapping_key(&pw_unwrap, &salt_bytes)
-            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
-        unwrap_private_key_bundle(&wrapped_bytes, &wrapping_key)
-            .map_err(|_| AppError::new("VERIFICATION_FAILED", "Private key verification failed"))
-    })
-    .await
-    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
-
+    profile: ProfileRow,
+    access_token: String,
+    refresh_token: String,
+    keys: IdentityKeyPair,
+    wrapped_priv_keys: Vec<u8>,
+    kdf_salt: Vec<u8>,
+    preserved_outbox: Vec<crate::platform::dpapi::OutboxEntry>,
+) -> Result<SessionRestoreDto, AppError> {
     state.clear_ephemeral_caches();
     let (muted_conversation_ids, conversation_alert_modes) =
         hydrate_alert_modes_for_user(state, profile.id);
-    let (archived_conversation_ids, timed_mutes) =
-        hydrate_org_for_user(state, profile.id);
+    let (archived_conversation_ids, timed_mutes) = hydrate_org_for_user(state, profile.id);
 
-    let dpapi_session = DpapiProtectedSession {
+    let session_path_local = state.session_path.clone();
+    let uid = profile.id;
+    let (nicknames, emoji_prefs) = tokio::task::spawn_blocking(move || {
+        let nicks = crate::platform::dpapi::load_contact_nicknames(&session_path_local, uid)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?;
+        let ep = crate::platform::dpapi::load_emoji_prefs(&session_path_local, uid)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
+        Ok::<_, AppError>((nicks, ep))
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Local DPAPI prefs load failed"))??;
+
+    let mut dpapi_session = DpapiProtectedSession {
         user_id: profile.id,
         username: profile.username.clone(),
         display_name: profile.display_name.clone(),
         avatar_path: profile.avatar_path.clone(),
-        supabase_access_token: tokens.access_token.clone(),
-        supabase_refresh_token: tokens.refresh_token,
+        supabase_access_token: access_token,
+        supabase_refresh_token: refresh_token,
         x25519_private_key: keys.x25519_private,
         ed25519_private_key: keys.ed25519_private,
         cached_epoch_keys: HashMap::new(),
         is_locked: false,
-        wrapped_priv_keys: Some(backup.wrapped_priv_keys),
-        kdf_salt: Some(backup.kdf_salt),
+        wrapped_priv_keys: Some(wrapped_priv_keys),
+        kdf_salt: Some(kdf_salt),
         muted_conversation_ids,
         conversation_alert_modes,
-        outbox: Vec::new(),
+        outbox: preserved_outbox,
         my_availability: crate::platform::dpapi::AvailabilityStatus::Available,
         my_status_note: None,
         my_status_expires_at: None,
@@ -346,22 +341,16 @@ pub async fn auth_login_core(
         archived_conversation_ids,
         timed_mutes,
         local_read_watermarks: HashMap::new(),
-        contact_nicknames: crate::platform::dpapi::load_contact_nicknames(
-            &state.session_path,
-            profile.id,
-        )
-        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?,
+        contact_nicknames: nicknames,
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
     };
-    let emoji_prefs = crate::platform::dpapi::load_emoji_prefs(&state.session_path, profile.id)
-        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
-    let mut dpapi_session = dpapi_session;
     if let Some(ep) = emoji_prefs {
         dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
         dpapi_session.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
     }
 
+    let dto = unlocked_restore_dto(&dpapi_session, profile_to_dto(&profile));
     let session_path = state.session_path.clone();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let session_arc = std::sync::Arc::clone(&state.session);
@@ -381,16 +370,86 @@ pub async fn auth_login_core(
         .lock()
         .expect("preferences mutex")
         .share_last_active;
-    let _ = state
-        .supabase
-        .rpc_set_last_active_sharing(&tokens.access_token, profile.id, share_last)
-        .await;
     state
         .realtime
         .set_share_last_active(profile.id, share_last);
-    let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
 
-    Ok(profile_to_dto(&profile))
+    Ok(dto)
+}
+
+pub async fn auth_login_hydrated_core(
+    state: &AppState,
+    args: LoginArgs,
+) -> Result<SessionRestoreDto, AppError> {
+    let username = validate_username(&args.username)?;
+    if args.password.is_empty() {
+        return Err(AppError::new("INVALID_CREDENTIALS", "Password is required."));
+    }
+
+    let uname_kdf = username.clone();
+    let pw_kdf = args.password.clone();
+    let auth_pw = tokio::task::spawn_blocking(move || {
+        derive_supabase_auth_password(&uname_kdf, &pw_kdf)
+            .map(Zeroizing::new)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
+
+    let tokens = state.supabase.auth_signin(&username, &auth_pw).await?;
+    let (profile, backup) = tokio::try_join!(
+        state
+            .supabase
+            .get_profile(&tokens.access_token, tokens.user_id),
+        state
+            .supabase
+            .get_profile_key_backup(&tokens.access_token, tokens.user_id),
+    )?;
+
+    let pw_unwrap = args.password.clone();
+    let wrapped_bytes = backup.wrapped_priv_keys.clone();
+    let salt_bytes = backup.kdf_salt.clone();
+    let keys = tokio::task::spawn_blocking(move || {
+        let wrapping_key = derive_key_wrapping_key(&pw_unwrap, &salt_bytes)
+            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+        unwrap_private_key_bundle(&wrapped_bytes, &wrapping_key)
+            .map_err(|_| AppError::new("VERIFICATION_FAILED", "Private key verification failed"))
+    })
+    .await
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
+
+    build_unlocked_session_and_persist(
+        state,
+        profile,
+        tokens.access_token,
+        tokens.refresh_token,
+        keys,
+        backup.wrapped_priv_keys,
+        backup.kdf_salt,
+        Vec::new(),
+    )
+    .await
+}
+
+pub async fn auth_login_core(
+    state: &AppState,
+    args: LoginArgs,
+) -> Result<UserProfileDto, AppError> {
+    let dto = auth_login_hydrated_core(state, args).await?;
+    if let Ok(sess) = state.active_session() {
+        let share_last = state
+            .preferences
+            .lock()
+            .expect("preferences mutex")
+            .share_last_active;
+        let _ = state
+            .supabase
+            .rpc_set_last_active_sharing(&sess.supabase_access_token, sess.user_id, share_last)
+            .await;
+        let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
+    }
+    dto.profile
+        .ok_or_else(|| AppError::new("INTERNAL_ERROR", "Missing profile after login"))
 }
 
 async fn try_refresh_restored_session(
@@ -538,21 +597,44 @@ fn cached_profile_dto(restored: &DpapiProtectedSession) -> UserProfileDto {
 pub async fn auth_restore_session_state_core(
     state: &AppState,
 ) -> Result<SessionRestoreDto, AppError> {
+    auth_restore_session_core_inner(state, true).await
+}
+
+async fn auth_restore_session_core_inner(
+    state: &AppState,
+    await_expiring_refresh: bool,
+) -> Result<SessionRestoreDto, AppError> {
     let session_path = state.session_path.clone();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let loaded = tokio::task::spawn_blocking(move || {
         let _file_guard = file_lock.lock().expect("session file lock");
-        match load_session_from_path(&session_path) {
-            Ok(Some(s)) => Some(s),
-            Ok(None) => None,
+        let mut restored = match load_session_from_path(&session_path) {
+            Ok(Some(s)) => s,
+            Ok(None) => return Ok::<_, AppError>(None),
             Err(_) => {
                 let _ = delete_session_at_path(&session_path);
-                None
+                return Ok(None);
+            }
+        };
+        if !restored.is_locked {
+            restored.contact_nicknames =
+                crate::platform::dpapi::load_contact_nicknames(&session_path, restored.user_id)
+                    .map_err(|_| {
+                        AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
+                    })?;
+            if let Some(ep) =
+                crate::platform::dpapi::load_emoji_prefs(&session_path, restored.user_id).map_err(
+                    |_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."),
+                )?
+            {
+                restored.quick_send_emojis = ep.quick_send_emojis.clone();
+                restored.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
             }
         }
+        Ok(Some(restored))
     })
     .await
-    .map_err(|_| AppError::new("DPAPI_ERROR", "DPAPI load task failed"))?;
+    .map_err(|_| AppError::new("DPAPI_ERROR", "DPAPI load task failed"))??;
 
     let mut restored = match loaded {
         Some(s) => s,
@@ -586,116 +668,33 @@ pub async fn auth_restore_session_state_core(
         return Ok(dto);
     }
 
-    restored.contact_nicknames =
-        crate::platform::dpapi::load_contact_nicknames(&state.session_path, restored.user_id)
-            .map_err(|_| {
-                AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
-            })?;
-    if let Some(ep) = crate::platform::dpapi::load_emoji_prefs(&state.session_path, restored.user_id)
-        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?
-    {
-        restored.quick_send_emojis = ep.quick_send_emojis.clone();
-        restored.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
-    }
-
-    if jwt_is_expiring(&restored.supabase_access_token, 60) {
+    if await_expiring_refresh && jwt_is_expiring(&restored.supabase_access_token, 60) {
         if let Err(SupabaseError::AuthRejected(_)) =
             try_refresh_restored_session(state, &mut restored).await
         {
-            let file_lock = std::sync::Arc::clone(&state.session_file_lock);
-            let session_arc = std::sync::Arc::clone(&state.session);
-            let session_path = state.session_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                let _file_guard = file_lock.lock().expect("session file lock");
-                *session_arc.lock().expect("session mutex") = None;
-                let _ = delete_session_at_path(&session_path);
-            })
-            .await;
+            clear_session_fail_closed(state).await;
             return Ok(unauthenticated_restore_dto());
         }
     }
 
-    let profile = match state
-        .supabase
-        .get_profile(&restored.supabase_access_token, restored.user_id)
-        .await
-    {
-        Ok(p) => p,
-        Err(SupabaseError::AuthRejected(_)) => {
-            match try_refresh_restored_session(state, &mut restored).await {
-                Ok(()) => match state
-                    .supabase
-                    .get_profile(&restored.supabase_access_token, restored.user_id)
-                    .await
-                {
-                    Ok(p) => p,
-                    Err(SupabaseError::AuthRejected(_)) => {
-                        let file_lock = std::sync::Arc::clone(&state.session_file_lock);
-                        let session_arc = std::sync::Arc::clone(&state.session);
-                        let session_path = state.session_path.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _file_guard = file_lock.lock().expect("session file lock");
-                            *session_arc.lock().expect("session mutex") = None;
-                            let _ = delete_session_at_path(&session_path);
-                        })
-                        .await;
-                        return Ok(unauthenticated_restore_dto());
-                    }
-                    Err(_) => {
-                        let dto = cached_profile_dto(&restored);
-                        let res = unlocked_restore_dto(&restored, dto);
-                        *state.session.lock().expect("session mutex") = Some(restored);
-                        return Ok(res);
-                    }
-                },
-                Err(SupabaseError::AuthRejected(_)) => {
-                    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
-                    let session_arc = std::sync::Arc::clone(&state.session);
-                    let session_path = state.session_path.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let _file_guard = file_lock.lock().expect("session file lock");
-                        *session_arc.lock().expect("session mutex") = None;
-                        let _ = delete_session_at_path(&session_path);
-                    })
-                    .await;
-                    return Ok(unauthenticated_restore_dto());
-                }
-                Err(_) => {
-                    let dto = cached_profile_dto(&restored);
-                    let res = unlocked_restore_dto(&restored, dto);
-                    *state.session.lock().expect("session mutex") = Some(restored);
-                    return Ok(res);
-                }
-            }
-        }
-        Err(_) => {
-            let dto = cached_profile_dto(&restored);
-            let res = unlocked_restore_dto(&restored, dto);
-            *state.session.lock().expect("session mutex") = Some(restored);
-            return Ok(res);
-        }
-    };
-
-    let res = unlocked_restore_dto(&restored, profile_to_dto(&profile));
     let uid = restored.user_id;
-    *state.session.lock().expect("session mutex") = Some(restored);
-    let _ = super::reconcile_expired_timed_mutes(state, uid, chrono::Utc::now()).await;
-    let _ = super::realtime::reconcile_expired_status(state, uid, chrono::Utc::now()).await;
-    let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
     let share_last = state
         .preferences
         .lock()
         .expect("preferences mutex")
         .share_last_active;
     state.realtime.set_share_last_active(uid, share_last);
-    if let Ok(sess_now) = state.active_session() {
-        let _ = state
-            .supabase
-            .rpc_set_last_active_sharing(&sess_now.supabase_access_token, uid, share_last)
-            .await;
-    }
-    let final_sess = state.active_session().unwrap_or_else(|_| unreachable!());
-    Ok(unlocked_restore_dto(&final_sess, res.profile.unwrap()))
+    *state.session.lock().expect("session mutex") = Some(restored);
+
+    let now = chrono::Utc::now();
+    let _ = super::reconcile_expired_timed_mutes(state, uid, now).await;
+    let _ = super::realtime::reconcile_expired_status(state, uid, now).await;
+
+    let final_sess = state
+        .active_session()
+        .map_err(|_| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+    let dto = cached_profile_dto(&final_sess);
+    Ok(unlocked_restore_dto(&final_sess, dto))
 }
 
 pub async fn auth_logout_core(state: &AppState) -> Result<(), AppError> {
@@ -842,43 +841,163 @@ pub async fn auth_register<R: Runtime>(
     }
     Ok(dto)
 }
+fn spawn_post_unlock_housekeeping<R: Runtime>(app: AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let Ok(mut sess) = state.active_session() else {
+            return;
+        };
+        if sess.is_locked {
+            return;
+        }
+        let uid = sess.user_id;
+        let mut jwt_refreshed = false;
+
+        if jwt_is_expiring(&sess.supabase_access_token, 60) {
+            if let Err(SupabaseError::AuthRejected(_)) =
+                try_refresh_restored_session(&state, &mut sess).await
+            {
+                clear_session_fail_closed(&state).await;
+                update_taskbar_unread_badge(&app, 0);
+                let _ = app.emit("session:locked", unauthenticated_restore_dto());
+                return;
+            }
+            jwt_refreshed = true;
+            if let Ok(latest) = state.active_session() {
+                if !latest.is_locked && latest.user_id == uid {
+                    sess = latest;
+                }
+            }
+        }
+
+        let remote_profile = match state
+            .supabase
+            .get_profile(&sess.supabase_access_token, uid)
+            .await
+        {
+            Ok(p) => Some(p),
+            Err(SupabaseError::AuthRejected(_)) => {
+                match try_refresh_restored_session(&state, &mut sess).await {
+                    Ok(()) => {
+                        jwt_refreshed = true;
+                        match state
+                            .supabase
+                            .get_profile(&sess.supabase_access_token, uid)
+                            .await
+                        {
+                            Ok(p) => Some(p),
+                            Err(SupabaseError::AuthRejected(_)) => {
+                                clear_session_fail_closed(&state).await;
+                                update_taskbar_unread_badge(&app, 0);
+                                let _ = app.emit("session:locked", unauthenticated_restore_dto());
+                                return;
+                            }
+                            Err(_) => None,
+                        }
+                    }
+                    Err(SupabaseError::AuthRejected(_)) => {
+                        clear_session_fail_closed(&state).await;
+                        update_taskbar_unread_badge(&app, 0);
+                        let _ = app.emit("session:locked", unauthenticated_restore_dto());
+                        return;
+                    }
+                    Err(_) => None,
+                }
+            }
+            Err(_) => None,
+        };
+
+        if let Some(p) = remote_profile {
+            let p_dto = profile_to_dto(&p);
+            let next_uname = p.username.clone();
+            let next_dname = p.display_name.clone();
+            let next_av = p.avatar_path.clone();
+            if let Ok(Some(_)) = state
+                .mutate_session_if_dirty(uid, move |cur| {
+                    if cur.username != next_uname
+                        || cur.display_name != next_dname
+                        || cur.avatar_path != next_av
+                    {
+                        cur.username = next_uname;
+                        cur.display_name = next_dname;
+                        cur.avatar_path = next_av;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .await
+            {
+                let _ = app.emit("session:profile_updated", &p_dto);
+            }
+        }
+
+        let now = chrono::Utc::now();
+        if matches!(
+            super::reconcile_expired_timed_mutes(&state, uid, now).await,
+            Ok(true)
+        ) {
+            if let Ok(s) = state.active_session() {
+                super::emit_conversation_organization_updated(&app, &s);
+            }
+        }
+        if matches!(
+            super::realtime::reconcile_expired_status(&state, uid, now).await,
+            Ok(true)
+        ) {
+            super::realtime::emit_presence_changed(&app, &state);
+        }
+        if let Ok(grouped) = super::realtime::reconcile_expired_messages_core(&state, None).await {
+            if !grouped.is_empty() {
+                super::realtime::emit_messages_expired(&app, &grouped);
+            }
+        }
+        let share_last = state
+            .preferences
+            .lock()
+            .expect("preferences mutex")
+            .share_last_active;
+        state.realtime.set_share_last_active(uid, share_last);
+        if let Ok(s) = state.active_session() {
+            let _ = state
+                .supabase
+                .rpc_set_last_active_sharing(&s.supabase_access_token, uid, share_last)
+                .await;
+            if jwt_refreshed {
+                connect_realtime_for_session(&app, &state, &s);
+            }
+        }
+        refresh_taskbar_badge(&app, &state).await;
+        let _ = super::outbox::outbox_flush_core(&state, Some(&app)).await;
+    });
+}
+
 #[tauri::command]
 pub async fn auth_login<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
     username: String,
     password: String,
-) -> Result<UserProfileDto, AppError> {
-    let dto = auth_login_core(&state, LoginArgs { username, password }).await?;
+) -> Result<SessionRestoreDto, AppError> {
+    let dto = auth_login_hydrated_core(&state, LoginArgs { username, password }).await?;
     if let Ok(sess) = state.active_session() {
         connect_realtime_for_session(&app, &state, &sess);
-        refresh_taskbar_badge(&app, &state).await;
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            use tauri::Manager;
-            let st = app_clone.state::<AppState>();
-            let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
-        });
+        spawn_post_unlock_housekeeping(app.clone());
     }
     Ok(dto)
 }
+
 #[tauri::command]
 pub async fn auth_restore_session<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<SessionRestoreDto, AppError> {
-    let dto = auth_restore_session_state_core(&state).await?;
+    let dto = auth_restore_session_core_inner(&state, false).await?;
     match dto.status {
         SessionRestoreStatus::Unlocked => {
             if let Ok(sess) = state.active_session() {
                 connect_realtime_for_session(&app, &state, &sess);
-                refresh_taskbar_badge(&app, &state).await;
-                let app_clone = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    use tauri::Manager;
-                    let st = app_clone.state::<AppState>();
-                    let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
-                });
+                spawn_post_unlock_housekeeping(app.clone());
             }
         }
         SessionRestoreStatus::Locked => {
@@ -1054,41 +1173,40 @@ pub async fn auth_unlock_session_core(
         current.wrapped_priv_keys.clone(),
         current.kdf_salt.clone(),
     ) else {
-        // Legacy pre-009 DPAPI session without local wrapped_priv_keys: verify via auth_login_core.
-        let profile = auth_login_core(
+        // Legacy pre-009 DPAPI session without local wrapped_priv_keys: verify via hydrated login.
+        return auth_login_hydrated_core(
             state,
             LoginArgs {
                 username: current.username.clone(),
                 password: password.to_string(),
             },
         )
-        .await?;
-        let refreshed = state.active_session().unwrap_or(current);
-        return Ok(unlocked_restore_dto(&refreshed, profile));
+        .await;
     };
 
     let pw = password.to_string();
-    let keys = tokio::task::spawn_blocking(move || {
+    let session_path_local = state.session_path.clone();
+    let uid = current.user_id;
+    let (keys, loaded_nicknames, loaded_emoji_prefs) = tokio::task::spawn_blocking(move || {
         let wrapping_key = derive_key_wrapping_key(&pw, &salt)
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
-        unwrap_private_key_bundle(&wrapped, &wrapping_key)
-            .map_err(|_| AppError::new("INVALID_CREDENTIALS", "Incorrect password."))
+        let keys = unwrap_private_key_bundle(&wrapped, &wrapping_key)
+            .map_err(|_| AppError::new("INVALID_CREDENTIALS", "Incorrect password."))?;
+        let nicks = crate::platform::dpapi::load_contact_nicknames(&session_path_local, uid)
+            .map_err(|_| {
+                AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
+            })?;
+        let ep = crate::platform::dpapi::load_emoji_prefs(&session_path_local, uid).map_err(
+            |_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."),
+        )?;
+        Ok::<_, AppError>((keys, nicks, ep))
     })
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "Unlock KDF task failed"))??;
 
-    let loaded_nicknames =
-        crate::platform::dpapi::load_contact_nicknames(&state.session_path, current.user_id)
-            .map_err(|_| {
-                AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
-            })?;
-    let loaded_emoji_prefs =
-        crate::platform::dpapi::load_emoji_prefs(&state.session_path, current.user_id)
-            .map_err(|_| {
-                AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences.")
-            })?;
-    let mut updated = state
-        .mutate_session_for_user(current.user_id, move |cur| {
+    let now = chrono::Utc::now();
+    let updated = state
+        .mutate_session_if_dirty(current.user_id, move |cur| {
             cur.x25519_private_key = keys.x25519_private;
             cur.ed25519_private_key = keys.ed25519_private;
             cur.is_locked = false;
@@ -1105,81 +1223,16 @@ pub async fn auth_unlock_session_core(
                     entry.status = crate::platform::dpapi::OutboxStatus::Queued;
                 }
             }
+            if cur.my_status_expires_at.is_some_and(|exp| now >= exp) {
+                cur.my_availability = crate::platform::dpapi::AvailabilityStatus::Available;
+                cur.my_status_note = None;
+                cur.my_status_expires_at = None;
+            }
+            true
         })
         .await?
         .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
 
-    let clear_session_fail_closed = || async {
-        state.realtime.disconnect();
-        let file_lock = std::sync::Arc::clone(&state.session_file_lock);
-        let session_arc = std::sync::Arc::clone(&state.session);
-        let session_path = state.session_path.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _file_guard = file_lock.lock().expect("session file lock");
-            *session_arc.lock().expect("session mutex") = None;
-            let _ = delete_session_at_path(&session_path);
-        })
-        .await;
-    };
-
-    if jwt_is_expiring(&updated.supabase_access_token, 60) {
-        match try_refresh_restored_session(state, &mut updated).await {
-            Ok(()) => {
-                *state.session.lock().expect("session mutex") = Some(updated.clone());
-            }
-            Err(SupabaseError::AuthRejected(_)) => {
-                clear_session_fail_closed().await;
-                return Err(AppError::from(SupabaseError::AuthRejected(
-                    "session refresh rejected",
-                )));
-            }
-            Err(_) => {}
-        }
-    }
-
-    let dto = cached_profile_dto(&updated);
-    let profile_dto = match state
-        .supabase
-        .get_profile(&updated.supabase_access_token, updated.user_id)
-        .await
-    {
-        Ok(p) => profile_to_dto(&p),
-        Err(SupabaseError::AuthRejected(_)) => {
-            match try_refresh_restored_session(state, &mut updated).await {
-                Ok(()) => {
-                    *state.session.lock().expect("session mutex") = Some(updated.clone());
-                    match state
-                        .supabase
-                        .get_profile(&updated.supabase_access_token, updated.user_id)
-                        .await
-                    {
-                        Ok(p) => profile_to_dto(&p),
-                        Err(SupabaseError::AuthRejected(_)) => {
-                            clear_session_fail_closed().await;
-                            return Err(AppError::from(SupabaseError::AuthRejected(
-                                "session refresh rejected",
-                            )));
-                        }
-                        Err(_) => dto,
-                    }
-                }
-                Err(SupabaseError::AuthRejected(_)) => {
-                    clear_session_fail_closed().await;
-                    return Err(AppError::from(SupabaseError::AuthRejected(
-                        "session refresh rejected",
-                    )));
-                }
-                Err(_) => dto,
-            }
-        }
-        Err(_) => dto,
-    };
-
-    let updated_session = state.active_session().unwrap_or(current);
-    let _ = super::reconcile_expired_timed_mutes(state, updated_session.user_id, chrono::Utc::now()).await;
-    let _ = super::realtime::reconcile_expired_status(state, updated_session.user_id, chrono::Utc::now()).await;
-    let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
-    let updated_session = state.active_session().unwrap_or(updated_session);
     let share_last = state
         .preferences
         .lock()
@@ -1187,22 +1240,15 @@ pub async fn auth_unlock_session_core(
         .share_last_active;
     state
         .realtime
-        .set_share_last_active(updated_session.user_id, share_last);
-    let _ = state
-        .supabase
-        .rpc_set_last_active_sharing(
-            &updated_session.supabase_access_token,
-            updated_session.user_id,
-            share_last,
-        )
-        .await;
+        .set_share_last_active(updated.user_id, share_last);
     state.realtime.set_local_presence(
-        updated_session.user_id,
-        updated_session.my_availability,
-        updated_session.my_status_note.clone(),
+        updated.user_id,
+        updated.my_availability,
+        updated.my_status_note.clone(),
     );
-    state.realtime.set_locked_away(updated_session.user_id, false);
-    Ok(unlocked_restore_dto(&updated_session, profile_dto))
+    state.realtime.set_locked_away(updated.user_id, false);
+    let profile_dto = cached_profile_dto(&updated);
+    Ok(unlocked_restore_dto(&updated, profile_dto))
 }
 
 #[tauri::command]
@@ -1225,13 +1271,7 @@ pub async fn auth_unlock_session<R: Runtime>(
     let dto = auth_unlock_session_core(&state, &password).await?;
     if let Ok(sess) = state.active_session() {
         connect_realtime_for_session(&app, &state, &sess);
-        refresh_taskbar_badge(&app, &state).await;
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            use tauri::Manager;
-            let st = app_clone.state::<AppState>();
-            let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
-        });
+        spawn_post_unlock_housekeeping(app.clone());
     }
     Ok(dto)
 }
@@ -1393,12 +1433,12 @@ pub async fn auth_generate_recovery_key(
     auth_generate_recovery_key_core(&state, &current_password).await
 }
 
-pub async fn auth_recover_account_core(
+pub async fn auth_recover_account_hydrated_core(
     state: &AppState,
     username: &str,
     recovery_key: &str,
     new_password: &str,
-) -> Result<UserProfileDto, AppError> {
+) -> Result<SessionRestoreDto, AppError> {
     let username = validate_username(username)?;
     validate_password(new_password)?;
 
@@ -1429,7 +1469,7 @@ pub async fn auth_recover_account_core(
 
     let uname = username.clone();
     let new_pw = new_password.to_string();
-    let (new_auth_pw, new_wrapped, new_salt) = tokio::task::spawn_blocking(move || {
+    let (keys, new_auth_pw, new_wrapped, new_salt) = tokio::task::spawn_blocking(move || {
         let rec_wrap_key = derive_recovery_wrapping_key(&rec_bytes, &rec_salt)
             .map_err(|_| AppError::new("INVALID_RECOVERY_KEY", "Recovery key is invalid."))?;
         let keys = unwrap_recovery_private_key_bundle(&rec_wrapped, &rec_wrap_key).map_err(|_| {
@@ -1446,7 +1486,7 @@ pub async fn auth_recover_account_core(
         let new_auth_pw = derive_supabase_auth_password(&uname, &new_pw)
             .map(Zeroizing::new)
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Credential derivation failed"))?;
-        Ok::<_, AppError>((new_auth_pw, new_wrapped, new_salt.to_vec()))
+        Ok::<_, AppError>((keys, new_auth_pw, new_wrapped, new_salt.to_vec()))
     })
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "Recovery KDF task failed"))??;
@@ -1492,24 +1532,46 @@ pub async fn auth_recover_account_core(
         })
         .unwrap_or_default();
 
-    let dto = auth_login_core(
+    let tokens = state.supabase.auth_signin(&username, &new_auth_pw).await?;
+    let profile = state
+        .supabase
+        .get_profile(&tokens.access_token, tokens.user_id)
+        .await?;
+
+    build_unlocked_session_and_persist(
         state,
-        LoginArgs {
-            username,
-            password: new_password.to_string(),
-        },
+        profile,
+        tokens.access_token,
+        tokens.refresh_token,
+        keys,
+        new_wrapped,
+        new_salt,
+        preserved_outbox,
     )
-    .await?;
+    .await
+}
 
-    if !preserved_outbox.is_empty() {
-        state
-            .mutate_session_for_user(recovered_uid, move |cur| {
-                cur.outbox = preserved_outbox;
-            })
-            .await?;
+pub async fn auth_recover_account_core(
+    state: &AppState,
+    username: &str,
+    recovery_key: &str,
+    new_password: &str,
+) -> Result<UserProfileDto, AppError> {
+    let dto = auth_recover_account_hydrated_core(state, username, recovery_key, new_password).await?;
+    if let Ok(sess) = state.active_session() {
+        let share_last = state
+            .preferences
+            .lock()
+            .expect("preferences mutex")
+            .share_last_active;
+        let _ = state
+            .supabase
+            .rpc_set_last_active_sharing(&sess.supabase_access_token, sess.user_id, share_last)
+            .await;
+        let _ = super::realtime::reconcile_expired_messages_core(state, None).await;
     }
-
-    Ok(dto)
+    dto.profile
+        .ok_or_else(|| AppError::new("INTERNAL_ERROR", "Missing profile after recovery"))
 }
 
 #[tauri::command]
@@ -1519,16 +1581,11 @@ pub async fn auth_recover_account<R: Runtime>(
     username: String,
     recovery_key: String,
     new_password: String,
-) -> Result<UserProfileDto, AppError> {
-    let dto = auth_recover_account_core(&state, &username, &recovery_key, &new_password).await?;
+) -> Result<SessionRestoreDto, AppError> {
+    let dto = auth_recover_account_hydrated_core(&state, &username, &recovery_key, &new_password).await?;
     if let Ok(sess) = state.active_session() {
         connect_realtime_for_session(&app, &state, &sess);
-        refresh_taskbar_badge(&app, &state).await;
-        let app_clone = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let st = app_clone.state::<AppState>();
-            let _ = super::outbox::outbox_flush_core(&st, Some(&app_clone)).await;
-        });
+        spawn_post_unlock_housekeeping(app.clone());
     }
     Ok(dto)
 }

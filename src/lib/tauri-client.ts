@@ -1,7 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
 import type {
   ContactDto,
   ContactRequestResultDto,
@@ -16,6 +14,7 @@ import type {
   PinnedMessageDto,
   PollStateDto,
   ReactionSummaryDto,
+  ReadReceiptsBatchPayload,
   SeenReceiptDto,
   SessionRestoreDto,
   TypingUserDto,
@@ -33,7 +32,7 @@ export const tauriClient = {
     }),
 
   authLogin: (username: string, password: string) =>
-    invoke<UserProfileDto>("auth_login", { username, password }),
+    invoke<SessionRestoreDto>("auth_login", { username, password }),
 
   authRestoreSession: () =>
     invoke<SessionRestoreDto>("auth_restore_session"),
@@ -62,7 +61,7 @@ export const tauriClient = {
     recoveryKey: string,
     newPassword: string
   ) =>
-    invoke<UserProfileDto>("auth_recover_account", {
+    invoke<SessionRestoreDto>("auth_recover_account", {
       username,
       recoveryKey,
       newPassword,
@@ -298,7 +297,10 @@ export const tauriClient = {
     pastedAttachment?: PastedAttachmentInput,
     linkPreview?: LinkPreviewDto | null,
     replyQuoteText?: string | null,
-    attachmentIsSpoiler?: boolean
+    attachmentIsSpoiler?: boolean,
+    pastedBlobId?: string,
+    attachmentWidth?: number | null,
+    attachmentHeight?: number | null
   ) =>
     invoke<MessageDto>("message_send", {
       conversationId,
@@ -306,9 +308,12 @@ export const tauriClient = {
       attachmentPath,
       replyToMessageId,
       pastedAttachment,
+      pastedBlobId: pastedBlobId ?? null,
       linkPreview: linkPreview ?? null,
       replyQuoteText: replyQuoteText ?? null,
       attachmentIsSpoiler: attachmentIsSpoiler ?? false,
+      attachmentWidth: attachmentWidth ?? null,
+      attachmentHeight: attachmentHeight ?? null,
     }),
 
   messageEdit: (messageId: string, newText: string) =>
@@ -316,6 +321,12 @@ export const tauriClient = {
 
   messageRemove: (messageId: string) =>
     invoke<MessageDto>("message_remove", { messageId }),
+
+  messageRemoveBatch: (conversationId: string, messageIds: string[]) =>
+    invoke<import("./types").BatchRemoveMessagesDto>("message_remove_batch", {
+      conversationId,
+      messageIds,
+    }),
 
   messageForward: (
     sourceConversationId: string,
@@ -423,7 +434,10 @@ export const tauriClient = {
     pastedAttachment?: PastedAttachmentInput,
     linkPreview?: LinkPreviewDto | null,
     replyQuoteText?: string | null,
-    attachmentIsSpoiler?: boolean
+    attachmentIsSpoiler?: boolean,
+    pastedBlobId?: string,
+    attachmentWidth?: number | null,
+    attachmentHeight?: number | null
   ) =>
     invoke<import("./types").OutboxItemDto>("outbox_enqueue", {
       conversationId,
@@ -431,9 +445,12 @@ export const tauriClient = {
       attachmentPath,
       replyToMessageId,
       pastedAttachment,
+      pastedBlobId: pastedBlobId ?? null,
       linkPreview: linkPreview ?? null,
       replyQuoteText: replyQuoteText ?? null,
       attachmentIsSpoiler: attachmentIsSpoiler ?? false,
+      attachmentWidth: attachmentWidth ?? null,
+      attachmentHeight: attachmentHeight ?? null,
     }),
 
   outboxEnqueueBatch: (
@@ -507,6 +524,13 @@ export const tauriClient = {
           seen_by: SeenReceiptDto[];
         }
       )
+    ),
+
+  onReadReceiptsBatch: (
+    cb: (payload: ReadReceiptsBatchPayload) => void
+  ): Promise<UnlistenFn> =>
+    listen("realtime:read_receipts_batch", (e) =>
+      cb(e.payload as ReadReceiptsBatchPayload)
     ),
 
   onConversationUpdated: (
@@ -584,6 +608,11 @@ export const tauriClient = {
   ): Promise<UnlistenFn> =>
     listen("session:locked", (e) => cb(e.payload as SessionRestoreDto)),
 
+  onSessionProfileUpdated: (
+    cb: (profile: UserProfileDto) => void
+  ): Promise<UnlistenFn> =>
+    listen("session:profile_updated", (e) => cb(e.payload as UserProfileDto)),
+
   onContactNicknamesUpdated: (
     cb: (payload: { contact_nicknames: Record<string, string> }) => void
   ): Promise<UnlistenFn> =>
@@ -657,8 +686,24 @@ export const tauriClient = {
       filePaths,
     }),
 
+  attachmentStagePastedBytes: (
+    bytes: ArrayBuffer,
+    fileName: string,
+    mimeType: string
+  ) =>
+    invoke<import("./types").StagedPasteDto>("attachment_stage_pasted_bytes", bytes, {
+      headers: {
+        "x-file-name": encodeURIComponent(fileName),
+        "x-mime-type": mimeType,
+      },
+    }),
+
+  attachmentDiscardStagedPaste: (pasteId: string) =>
+    invoke<void>("attachment_discard_staged_paste", { pasteId }),
+
   // Native file dialogs & drag-drop
   pickAttachmentFiles: async (): Promise<string[]> => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
     const selected = await open({
       multiple: true,
       directory: false,
@@ -682,6 +727,7 @@ export const tauriClient = {
   },
 
   pickAttachmentFile: async (): Promise<string | null> => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
     const selected = await open({
       multiple: false,
       directory: false,
@@ -704,6 +750,7 @@ export const tauriClient = {
   },
 
   pickAvatarFile: async (): Promise<string | null> => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
     const selected = await open({
       multiple: false,
       directory: false,
@@ -724,6 +771,7 @@ export const tauriClient = {
     }) => void
   ): Promise<UnlistenFn> => {
     try {
+      const { getCurrentWebview } = await import("@tauri-apps/api/webview");
       return await getCurrentWebview().onDragDropEvent((e) => {
         const payload = e.payload;
         if (payload.type === "enter" || payload.type === "drop") {

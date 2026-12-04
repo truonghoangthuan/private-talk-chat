@@ -578,11 +578,38 @@ export function toggleInlineFormatMarker(
 
 export const MAX_STAGED_ATTACHMENTS = 10;
 
+export function scheduleTextareaResize(
+  el: HTMLTextAreaElement,
+  lastHeightRef: { current: number },
+  requestFrame: (cb: () => void) => number = window.requestAnimationFrame.bind(window),
+  cancelFrame: (id: number) => void = window.cancelAnimationFrame.bind(window),
+  maxHeight = 120,
+  shouldShrinkCheck = false
+): () => void {
+  const frameId = requestFrame(() => {
+    const borderY = (el.offsetHeight ?? 0) - (el.clientHeight ?? 0);
+    if (shouldShrinkCheck) {
+      el.style.overflowY = "hidden";
+      el.style.height = "auto";
+    }
+    const rawHeight = el.scrollHeight + (Number.isFinite(borderY) ? borderY : 0);
+    const clampedHeight = Math.min(rawHeight, maxHeight);
+    if (clampedHeight === lastHeightRef.current && el.style.height !== "auto") {
+      return;
+    }
+    lastHeightRef.current = clampedHeight;
+    el.style.height = `${clampedHeight}px`;
+    el.style.overflowY = rawHeight > maxHeight ? "auto" : "hidden";
+  });
+  return () => cancelFrame(frameId);
+}
+
 export interface StagedAttachmentItem {
   id: string;
   source: "path" | "pasted";
   filePath?: string;
   pasted?: PastedAttachmentInput;
+  pastedBlobId?: string;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
@@ -590,6 +617,57 @@ export interface StagedAttachmentItem {
   previewUrl: string | null;
   isExecutable: boolean;
   isSpoiler?: boolean;
+  width?: number | null;
+  height?: number | null;
+}
+
+export async function probeVideoDimensionsFromUrl(
+  url: string,
+  timeoutMs = 1500
+): Promise<{ width: number; height: number } | null> {
+  if (
+    typeof document === "undefined" ||
+    (!url.startsWith("blob:") &&
+      !url.startsWith("privatetalk-media:") &&
+      !url.startsWith("http://privatetalk-media.localhost/"))
+  ) {
+    return null;
+  }
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    let settled = false;
+    const finish = (dims: { width: number; height: number } | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute("src");
+      video.load();
+      resolve(dims);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    video.preload = "metadata";
+    video.muted = true;
+    video.onloadedmetadata = () => {
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      if (
+        Number.isInteger(w) &&
+        Number.isInteger(h) &&
+        w >= 1 &&
+        h >= 1 &&
+        w <= 16384 &&
+        h <= 16384
+      ) {
+        finish({ width: w, height: h });
+      } else {
+        finish(null);
+      }
+    };
+    video.onerror = () => finish(null);
+    video.src = url;
+  });
 }
 
 export function extractPastedImageFiles(

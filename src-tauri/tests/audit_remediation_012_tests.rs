@@ -671,6 +671,8 @@ fn us4_search_index_with_limits_evicts_oldest_and_respects_byte_cap() {
             attachment_size_bytes: None,
             attachment_is_executable: false,
             attachment_is_spoiler: false,
+            attachment_width: None,
+            attachment_height: None,
             expires_at: None,
             extracted_urls: Vec::new(),
         });

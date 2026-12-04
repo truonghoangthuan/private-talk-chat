@@ -1,4 +1,7 @@
+use std::future::Future;
+
 use chrono::Utc;
+use futures_util::future::try_join_all;
 use uuid::Uuid;
 
 use super::*;
@@ -7,6 +10,27 @@ use crate::supabase::{
     MessageReadRow, MessageRow, PinnedMessageRow, PollClosureRow, PollVoteRow, ProfileRow,
     SupabaseClient, SupabaseError,
 };
+
+async fn run_chunked<'a, T, F, Fut>(ids: &'a [Uuid], fetch: F) -> Result<Vec<T>, SupabaseError>
+where
+    F: Fn(&'a [Uuid]) -> Fut,
+    Fut: Future<Output = Result<Vec<T>, SupabaseError>>,
+{
+    let chunks: Vec<&'a [Uuid]> = ids.chunks(50).collect();
+    if chunks.len() <= 1 {
+        return match chunks.first() {
+            Some(chunk) => fetch(chunk).await,
+            None => Ok(Vec::new()),
+        };
+    }
+    let pages = try_join_all(chunks.into_iter().map(fetch)).await?;
+    let total: usize = pages.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for mut page in pages {
+        out.append(&mut page);
+    }
+    Ok(out)
+}
 
 impl SupabaseClient {
     pub async fn insert_message(
@@ -380,10 +404,22 @@ impl SupabaseClient {
 
         let now = Utc::now();
         let store = self.local_store.lock().expect("local store lock");
+        let caller_uid = access_token
+            .strip_prefix("local-access-")
+            .and_then(|s| Uuid::parse_str(s).ok());
         store
             .messages
             .iter()
-            .find(|m| m.id == message_id && !m.expires_at.is_some_and(|exp| exp <= now))
+            .find(|m| {
+                m.id == message_id
+                    && !m.expires_at.is_some_and(|exp| exp <= now)
+                    && caller_uid.map_or(true, |uid| {
+                        store
+                            .members
+                            .iter()
+                            .any(|mem| mem.conversation_id == m.conversation_id && mem.user_id == uid)
+                    })
+            })
             .cloned()
             .ok_or(SupabaseError::NotFound("message"))
     }
@@ -498,6 +534,114 @@ impl SupabaseClient {
         Ok(old_path)
     }
 
+    pub async fn rpc_remove_sent_messages_batch(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        message_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Option<String>)>, SupabaseError> {
+        #[derive(Deserialize)]
+        struct BatchRemovedRow {
+            id: Uuid,
+            media_object_path: Option<String>,
+        }
+
+        if message_ids.is_empty() || message_ids.len() > 100 {
+            return Err(SupabaseError::Conflict("BATCH_LIMIT_EXCEEDED"));
+        }
+
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/remove_sent_messages_batch", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_conversation_id": conversation_id,
+                    "p_message_ids": message_ids,
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if text.contains("BATCH_LIMIT_EXCEEDED") {
+                    return Err(SupabaseError::Conflict("BATCH_LIMIT_EXCEEDED"));
+                }
+                return Err(SupabaseError::Forbidden("cannot remove messages"));
+            }
+            let rows: Vec<BatchRemovedRow> = resp
+                .json()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(rows
+                .into_iter()
+                .map(|r| (r.id, r.media_object_path))
+                .collect());
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        let is_member = store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id);
+        if !is_member {
+            return Err(SupabaseError::Forbidden("NOT_CONVERSATION_MEMBER"));
+        }
+        let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
+        let has_forbidden = store.messages.iter().any(|m| {
+            id_set.contains(&m.id)
+                && (m.conversation_id != conversation_id
+                    || (!m.is_removed && m.sender_id != caller_id))
+        });
+        if has_forbidden {
+            return Err(SupabaseError::Forbidden("FORBIDDEN_MESSAGE_REMOVE"));
+        }
+
+        let now = Utc::now();
+        let mut removed = Vec::new();
+        let mut removed_ids = std::collections::HashSet::new();
+        for msg in &mut store.messages {
+            if msg.conversation_id == conversation_id
+                && id_set.contains(&msg.id)
+                && msg.sender_id == caller_id
+                && !msg.is_removed
+            {
+                let old_path = msg.media_object_path.take();
+                msg.ciphertext = None;
+                msg.nonce = None;
+                msg.signature = None;
+                msg.media_object_path = None;
+                msg.is_removed = true;
+                msg.removed_at = Some(now);
+                removed_ids.insert(msg.id);
+                removed.push((msg.id, old_path));
+            }
+        }
+        if !removed_ids.is_empty() {
+            store
+                .pinned_messages
+                .retain(|p| !(p.conversation_id == conversation_id && removed_ids.contains(&p.message_id)));
+            store
+                .reactions
+                .retain(|r| !(r.conversation_id == conversation_id && removed_ids.contains(&r.message_id)));
+            store
+                .poll_votes
+                .retain(|v| !(v.conversation_id == conversation_id && removed_ids.contains(&v.message_id)));
+            store
+                .poll_closures
+                .retain(|c| !(c.conversation_id == conversation_id && removed_ids.contains(&c.message_id)));
+        }
+        Ok(removed)
+    }
+
     pub async fn upsert_message_reads(
         &self,
         access_token: &str,
@@ -546,8 +690,7 @@ impl SupabaseClient {
             return Ok(vec![]);
         }
         if let Some(cfg) = &self.config {
-            let mut all = Vec::new();
-            for chunk in message_ids.chunks(50) {
+            return run_chunked(message_ids, |chunk| async move {
                 let ids_joined: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -564,13 +707,11 @@ impl SupabaseClient {
                 if !resp.status().is_success() {
                     return Err(SupabaseError::InvalidResponse);
                 }
-                let mut rows: Vec<MessageReadRow> = resp
-                    .json()
+                resp.json()
                     .await
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
-                all.append(&mut rows);
-            }
-            return Ok(all);
+                    .map_err(|_| SupabaseError::InvalidResponse)
+            })
+            .await;
         }
 
         let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
@@ -644,6 +785,7 @@ impl SupabaseClient {
             .map(|m| m.created_at)
             .ok_or(SupabaseError::NotFound("message not found in conversation"))?;
 
+        let now = Utc::now();
         let existing: std::collections::HashSet<Uuid> = store
             .reads
             .iter()
@@ -657,6 +799,7 @@ impl SupabaseClient {
                 m.conversation_id == conversation_id
                     && m.sender_id != caller_id
                     && !m.is_removed
+                    && !m.expires_at.is_some_and(|exp| exp <= now)
                     && !existing.contains(&m.id)
                     && (m.created_at < cutoff_ts
                         || (m.created_at == cutoff_ts && m.id <= up_to_message_id))
@@ -664,7 +807,6 @@ impl SupabaseClient {
             .map(|m| m.id)
             .collect();
         let inserted = to_insert.len() as u32;
-        let now = Utc::now();
         for mid in to_insert {
             store.reads.push(MessageReadRow {
                 conversation_id,
@@ -729,6 +871,7 @@ impl SupabaseClient {
                 my_convs.contains(&m.conversation_id)
                     && m.sender_id != caller_id
                     && !m.is_removed
+                    && !m.expires_at.is_some_and(|exp| exp <= now)
                     && !already_read.contains(&(m.conversation_id, m.id))
             })
             .map(|m| MessageReadRow {
@@ -798,12 +941,14 @@ impl SupabaseClient {
             .map(|r| (r.conversation_id, r.message_id))
             .collect();
 
+        let now = Utc::now();
         let mut map: std::collections::HashMap<Uuid, u32> =
             my_convs.iter().map(|&id| (id, 0)).collect();
         for m in &store.messages {
             if map.contains_key(&m.conversation_id)
                 && m.sender_id != caller_id
                 && !m.is_removed
+                && !m.expires_at.is_some_and(|exp| exp <= now)
                 && !read_set.contains(&(m.conversation_id, m.id))
             {
                 *map.entry(m.conversation_id).or_insert(0) += 1;
@@ -821,8 +966,7 @@ impl SupabaseClient {
             return Ok(vec![]);
         }
         if let Some(cfg) = &self.config {
-            let mut out = Vec::new();
-            for chunk in user_ids.chunks(50) {
+            return run_chunked(user_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -847,11 +991,9 @@ impl SupabaseClient {
                     .json()
                     .await
                     .map_err(|_| SupabaseError::InvalidResponse)?;
-                for r in rows {
-                    out.push(r.try_into()?);
-                }
-            }
-            return Ok(out);
+                rows.into_iter().map(TryInto::try_into).collect()
+            })
+            .await;
         }
 
         let store = self.local_store.lock().expect("local store lock");
@@ -1046,12 +1188,14 @@ impl SupabaseClient {
                 }
                 return Err(SupabaseError::NotFound("conversation"));
             }
-            let mut rows: Vec<ConversationRow> = resp
+            let mut rows: Vec<RemoteConversationDto> = resp
                 .json()
                 .await
                 .map_err(|_| SupabaseError::InvalidResponse)?;
             return rows
                 .pop()
+                .map(TryInto::try_into)
+                .transpose()?
                 .ok_or(SupabaseError::NotFound("conversation"));
         }
 
@@ -1072,8 +1216,7 @@ impl SupabaseClient {
             return Ok(vec![]);
         }
         if let Some(cfg) = &self.config {
-            let mut out = Vec::new();
-            for chunk in conversation_ids.chunks(50) {
+            return run_chunked(conversation_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -1097,13 +1240,11 @@ impl SupabaseClient {
                     }
                     return Err(SupabaseError::InvalidResponse);
                 }
-                let mut rows: Vec<ConversationMemberRow> = resp
-                    .json()
+                resp.json()
                     .await
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
-                out.append(&mut rows);
-            }
-            return Ok(out);
+                    .map_err(|_| SupabaseError::InvalidResponse)
+            })
+            .await;
         }
 
         let id_set: std::collections::HashSet<Uuid> = conversation_ids.iter().copied().collect();
@@ -1128,8 +1269,7 @@ impl SupabaseClient {
             return Ok(vec![]);
         }
         if let Some(cfg) = &self.config {
-            let mut out = Vec::new();
-            for chunk in conversation_ids.chunks(50) {
+            return run_chunked(conversation_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -1158,11 +1298,9 @@ impl SupabaseClient {
                     .json()
                     .await
                     .map_err(|_| SupabaseError::InvalidResponse)?;
-                for dto in dtos {
-                    out.push(dto.try_into()?);
-                }
-            }
-            return Ok(out);
+                dtos.into_iter().map(TryInto::try_into).collect()
+            })
+            .await;
         }
 
         let id_set: std::collections::HashSet<Uuid> = conversation_ids.iter().copied().collect();
@@ -1186,8 +1324,7 @@ impl SupabaseClient {
             return Ok(vec![]);
         }
         if let Some(cfg) = &self.config {
-            let mut out = Vec::new();
-            for chunk in message_ids.chunks(50) {
+            return run_chunked(message_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -1212,11 +1349,9 @@ impl SupabaseClient {
                     .json()
                     .await
                     .map_err(|_| SupabaseError::InvalidResponse)?;
-                for dto in dtos {
-                    out.push(dto.try_into()?);
-                }
-            }
-            return Ok(out);
+                dtos.into_iter().map(TryInto::try_into).collect()
+            })
+            .await;
         }
 
         let now = Utc::now();
@@ -1332,8 +1467,7 @@ impl SupabaseClient {
             struct ReadIdRow {
                 message_id: Uuid,
             }
-            let mut out = std::collections::HashSet::new();
-            for chunk in message_ids.chunks(50) {
+            let rows = run_chunked(message_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -1363,9 +1497,10 @@ impl SupabaseClient {
                     .json()
                     .await
                     .map_err(|_| SupabaseError::InvalidResponse)?;
-                out.extend(rows.into_iter().map(|r| r.message_id));
-            }
-            return Ok(out);
+                Ok(rows.into_iter().map(|r| r.message_id).collect())
+            })
+            .await?;
+            return Ok(rows.into_iter().collect());
         }
 
         let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
@@ -1405,8 +1540,7 @@ impl SupabaseClient {
         }
 
         if let Some(cfg) = &self.config {
-            let mut out = Vec::new();
-            for chunk in message_ids.chunks(50) {
+            return run_chunked(message_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -1435,20 +1569,22 @@ impl SupabaseClient {
                     .json()
                     .await
                     .map_err(|_| SupabaseError::InvalidResponse)?;
-                for dto in dtos {
-                    out.push(MessageReactionRow {
-                        conversation_id: dto.conversation_id,
-                        message_id: dto.message_id,
-                        user_id: dto.user_id,
-                        epoch: dto.epoch,
-                        nonce: pg_bytea_to_vec(&dto.nonce)?,
-                        ciphertext: pg_bytea_to_vec(&dto.ciphertext)?,
-                        signature: pg_bytea_to_vec(&dto.signature)?,
-                        updated_at: dto.updated_at,
-                    });
-                }
-            }
-            return Ok(out);
+                dtos.into_iter()
+                    .map(|dto| {
+                        Ok(MessageReactionRow {
+                            conversation_id: dto.conversation_id,
+                            message_id: dto.message_id,
+                            user_id: dto.user_id,
+                            epoch: dto.epoch,
+                            nonce: pg_bytea_to_vec(&dto.nonce)?,
+                            ciphertext: pg_bytea_to_vec(&dto.ciphertext)?,
+                            signature: pg_bytea_to_vec(&dto.signature)?,
+                            updated_at: dto.updated_at,
+                        })
+                    })
+                    .collect()
+            })
+            .await;
         }
 
         let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
@@ -1632,6 +1768,7 @@ impl SupabaseClient {
             return Ok(total);
         }
 
+        let now = Utc::now();
         let store = self.local_store.lock().expect("local store lock");
         let count = store
             .messages
@@ -1640,6 +1777,7 @@ impl SupabaseClient {
                 m.conversation_id == conversation_id
                     && m.sender_id != user_id
                     && !m.is_removed
+                    && !m.expires_at.is_some_and(|exp| exp <= now)
                     && (m.created_at > created_at
                         || (m.created_at == created_at && m.id > message_id))
             })
@@ -1670,8 +1808,7 @@ impl SupabaseClient {
         }
 
         if let Some(cfg) = &self.config {
-            let mut out = Vec::new();
-            for chunk in message_ids.chunks(50) {
+            return run_chunked(message_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -1700,20 +1837,22 @@ impl SupabaseClient {
                     .json()
                     .await
                     .map_err(|_| SupabaseError::InvalidResponse)?;
-                for dto in dtos {
-                    out.push(PollVoteRow {
-                        conversation_id: dto.conversation_id,
-                        message_id: dto.message_id,
-                        user_id: dto.user_id,
-                        epoch: dto.epoch,
-                        nonce: pg_bytea_to_vec(&dto.nonce)?,
-                        ciphertext: pg_bytea_to_vec(&dto.ciphertext)?,
-                        signature: pg_bytea_to_vec(&dto.signature)?,
-                        updated_at: dto.updated_at,
-                    });
-                }
-            }
-            return Ok(out);
+                dtos.into_iter()
+                    .map(|dto| {
+                        Ok(PollVoteRow {
+                            conversation_id: dto.conversation_id,
+                            message_id: dto.message_id,
+                            user_id: dto.user_id,
+                            epoch: dto.epoch,
+                            nonce: pg_bytea_to_vec(&dto.nonce)?,
+                            ciphertext: pg_bytea_to_vec(&dto.ciphertext)?,
+                            signature: pg_bytea_to_vec(&dto.signature)?,
+                            updated_at: dto.updated_at,
+                        })
+                    })
+                    .collect()
+            })
+            .await;
         }
 
         let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();
@@ -1875,8 +2014,7 @@ impl SupabaseClient {
         }
 
         if let Some(cfg) = &self.config {
-            let mut out = Vec::new();
-            for chunk in message_ids.chunks(50) {
+            return run_chunked(message_ids, |chunk| async move {
                 let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
                 let resp = self
                     .http
@@ -1905,18 +2043,20 @@ impl SupabaseClient {
                     .json()
                     .await
                     .map_err(|_| SupabaseError::InvalidResponse)?;
-                for dto in dtos {
-                    out.push(PollClosureRow {
-                        conversation_id: dto.conversation_id,
-                        message_id: dto.message_id,
-                        closed_by: dto.closed_by,
-                        epoch: dto.epoch,
-                        signature: pg_bytea_to_vec(&dto.signature)?,
-                        closed_at: dto.closed_at,
-                    });
-                }
-            }
-            return Ok(out);
+                dtos.into_iter()
+                    .map(|dto| {
+                        Ok(PollClosureRow {
+                            conversation_id: dto.conversation_id,
+                            message_id: dto.message_id,
+                            closed_by: dto.closed_by,
+                            epoch: dto.epoch,
+                            signature: pg_bytea_to_vec(&dto.signature)?,
+                            closed_at: dto.closed_at,
+                        })
+                    })
+                    .collect()
+            })
+            .await;
         }
 
         let id_set: std::collections::HashSet<Uuid> = message_ids.iter().copied().collect();

@@ -217,6 +217,8 @@ async fn us1_general_files_encrypt_flag_executables_and_reject_invalid_sizes_and
                 enc_media.media_sha256,
             ),
             is_spoiler: false,
+            width: None,
+            height: None,
         }),
         reply_to_message_id: None,
         reply_quote_text: None,

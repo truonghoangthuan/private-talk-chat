@@ -114,8 +114,36 @@ export interface MediaAttachmentDto {
   kind: AttachmentKind;
   is_executable: boolean;
   is_spoiler?: boolean;
+  width?: number | null;
+  height?: number | null;
   /** Present only for inline media (`image` | `video`); strictly `null` for general `file` attachments. */
   media_url: string | null;
+}
+
+export interface StagedPasteDto {
+  paste_id: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  kind: AttachmentKind;
+  is_executable: boolean;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface BatchRemoveMessagesDto {
+  removed_ids: string[];
+  updated_messages: MessageDto[];
+}
+
+export interface ReadReceiptItemPayload {
+  message_id: string;
+  seen_by: SeenReceiptDto[];
+}
+
+export interface ReadReceiptsBatchPayload {
+  conversation_id: string;
+  receipts: ReadReceiptItemPayload[];
 }
 
 export interface PastedAttachmentInput {
@@ -274,6 +302,8 @@ export interface StagedFilePreviewDto {
   size_bytes: number;
   kind: AttachmentKind;
   is_executable: boolean;
+  width?: number | null;
+  height?: number | null;
   preview_data_url: string | null;
   error: string | null;
 }
@@ -283,6 +313,9 @@ export interface OutboxBatchItemInput {
   attachment_path?: string;
   reply_to_message_id?: string;
   pasted_attachment?: PastedAttachmentInput;
+  pasted_blob_id?: string | null;
+  attachment_width?: number | null;
+  attachment_height?: number | null;
   link_preview?: LinkPreviewDto | null;
   reply_quote_text?: string | null;
   attachment_is_spoiler?: boolean;
@@ -298,6 +331,8 @@ export interface SharedMediaItemDto {
   size_bytes: number;
   kind: "image" | "video";
   is_spoiler?: boolean;
+  width?: number | null;
+  height?: number | null;
   media_url: string;
 }
 

@@ -85,6 +85,10 @@ pub struct OutboxEntry {
     #[serde(default)]
     pub attachment_is_spoiler: bool,
     #[serde(default)]
+    pub attachment_width: Option<u32>,
+    #[serde(default)]
+    pub attachment_height: Option<u32>,
+    #[serde(default)]
     pub link_preview: Option<LinkPreviewMetadata>,
     pub status: OutboxStatus,
     pub error_message: Option<String>,
@@ -215,6 +219,8 @@ impl Drop for DpapiProtectedSession {
                 quote.zeroize();
             }
             entry.attachment_is_spoiler = false;
+            entry.attachment_width = None;
+            entry.attachment_height = None;
             if let Some(ref mut lp) = entry.link_preview {
                 lp.url.zeroize();
                 lp.title.zeroize();

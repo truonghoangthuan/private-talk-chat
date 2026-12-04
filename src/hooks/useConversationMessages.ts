@@ -21,6 +21,143 @@ import {
   upsertMessageWithReplySync,
 } from "../lib/ui-polish";
 
+export const MAX_CACHED_CONVERSATIONS = 15;
+const MAX_CACHED_MESSAGES_PER_CONVERSATION = 50;
+
+export interface ConversationViewSnapshot {
+  messages: MessageDto[];
+  pinnedMessages: PinnedMessageDto[];
+  hasMoreHistory: boolean;
+  syncedAt: number;
+}
+
+function degradeExpiredReplyTargets(
+  messages: MessageDto[],
+  expiredSet: Set<string>
+): MessageDto[] {
+  return messages
+    .filter((m) => !expiredSet.has(m.id))
+    .map((m) =>
+      m.reply_to && expiredSet.has(m.reply_to.message_id)
+        ? {
+            ...m,
+            reply_to: {
+              ...m.reply_to,
+              status: "expired" as const,
+              text: null,
+              quoted_text: null,
+              has_attachment: false,
+              attachment_mime: null,
+              attachment_is_spoiler: false,
+            },
+          }
+        : m
+    );
+}
+
+/**
+ * Bounded RAM-only LRU view cache storing at most 15 verified conversation pages (<= 50 messages each).
+ * Never persisted to disk or WebView storage; wiped synchronously on lock, sign-out, leave, or expiry.
+ */
+export class ConversationViewCache {
+  private map = new Map<string, ConversationViewSnapshot>();
+
+  get(conversationId: string): ConversationViewSnapshot | undefined {
+    const existing = this.map.get(conversationId);
+    if (!existing) return undefined;
+    this.map.delete(conversationId);
+    this.map.set(conversationId, existing);
+    return existing;
+  }
+
+  peek(conversationId: string): ConversationViewSnapshot | undefined {
+    return this.map.get(conversationId);
+  }
+
+  set(conversationId: string, snapshot: ConversationViewSnapshot): void {
+    const bounded: ConversationViewSnapshot = {
+      ...snapshot,
+      messages:
+        snapshot.messages.length > MAX_CACHED_MESSAGES_PER_CONVERSATION
+          ? snapshot.messages.slice(-MAX_CACHED_MESSAGES_PER_CONVERSATION)
+          : snapshot.messages,
+    };
+    if (this.map.has(conversationId)) {
+      this.map.delete(conversationId);
+    } else if (this.map.size >= MAX_CACHED_CONVERSATIONS) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.map.delete(oldestKey);
+      }
+    }
+    this.map.set(conversationId, bounded);
+  }
+
+  evict(conversationId: string): void {
+    this.map.delete(conversationId);
+  }
+
+  evictExpired(conversationId: string | null, expiredMessageIds: string[]): void {
+    if (expiredMessageIds.length === 0) return;
+    const expiredSet = new Set(expiredMessageIds);
+    const apply = (cid: string, snap: ConversationViewSnapshot) => {
+      this.map.set(cid, {
+        ...snap,
+        messages: degradeExpiredReplyTargets(snap.messages, expiredSet),
+        pinnedMessages: snap.pinnedMessages.filter((p) => !expiredSet.has(p.message_id)),
+      });
+    };
+    if (conversationId) {
+      const snap = this.map.get(conversationId);
+      if (snap) apply(conversationId, snap);
+      return;
+    }
+    for (const [cid, snap] of this.map.entries()) {
+      apply(cid, snap);
+    }
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  size(): number {
+    return this.map.size;
+  }
+}
+
+export function createConversationSwitchTracker(cache: ConversationViewCache) {
+  let currentSeq = 0;
+  return {
+    beginSwitch(conversationId: string) {
+      currentSeq += 1;
+      const seq = currentSeq;
+      const cached = cache.get(conversationId);
+      if (cached) {
+        return {
+          seq,
+          cacheHit: true,
+          loading: false,
+          messages: cached.messages,
+          pinnedMessages: cached.pinnedMessages,
+          hasMoreHistory: cached.hasMoreHistory,
+        };
+      }
+      return {
+        seq,
+        cacheHit: false,
+        loading: true,
+        messages: [] as MessageDto[],
+        pinnedMessages: [] as PinnedMessageDto[],
+        hasMoreHistory: false,
+      };
+    },
+    isCurrent(seq: number): boolean {
+      return seq === currentSeq;
+    },
+  };
+}
+
 interface UseConversationMessagesOptions {
   user: UserProfileDto | null;
   selectedConversationId: string | null;
@@ -43,7 +180,9 @@ export function useConversationMessages({
   const [messages, setMessages] = useState<MessageDto[]>([]);
   const [pinnedMessages, setPinnedMessages] = useState<PinnedMessageDto[]>([]);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
+  const [liveMessageIds, setLiveMessageIds] = useState<Set<string>>(() => new Set());
   const [replyingTo, setReplyingTo] = useState<MessageDto | null>(null);
   const [replyQuoteText, setReplyQuoteText] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
@@ -53,10 +192,17 @@ export function useConversationMessages({
   const [isViewingHistorical, setIsViewingHistorical] = useState(false);
   const [historicalNewCount, setHistoricalNewCount] = useState(0);
 
+  const viewCacheRef = useRef<ConversationViewCache>(new ConversationViewCache());
+  const loadSeqRef = useRef(0);
   const selectedConvRef = useRef<string | null>(selectedConversationId);
+  const prevSelectedConvRef = useRef<string | null>(null);
   selectedConvRef.current = selectedConversationId;
   const messagesRef = useRef<MessageDto[]>(messages);
   messagesRef.current = messages;
+  const pinnedMessagesRef = useRef<PinnedMessageDto[]>(pinnedMessages);
+  pinnedMessagesRef.current = pinnedMessages;
+  const hasMoreHistoryRef = useRef<boolean>(hasMoreHistory);
+  hasMoreHistoryRef.current = hasMoreHistory;
   const isViewingHistoricalRef = useRef<boolean>(isViewingHistorical);
   isViewingHistoricalRef.current = isViewingHistorical;
   const latestKnownMessageIdRef = useRef<string | null>(null);
@@ -64,6 +210,30 @@ export function useConversationMessages({
   replyingToRef.current = replyingTo;
   const replyQuoteTextRef = useRef<string | null>(replyQuoteText);
   replyQuoteTextRef.current = replyQuoteText;
+
+  const markLiveMessage = useCallback((messageId: string) => {
+    setLiveMessageIds((prev) => {
+      if (prev.has(messageId)) return prev;
+      const next = new Set(prev);
+      next.add(messageId);
+      return next;
+    });
+  }, []);
+
+  const clearConversationCache = useCallback(() => {
+    viewCacheRef.current.clear();
+  }, []);
+
+  const evictConversationCache = useCallback((conversationId: string) => {
+    viewCacheRef.current.evict(conversationId);
+  }, []);
+
+  const evictExpiredFromConversationCache = useCallback(
+    (conversationId: string | null, expiredMessageIds: string[]) => {
+      viewCacheRef.current.evictExpired(conversationId, expiredMessageIds);
+    },
+    []
+  );
 
   const scrollRafRef = useRef<number | null>(null);
   const scrollDelayTimerRef = useRef<number | null>(null);
@@ -109,6 +279,7 @@ export function useConversationMessages({
         if (!active) return;
         setOutboxItems((prev) => prev.filter((item) => item.client_id !== client_id));
         if (selectedConvRef.current === message.conversation_id) {
+          markLiveMessage(message.id);
           setMessages((prev) => upsertMessageWithReplySync(prev, message));
         }
         onMessageCommitted(message);
@@ -119,24 +290,46 @@ export function useConversationMessages({
       p1.then((fn) => fn?.());
       p2.then((fn) => fn?.());
     };
-  }, [user, onMessageCommitted]);
+  }, [user, onMessageCommitted, markLiveMessage]);
 
   useEffect(() => {
+    const prevCid = prevSelectedConvRef.current;
+    if (
+      prevCid &&
+      prevCid !== selectedConversationId &&
+      !isViewingHistoricalRef.current &&
+      messagesRef.current.length > 0
+    ) {
+      viewCacheRef.current.set(prevCid, {
+        messages: messagesRef.current,
+        pinnedMessages: pinnedMessagesRef.current,
+        hasMoreHistory: hasMoreHistoryRef.current,
+        syncedAt: Date.now(),
+      });
+    }
+    prevSelectedConvRef.current = selectedConversationId;
+
     setReplyingTo(null);
     onResetConversationUi();
     setHighlightedMessageId(null);
     setUnreadDividerMessageId(null);
-    setHasMoreHistory(false);
     setLoadingEarlierMessages(false);
     setIsViewingHistorical(false);
     setHistoricalNewCount(0);
+    setLiveMessageIds((prev) => (prev.size === 0 ? prev : new Set()));
     latestKnownMessageIdRef.current = null;
+
     if (!user || !selectedConversationId) {
+      loadSeqRef.current += 1;
       tauriClient.realtimeSetActiveConversation(null).catch(() => {});
+      setLoadingMessages(false);
+      setHasMoreHistory(false);
       setMessages([]);
       setPinnedMessages([]);
       return;
     }
+
+    const seq = ++loadSeqRef.current;
     tauriClient.realtimeSetActiveConversation(selectedConversationId).catch(() => {});
     const unreadSnapshot =
       conversationsRef.current.find((c) => c.id === selectedConversationId)?.unread_count ?? 0;
@@ -147,6 +340,27 @@ export function useConversationMessages({
     if (pendingJump) {
       pendingJumpRef.current = null;
     }
+
+    const cached = !pendingJump ? viewCacheRef.current.get(selectedConversationId) : undefined;
+    if (cached) {
+      messagesRef.current = cached.messages;
+      setMessages(cached.messages);
+      setPinnedMessages(cached.pinnedMessages);
+      setHasMoreHistory(cached.hasMoreHistory);
+      setLoadingMessages(false);
+      latestKnownMessageIdRef.current =
+        cached.messages[cached.messages.length - 1]?.id ?? null;
+      setUnreadDividerMessageId(
+        findUnreadDividerMessageId(cached.messages, unreadSnapshot, user.id)
+      );
+    } else {
+      messagesRef.current = [];
+      setMessages([]);
+      setPinnedMessages([]);
+      setHasMoreHistory(false);
+      setLoadingMessages(true);
+    }
+
     let cancelled = false;
     Promise.all([
       tauriClient.messageLoadInitial(selectedConversationId, 50),
@@ -155,20 +369,31 @@ export function useConversationMessages({
         : Promise.resolve(null),
     ])
       .then(([{ messages: list, pinned_messages: pins }, around]) => {
-        if (cancelled) return;
+        if (cancelled || loadSeqRef.current !== seq) return;
         const latestId = list[list.length - 1]?.id ?? null;
         latestKnownMessageIdRef.current = latestId;
         const detached = Boolean(
           around && around.length > 0 && latestId && !around.some((m) => m.id === latestId)
         );
         const resolved = around && around.length > 0 ? around : list;
+        const nextHasMore =
+          around && around.length > 0 ? true : hasMoreOlderMessages(list.length, 50);
         messagesRef.current = resolved;
         setMessages(resolved);
         setPinnedMessages(pins);
+        setLoadingMessages(false);
         setIsViewingHistorical(detached);
         setHistoricalNewCount(0);
-        setHasMoreHistory(around && around.length > 0 ? true : hasMoreOlderMessages(list.length, 50));
+        setHasMoreHistory(nextHasMore);
         setUnreadDividerMessageId(findUnreadDividerMessageId(list, unreadSnapshot, user.id));
+        if (!detached) {
+          viewCacheRef.current.set(selectedConversationId, {
+            messages: resolved,
+            pinnedMessages: pins,
+            hasMoreHistory: nextHasMore,
+            syncedAt: Date.now(),
+          });
+        }
         const lastIncoming = [...list]
           .reverse()
           .find((m) => m.sender_id !== user.id && !m.is_removed);
@@ -176,7 +401,9 @@ export function useConversationMessages({
           tauriClient
             .messageMarkSeen(selectedConversationId, lastIncoming.id)
             .then(() => {
-              if (!cancelled) onClearConversationUnread(selectedConversationId);
+              if (!cancelled && loadSeqRef.current === seq) {
+                onClearConversationUnread(selectedConversationId);
+              }
             })
             .catch(() => {});
         } else if (unreadSnapshot > 0) {
@@ -187,10 +414,13 @@ export function useConversationMessages({
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setMessages([]);
-          setPinnedMessages([]);
-          setHasMoreHistory(false);
+        if (!cancelled && loadSeqRef.current === seq) {
+          setLoadingMessages(false);
+          if (!cached) {
+            setMessages([]);
+            setPinnedMessages([]);
+            setHasMoreHistory(false);
+          }
         }
       });
     return () => {
@@ -306,7 +536,11 @@ export function useConversationMessages({
       const replyTarget = replyingToRef.current;
       const replyQuote = replyTarget ? replyQuoteTextRef.current : null;
 
-      const firstSpoiler = Boolean(attachments?.[0]?.isSpoiler);
+      const firstItem = attachments?.[0];
+      const firstSpoiler = Boolean(firstItem?.isSpoiler);
+      const firstBlobId = firstItem?.pastedBlobId;
+      const firstWidth = firstItem?.width ?? null;
+      const firstHeight = firstItem?.height ?? null;
 
       if (attachments && attachments.length > 0) {
         const batchItems: import("../lib/types").OutboxBatchItemInput[] = attachments.map(
@@ -316,7 +550,11 @@ export function useConversationMessages({
             reply_to_message_id: index === 0 ? replyTarget?.id : undefined,
             reply_quote_text: index === 0 ? replyQuote : null,
             attachment_is_spoiler: Boolean(item.isSpoiler),
-            pasted_attachment: item.source === "pasted" ? item.pasted : undefined,
+            pasted_attachment:
+              item.source === "pasted" && !item.pastedBlobId ? item.pasted : undefined,
+            pasted_blob_id: item.pastedBlobId,
+            attachment_width: item.width ?? null,
+            attachment_height: item.height ?? null,
             link_preview: index === 0 ? linkPreview ?? null : null,
           })
         );
@@ -344,7 +582,10 @@ export function useConversationMessages({
           pastedAttachment,
           linkPreview,
           replyQuote,
-          firstSpoiler
+          firstSpoiler,
+          firstBlobId,
+          firstWidth,
+          firstHeight
         );
         setReplyingTo(null);
         setReplyQuoteText(null);
@@ -371,6 +612,7 @@ export function useConversationMessages({
         }
         setReplyingTo(null);
         setReplyQuoteText(null);
+        markLiveMessage(optimistic.id);
         setMessages((prev) => [...prev, optimistic]);
         try {
           const sent = await tauriClient.messageSend(
@@ -383,6 +625,7 @@ export function useConversationMessages({
             replyQuote
           );
           if (selectedConvRef.current === convId) {
+            markLiveMessage(sent.id);
             setMessages((prev) => reconcileOptimisticMessage(prev, optimistic.id, sent));
           }
           onMessageCommitted(sent);
@@ -426,11 +669,15 @@ export function useConversationMessages({
           pastedAttachment,
           linkPreview,
           replyQuote,
-          firstSpoiler
+          firstSpoiler,
+          firstBlobId,
+          firstWidth,
+          firstHeight
         );
         setReplyingTo(null);
         setReplyQuoteText(null);
         if (selectedConvRef.current === convId) {
+          markLiveMessage(sent.id);
           setMessages((prev) => upsertMessageWithReplySync(prev, sent));
         }
         onMessageCommitted(sent);
@@ -444,7 +691,10 @@ export function useConversationMessages({
             pastedAttachment,
             linkPreview,
             replyQuote,
-            firstSpoiler
+            firstSpoiler,
+            firstBlobId,
+            firstWidth,
+            firstHeight
           );
           setReplyingTo(null);
           setReplyQuoteText(null);
@@ -470,6 +720,31 @@ export function useConversationMessages({
     setMessages((prev) => upsertMessageWithReplySync(prev, wiped));
     setPinnedMessages((prev) => syncPinnedMessage(prev, wiped));
   }, []);
+
+  const handleRemoveMessagesBatch = useCallback(
+    async (messageIds: string[]): Promise<string[]> => {
+      if (!selectedConversationId || messageIds.length === 0) return [];
+      const res = await tauriClient.messageRemoveBatch(selectedConversationId, messageIds);
+      if (res.updated_messages.length > 0) {
+        setMessages((prev) => {
+          let next = prev;
+          for (const wiped of res.updated_messages) {
+            next = upsertMessageWithReplySync(next, wiped);
+          }
+          return next;
+        });
+        setPinnedMessages((prev) => {
+          let next = prev;
+          for (const wiped of res.updated_messages) {
+            next = syncPinnedMessage(next, wiped);
+          }
+          return next;
+        });
+      }
+      return res.removed_ids;
+    },
+    [selectedConversationId]
+  );
 
   const handleTogglePinMessage = useCallback(
     async (msg: MessageDto) => {
@@ -535,32 +810,137 @@ export function useConversationMessages({
 
   const handleToggleReaction = useCallback(
     async (messageId: string, emoji: string) => {
-      if (!selectedConversationId) return;
-      const updatedReactions = await tauriClient.messageToggleReaction(
-        selectedConversationId,
-        messageId,
-        emoji
-      );
+      if (!selectedConversationId || !user) return;
+      let previousReactions: MessageDto["reactions"] | null = null;
       setMessages((prev) =>
-        prev.map((m) => (m.id === messageId ? { ...m, reactions: updatedReactions } : m))
+        prev.map((m) => {
+          if (m.id !== messageId) return m;
+          previousReactions = m.reactions;
+          const existing = m.reactions.find((r) => r.emoji === emoji);
+          let nextReactions: MessageDto["reactions"];
+          if (existing) {
+            if (existing.reacted_by_me) {
+              nextReactions = m.reactions
+                .map((r) =>
+                  r.emoji === emoji
+                    ? {
+                        ...r,
+                        count: Math.max(0, r.count - 1),
+                        reacted_by_me: false,
+                        reactors: r.reactors.filter((u) => u.user_id !== user.id),
+                      }
+                    : r
+                )
+                .filter((r) => r.count > 0);
+            } else {
+              nextReactions = m.reactions.map((r) =>
+                r.emoji === emoji
+                  ? {
+                      ...r,
+                      count: r.count + 1,
+                      reacted_by_me: true,
+                      reactors: [
+                        ...r.reactors,
+                        { user_id: user.id, display_name: user.display_name },
+                      ],
+                    }
+                  : r
+              );
+            }
+          } else {
+            nextReactions = [
+              ...m.reactions,
+              {
+                emoji,
+                count: 1,
+                reacted_by_me: true,
+                reactors: [{ user_id: user.id, display_name: user.display_name }],
+              },
+            ];
+          }
+          return { ...m, reactions: nextReactions };
+        })
       );
+      try {
+        const updatedReactions = await tauriClient.messageToggleReaction(
+          selectedConversationId,
+          messageId,
+          emoji
+        );
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, reactions: updatedReactions } : m))
+        );
+      } catch (err) {
+        if (previousReactions !== null) {
+          const rollback = previousReactions;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === messageId ? { ...m, reactions: rollback } : m))
+          );
+        }
+        throw err;
+      }
     },
-    [selectedConversationId]
+    [selectedConversationId, user]
   );
 
   const handleVotePoll = useCallback(
     async (messageId: string, optionIndices: number[]) => {
-      if (!selectedConversationId) return;
-      const updatedPoll = await tauriClient.pollVote(
-        selectedConversationId,
-        messageId,
-        optionIndices
-      );
+      if (!selectedConversationId || !user) return;
+      const picked = new Set(optionIndices);
+      let previousPoll: MessageDto["poll"] = null;
+      let captured = false;
       setMessages((prev) =>
-        prev.map((m) => (m.id === messageId ? { ...m, poll: updatedPoll } : m))
+        prev.map((m) => {
+          if (m.id !== messageId || !m.poll) return m;
+          previousPoll = m.poll;
+          captured = true;
+          const nextOptions = m.poll.options.map((opt) => {
+            const shouldVote = picked.has(opt.index);
+            if (shouldVote === opt.voted_by_me) return opt;
+            const voters = shouldVote
+              ? [...opt.voters, { user_id: user.id, display_name: user.display_name }]
+              : opt.voters.filter((v) => v.user_id !== user.id);
+            return {
+              ...opt,
+              voted_by_me: shouldVote,
+              vote_count: voters.length,
+              voters,
+            };
+          });
+          const distinctVoters = new Set<string>();
+          for (const opt of nextOptions) {
+            for (const v of opt.voters) distinctVoters.add(v.user_id);
+          }
+          return {
+            ...m,
+            poll: {
+              ...m.poll,
+              options: nextOptions,
+              total_voters: distinctVoters.size,
+            },
+          };
+        })
       );
+      try {
+        const updatedPoll = await tauriClient.pollVote(
+          selectedConversationId,
+          messageId,
+          optionIndices
+        );
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, poll: updatedPoll } : m))
+        );
+      } catch (err) {
+        if (captured) {
+          const rollback = previousPoll;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === messageId ? { ...m, poll: rollback } : m))
+          );
+        }
+        throw err;
+      }
     },
-    [selectedConversationId]
+    [selectedConversationId, user]
   );
 
   const handleClosePoll = useCallback(
@@ -575,10 +955,15 @@ export function useConversationMessages({
   );
 
   const resetOnLogout = useCallback(() => {
+    loadSeqRef.current += 1;
+    prevSelectedConvRef.current = null;
+    viewCacheRef.current.clear();
     cancelPendingScroll();
     setMessages([]);
     setOutboxItems([]);
     setPinnedMessages([]);
+    setLiveMessageIds(new Set());
+    setLoadingMessages(false);
     setReplyingTo(null);
     setReplyQuoteText(null);
     setHasMoreHistory(false);
@@ -667,7 +1052,13 @@ export function useConversationMessages({
     pinnedMessages,
     setPinnedMessages,
     hasMoreHistory,
+    loadingMessages,
     loadingEarlierMessages,
+    liveMessageIds,
+    markLiveMessage,
+    clearConversationCache,
+    evictConversationCache,
+    evictExpiredFromConversationCache,
     isViewingHistorical,
     isViewingHistoricalRef,
     historicalNewCount,
@@ -687,6 +1078,7 @@ export function useConversationMessages({
     handleSendMessage,
     handleEditMessage,
     handleRemoveMessage,
+    handleRemoveMessagesBatch,
     handleTogglePinMessage,
     handleUnpinMessage,
     handleToggleReaction,

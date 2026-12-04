@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Search, Square, X } from "lucide-react";
 import appIcon from "../../assets/app-icon.png";
+
+async function loadCurrentWindow() {
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  return getCurrentWindow();
+}
 
 interface TitlebarProps {
   unlocked: boolean;
@@ -14,22 +18,28 @@ export function Titlebar({ unlocked, onOpenSearch }: TitlebarProps) {
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | null = null;
-    try {
-      const win = getCurrentWindow();
-      void win.isMaximized().then((m) => {
-        if (active) setMaximized(m);
-      });
-      void win
-        .onResized(async () => {
-          const m = await win.isMaximized().catch(() => false);
+    void loadCurrentWindow()
+      .then((win) => {
+        if (!active) return;
+        void win.isMaximized().then((m) => {
           if (active) setMaximized(m);
-        })
-        .then((fn) => {
-          unlisten = fn;
         });
-    } catch {
-      // Non-Tauri browser preview fallback.
-    }
+        void win
+          .onResized(async () => {
+            const m = await win.isMaximized().catch(() => false);
+            if (active) setMaximized(m);
+          })
+          .then((fn) => {
+            if (active) {
+              unlisten = fn;
+            } else {
+              fn();
+            }
+          });
+      })
+      .catch(() => {
+        // Non-Tauri browser preview fallback.
+      });
     return () => {
       active = false;
       unlisten?.();
@@ -38,7 +48,7 @@ export function Titlebar({ unlocked, onOpenSearch }: TitlebarProps) {
 
   const handleToggleMaximize = async () => {
     try {
-      const win = getCurrentWindow();
+      const win = await loadCurrentWindow();
       await win.toggleMaximize();
       setMaximized(await win.isMaximized());
     } catch {
@@ -76,7 +86,7 @@ export function Titlebar({ unlocked, onOpenSearch }: TitlebarProps) {
 
         <button
           type="button"
-          onClick={() => void getCurrentWindow().minimize().catch(() => {})}
+          onClick={() => void loadCurrentWindow().then((win) => win.minimize()).catch(() => {})}
           aria-label="Minimize"
           title="Minimize"
           className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
@@ -96,7 +106,7 @@ export function Titlebar({ unlocked, onOpenSearch }: TitlebarProps) {
 
         <button
           type="button"
-          onClick={() => void getCurrentWindow().close().catch(() => {})}
+          onClick={() => void loadCurrentWindow().then((win) => win.close()).catch(() => {})}
           aria-label="Close"
           title="Close"
           className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[#EF4444] hover:text-white transition-colors"

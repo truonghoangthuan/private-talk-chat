@@ -66,16 +66,125 @@ pub enum MediaProtocolSync {
 fn empty_status_response(status: StatusCode) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
+        .header(header::CACHE_CONTROL, "no-store")
         .body(Vec::new())
+        .expect("valid response")
+}
+
+/// Parses a single RFC 9110 `Range` byte specifier (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`).
+fn parse_single_byte_range(
+    header_val: &str,
+    total_len: usize,
+) -> Result<(usize, usize), StatusCode> {
+    if total_len == 0 {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    let trimmed = header_val.trim();
+    let Some(prefix) = trimmed.get(..6) else {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    };
+    if !prefix.eq_ignore_ascii_case("bytes=") {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    let spec = trimmed[6..].trim();
+    if spec.is_empty() || spec.contains(',') {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    };
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: usize = end_s
+            .parse()
+            .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+        if suffix == 0 {
+            return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+        }
+        let take = suffix.min(total_len);
+        return Ok((total_len - take, total_len - 1));
+    }
+    let start: usize = start_s
+        .parse()
+        .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+    if start >= total_len {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let parsed_end: usize = end_s
+            .parse()
+            .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+        if parsed_end < start {
+            return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+        }
+        parsed_end.min(total_len - 1)
+    };
+    Ok((start, end))
+}
+
+/// Builds a fail-closed HTTP `200`/`206`/`416`/`403` media response, checking session unlock immediately before responding.
+pub fn build_media_bytes_response(
+    state: &AppState,
+    mime_type: &str,
+    bytes: &[u8],
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    if !state.is_session_unlocked() {
+        return empty_status_response(StatusCode::FORBIDDEN);
+    }
+    if !commands::messages::is_inline_media_mime(mime_type) {
+        return empty_status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let total_len = bytes.len();
+    if let Some(rh) = range_header {
+        match parse_single_byte_range(rh, total_len) {
+            Ok((start, end)) => {
+                let slice_len = end - start + 1;
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, mime_type)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total_len}"),
+                    )
+                    .header(header::CONTENT_LENGTH, slice_len.to_string())
+                    .body(bytes[start..=end].to_vec())
+                    .expect("valid response");
+            }
+            Err(status) => {
+                return Response::builder()
+                    .status(status)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Vec::new())
+                    .expect("valid response");
+            }
+        }
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total_len.to_string())
+        .body(bytes.to_vec())
         .expect("valid response")
 }
 
 /// Shared synchronous session-gating, URI validation, MIME allowlist, and RAM cache lookup
 /// used by both `privatetalk-media://` runtime protocol and tests.
-pub fn resolve_media_protocol_sync(state: &AppState, uri_path: &str) -> MediaProtocolSync {
-    match state.active_session() {
-        Ok(sess) if !sess.is_locked => {}
-        _ => return MediaProtocolSync::Ready(empty_status_response(StatusCode::FORBIDDEN)),
+pub fn resolve_media_protocol_with_range_sync(
+    state: &AppState,
+    uri_path: &str,
+    range_header: Option<&str>,
+) -> MediaProtocolSync {
+    if !state.is_session_unlocked() {
+        return MediaProtocolSync::Ready(empty_status_response(StatusCode::FORBIDDEN));
     }
 
     if is_avatar_uri_path(uri_path) {
@@ -84,14 +193,19 @@ pub fn resolve_media_protocol_sync(state: &AppState, uri_path: &str) -> MediaPro
             Err(status) => return MediaProtocolSync::Ready(empty_status_response(status)),
         };
         return match state.avatar_cache.get(&avatar_key) {
-            Some(entry) => MediaProtocolSync::Ready(
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, entry.mime_type)
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .body(entry.bytes)
-                    .expect("valid response"),
-            ),
+            Some(entry) => {
+                if !state.is_session_unlocked() {
+                    return MediaProtocolSync::Ready(empty_status_response(StatusCode::FORBIDDEN));
+                }
+                MediaProtocolSync::Ready(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, entry.mime_type)
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .body(entry.bytes.to_vec())
+                        .expect("valid response"),
+                )
+            }
             None => MediaProtocolSync::FetchAvatar(avatar_key),
         };
     }
@@ -108,33 +222,40 @@ pub fn resolve_media_protocol_sync(state: &AppState, uri_path: &str) -> MediaPro
                 state.media_descriptor_cache.remove(conv_id, msg_id);
                 return MediaProtocolSync::Ready(empty_status_response(StatusCode::NOT_FOUND));
             }
-            if !commands::messages::is_inline_media_mime(&entry.mime_type) {
-                return MediaProtocolSync::Ready(empty_status_response(
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                ));
-            }
-            MediaProtocolSync::Ready(
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, entry.mime_type)
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .body(entry.bytes.to_vec())
-                    .expect("valid response"),
-            )
+            MediaProtocolSync::Ready(build_media_bytes_response(
+                state,
+                &entry.mime_type,
+                &entry.bytes,
+                range_header,
+            ))
         }
         None => MediaProtocolSync::FetchMedia(conv_id, msg_id),
+    }
+}
+
+pub fn resolve_media_protocol_sync(state: &AppState, uri_path: &str) -> MediaProtocolSync {
+    resolve_media_protocol_with_range_sync(state, uri_path, None)
+}
+
+/// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` and
+/// `/avatar/<user_id>/<filename>` synchronously from RAM caches with optional RFC 9110 Range.
+pub fn handle_media_protocol_with_range(
+    state: &AppState,
+    uri_path: &str,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
+    match resolve_media_protocol_with_range_sync(state, uri_path, range_header) {
+        MediaProtocolSync::Ready(resp) => resp,
+        MediaProtocolSync::FetchAvatar(_) | MediaProtocolSync::FetchMedia(_, _) => {
+            empty_status_response(StatusCode::NOT_FOUND)
+        }
     }
 }
 
 /// Handles `privatetalk-media://localhost/<conversation_id>/<message_id>` and
 /// `/avatar/<user_id>/<filename>` synchronously from RAM caches.
 pub fn handle_media_protocol(state: &AppState, uri_path: &str) -> Response<Vec<u8>> {
-    match resolve_media_protocol_sync(state, uri_path) {
-        MediaProtocolSync::Ready(resp) => resp,
-        MediaProtocolSync::FetchAvatar(_) | MediaProtocolSync::FetchMedia(_, _) => {
-            empty_status_response(StatusCode::NOT_FOUND)
-        }
-    }
+    handle_media_protocol_with_range(state, uri_path, None)
 }
 
 pub fn trigger_os_auto_lock<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
@@ -195,11 +316,7 @@ pub fn run() {
                         .lock()
                         .expect("preferences mutex")
                         .idle_lock_minutes;
-                    let is_unlocked = st
-                        .active_session()
-                        .map(|s| (!s.is_locked).then_some(s.user_id))
-                        .ok()
-                        .flatten();
+                    let is_unlocked = st.unlocked_user_id();
                     if let Some(uid) = is_unlocked {
                         let now = chrono::Utc::now();
                         if matches!(
@@ -311,18 +428,34 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("privatetalk-media", |ctx, request, responder| {
             let app_handle = ctx.app_handle().clone();
             let state = app_handle.state::<AppState>();
-            match resolve_media_protocol_sync(&state, request.uri().path()) {
+            let range_header = request
+                .headers()
+                .get(header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            match resolve_media_protocol_with_range_sync(
+                &state,
+                request.uri().path(),
+                range_header.as_deref(),
+            ) {
                 MediaProtocolSync::Ready(resp) => responder.respond(resp),
                 MediaProtocolSync::FetchAvatar(avatar_key) => {
                     tauri::async_runtime::spawn(async move {
                         let state = app_handle.state::<AppState>();
                         let resp = match commands::load_verified_avatar_bytes(&state, &avatar_key).await {
+                            Ok(entry) if !state.is_session_unlocked() => {
+                                let _ = entry;
+                                empty_status_response(StatusCode::FORBIDDEN)
+                            }
                             Ok(entry) => Response::builder()
                                 .status(StatusCode::OK)
                                 .header(header::CONTENT_TYPE, entry.mime_type)
                                 .header(header::CACHE_CONTROL, "no-store")
-                                .body(entry.bytes)
+                                .body(entry.bytes.to_vec())
                                 .expect("valid response"),
+                            Err(_) if !state.is_session_unlocked() => {
+                                empty_status_response(StatusCode::FORBIDDEN)
+                            }
                             Err(_) => empty_status_response(StatusCode::NOT_FOUND),
                         };
                         responder.respond(resp);
@@ -332,15 +465,15 @@ pub fn run() {
                     tauri::async_runtime::spawn(async move {
                         let state = app_handle.state::<AppState>();
                         let resp = match commands::messages::load_verified_media_bytes(&state, conv_id, msg_id).await {
-                            Ok((entry, _)) if !commands::messages::is_inline_media_mime(&entry.mime_type) => {
-                                empty_status_response(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                            Ok((entry, _)) => build_media_bytes_response(
+                                &state,
+                                &entry.mime_type,
+                                &entry.bytes,
+                                range_header.as_deref(),
+                            ),
+                            Err(_) if !state.is_session_unlocked() => {
+                                empty_status_response(StatusCode::FORBIDDEN)
                             }
-                            Ok((entry, _)) => Response::builder()
-                                .status(StatusCode::OK)
-                                .header(header::CONTENT_TYPE, entry.mime_type)
-                                .header(header::CACHE_CONTROL, "no-store")
-                                .body(entry.bytes.to_vec())
-                                .expect("valid response"),
                             Err(_) => empty_status_response(StatusCode::NOT_FOUND),
                         };
                         responder.respond(resp);
@@ -399,6 +532,7 @@ pub fn run() {
             commands::messages::message_send,
             commands::messages::message_edit,
             commands::messages::message_remove,
+            commands::messages::message_remove_batch,
             commands::messages::message_pin,
             commands::messages::message_unpin,
             commands::messages::message_list_pinned,
@@ -409,6 +543,8 @@ pub fn run() {
             commands::messages::message_mark_seen,
             commands::messages::message_save_attachment,
             commands::messages::attachment_stage_preview,
+            commands::messages::attachment_stage_pasted_bytes,
+            commands::messages::attachment_discard_staged_paste,
             commands::messages::message_copy_image,
             commands::messages::typing_set_status,
             commands::messages::realtime_set_active_conversation,

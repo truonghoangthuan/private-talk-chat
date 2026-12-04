@@ -213,11 +213,30 @@ impl SupabaseClient {
                     .cloned()
                     .ok_or(SupabaseError::NotFound("avatar"))
             }
-            "chat-media" => store
-                .chat_media
-                .get(object_path)
-                .cloned()
-                .ok_or(SupabaseError::NotFound("media object")),
+            "chat-media" => {
+                if let Some(uid) = access_token
+                    .strip_prefix("local-access-")
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                {
+                    let conv_id = object_path
+                        .split('/')
+                        .next()
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                        .ok_or(SupabaseError::Forbidden("invalid media path"))?;
+                    let is_member = store
+                        .members
+                        .iter()
+                        .any(|m| m.conversation_id == conv_id && m.user_id == uid);
+                    if !is_member {
+                        return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+                    }
+                }
+                store
+                    .chat_media
+                    .get(object_path)
+                    .cloned()
+                    .ok_or(SupabaseError::NotFound("media object"))
+            }
             _ => Err(SupabaseError::NotFound("bucket")),
         }
     }

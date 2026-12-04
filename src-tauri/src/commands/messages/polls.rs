@@ -20,7 +20,7 @@ use crate::supabase::{MessageRow, PollClosureRow, PollVoteRow};
 
 use super::{ensure_group_rekeyed_for_send, preload_conversation_epochs};
 
-fn build_empty_poll_state(poll_def: &PollDefinitionEnvelope) -> PollStateDto {
+pub(super) fn build_empty_poll_state(poll_def: &PollDefinitionEnvelope) -> PollStateDto {
     PollStateDto {
         question: poll_def.question.clone(),
         allow_multiple: poll_def.allow_multiple,
@@ -44,45 +44,22 @@ fn build_empty_poll_state(poll_def: &PollDefinitionEnvelope) -> PollStateDto {
     }
 }
 
-pub async fn hydrate_polls_for_messages(
-    state: &AppState,
-    sess: &DpapiProtectedSession,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn aggregate_poll_rows(
     conversation_id: Uuid,
+    current_user_id: Uuid,
     conv_is_group: bool,
     conv_host_id: Option<Uuid>,
     active_member_ids: &HashSet<Uuid>,
     poll_defs: &[(Uuid, Uuid, PollDefinitionEnvelope)],
-) -> Result<HashMap<Uuid, PollStateDto>, AppError> {
+    votes: &[PollVoteRow],
+    closures: &[PollClosureRow],
+    profiles: &HashMap<Uuid, crate::supabase::ProfileRow>,
+    epoch_keys: &HashMap<i32, [u8; 32]>,
+) -> HashMap<Uuid, PollStateDto> {
     if !conv_is_group || poll_defs.is_empty() {
-        return Ok(HashMap::new());
+        return HashMap::new();
     }
-
-    let message_ids: Vec<Uuid> = poll_defs.iter().map(|(mid, _, _)| *mid).collect();
-    let (votes, closures) = tokio::try_join!(
-        state
-            .supabase
-            .list_poll_votes_for_messages(&sess.supabase_access_token, conversation_id, &message_ids),
-        state
-            .supabase
-            .list_poll_closures_for_messages(&sess.supabase_access_token, conversation_id, &message_ids),
-    )?;
-
-    let mut user_ids_set: HashSet<Uuid> = HashSet::new();
-    let mut epochs_set: HashSet<i32> = HashSet::new();
-    for v in &votes {
-        user_ids_set.insert(v.user_id);
-        epochs_set.insert(v.epoch);
-    }
-    for c in &closures {
-        user_ids_set.insert(c.closed_by);
-    }
-    let user_ids: Vec<Uuid> = user_ids_set.into_iter().collect();
-    let epochs: Vec<i32> = epochs_set.into_iter().collect();
-
-    let (profiles, epoch_keys) = tokio::try_join!(
-        get_profiles_cached(state, &sess.supabase_access_token, &user_ids),
-        preload_conversation_epochs(state, sess, conversation_id, &epochs),
-    )?;
 
     let creator_by_msg: HashMap<Uuid, Uuid> = poll_defs
         .iter()
@@ -167,7 +144,7 @@ pub async fn hydrate_polls_for_messages(
             .push((row.user_id, profile.display_name.clone(), env.option_indices));
     }
 
-    let my_id_str = sess.user_id.to_string();
+    let my_id_str = current_user_id.to_string();
     let mut out = HashMap::new();
     for (mid, _, def) in poll_defs {
         let mut option_voters: Vec<Vec<(Uuid, String)>> = vec![Vec::new(); def.options.len()];
@@ -191,7 +168,7 @@ pub async fn hydrate_polls_for_messages(
             .enumerate()
             .map(|(idx, label)| {
                 let raw = &option_voters[idx];
-                let voted_by_me = raw.iter().any(|(uid, _)| *uid == sess.user_id);
+                let voted_by_me = raw.iter().any(|(uid, _)| *uid == current_user_id);
                 let mut voters: Vec<PollVoterDto> = raw
                     .iter()
                     .map(|(uid, name)| PollVoterDto {
@@ -231,8 +208,61 @@ pub async fn hydrate_polls_for_messages(
             },
         );
     }
+    out
+}
 
-    Ok(out)
+pub async fn hydrate_polls_for_messages(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    conversation_id: Uuid,
+    conv_is_group: bool,
+    conv_host_id: Option<Uuid>,
+    active_member_ids: &HashSet<Uuid>,
+    poll_defs: &[(Uuid, Uuid, PollDefinitionEnvelope)],
+) -> Result<HashMap<Uuid, PollStateDto>, AppError> {
+    if !conv_is_group || poll_defs.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let message_ids: Vec<Uuid> = poll_defs.iter().map(|(mid, _, _)| *mid).collect();
+    let (votes, closures) = tokio::try_join!(
+        state
+            .supabase
+            .list_poll_votes_for_messages(&sess.supabase_access_token, conversation_id, &message_ids),
+        state
+            .supabase
+            .list_poll_closures_for_messages(&sess.supabase_access_token, conversation_id, &message_ids),
+    )?;
+
+    let mut user_ids_set: HashSet<Uuid> = HashSet::new();
+    let mut epochs_set: HashSet<i32> = HashSet::new();
+    for v in &votes {
+        user_ids_set.insert(v.user_id);
+        epochs_set.insert(v.epoch);
+    }
+    for c in &closures {
+        user_ids_set.insert(c.closed_by);
+    }
+    let user_ids: Vec<Uuid> = user_ids_set.into_iter().collect();
+    let epochs: Vec<i32> = epochs_set.into_iter().collect();
+
+    let (profiles, epoch_keys) = tokio::try_join!(
+        get_profiles_cached(state, &sess.supabase_access_token, &user_ids),
+        preload_conversation_epochs(state, sess, conversation_id, &epochs),
+    )?;
+
+    Ok(aggregate_poll_rows(
+        conversation_id,
+        sess.user_id,
+        conv_is_group,
+        conv_host_id,
+        active_member_ids,
+        poll_defs,
+        &votes,
+        &closures,
+        &profiles,
+        &epoch_keys,
+    ))
 }
 
 async fn load_verified_group_poll(
@@ -241,33 +271,25 @@ async fn load_verified_group_poll(
     cid: Uuid,
     mid: Uuid,
 ) -> Result<(crate::supabase::ConversationRow, HashSet<Uuid>, MessageRow, PollDefinitionEnvelope), AppError> {
-    let convs = state
-        .supabase
-        .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
-        .await?;
-    let conv = convs
-        .into_iter()
-        .find(|c| c.id == cid)
-        .ok_or_else(|| AppError::new("NOT_FOUND", "Conversation not found"))?;
+    let (conv, members, msg) = tokio::try_join!(
+        state
+            .supabase
+            .get_conversation_by_id(&sess.supabase_access_token, cid),
+        state
+            .supabase
+            .list_conversation_members(&sess.supabase_access_token, cid),
+        state.supabase.get_message(&sess.supabase_access_token, mid),
+    )?;
     if !conv.is_group {
         return Err(AppError::new(
             "FORBIDDEN",
             "Polls are only available in group conversations.",
         ));
     }
-    let members = state
-        .supabase
-        .list_conversation_members(&sess.supabase_access_token, cid)
-        .await?;
     let active_member_ids: HashSet<Uuid> = members.iter().map(|m| m.user_id).collect();
     if !active_member_ids.contains(&sess.user_id) {
         return Err(AppError::new("FORBIDDEN", "Not a conversation member"));
     }
-
-    let msg = state
-        .supabase
-        .get_message(&sess.supabase_access_token, mid)
-        .await?;
     if msg.conversation_id != cid || msg.is_removed {
         return Err(AppError::new("NOT_FOUND", "Poll message not found"));
     }
@@ -275,8 +297,10 @@ async fn load_verified_group_poll(
     let (Some(ct), Some(n), Some(s)) = (&msg.ciphertext, &msg.nonce, &msg.signature) else {
         return Err(AppError::new("VERIFICATION_FAILED", "Poll integrity check failed"));
     };
-    let epoch_key = ensure_epoch_key(state, cid, msg.epoch).await?;
-    let sender = get_profile_cached(state, &sess.supabase_access_token, msg.sender_id).await?;
+    let (epoch_key, sender) = tokio::try_join!(
+        ensure_epoch_key(state, cid, msg.epoch),
+        get_profile_cached(state, &sess.supabase_access_token, msg.sender_id),
+    )?;
     let sender_pub: [u8; 32] = sender
         .public_sign_key
         .as_slice()
@@ -288,6 +312,49 @@ async fn load_verified_group_poll(
         .poll
         .ok_or_else(|| AppError::new("INVALID_STATE", "Target message is not a poll"))?;
     Ok((conv, active_member_ids, msg, poll_def))
+}
+
+async fn is_poll_closed_verified(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    cid: Uuid,
+    mid: Uuid,
+    creator_id: Uuid,
+    host_id: Option<Uuid>,
+) -> Result<bool, AppError> {
+    let closures = state
+        .supabase
+        .list_poll_closures_for_messages(&sess.supabase_access_token, cid, &[mid])
+        .await?;
+    if closures.is_empty() {
+        return Ok(false);
+    }
+    let closer_ids: Vec<Uuid> = closures
+        .iter()
+        .filter(|c| c.message_id == mid && (c.closed_by == creator_id || host_id == Some(c.closed_by)))
+        .map(|c| c.closed_by)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if closer_ids.is_empty() {
+        return Ok(false);
+    }
+    let profiles = get_profiles_cached(state, &sess.supabase_access_token, &closer_ids).await?;
+    for c in closures {
+        if c.message_id != mid || (c.closed_by != creator_id && host_id != Some(c.closed_by)) {
+            continue;
+        }
+        let Some(prof) = profiles.get(&c.closed_by) else {
+            continue;
+        };
+        let Ok(pub_sign): Result<[u8; 32], _> = prof.public_sign_key.as_slice().try_into() else {
+            continue;
+        };
+        if verify_poll_close(cid, c.message_id, c.closed_by, c.epoch, &pub_sign, &c.signature) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub async fn hydrate_poll_for_message(
@@ -339,14 +406,10 @@ pub async fn poll_create_core(
         ));
     }
 
-    let convs = state
+    let conv = state
         .supabase
-        .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
         .await?;
-    let conv = convs
-        .into_iter()
-        .find(|c| c.id == cid)
-        .ok_or_else(|| AppError::new("NOT_FOUND", "Conversation not found"))?;
     if !conv.is_group {
         return Err(AppError::new(
             "FORBIDDEN",
@@ -468,17 +531,7 @@ pub async fn poll_vote_core(
     let (conv, active_member_ids, msg, poll_def) =
         load_verified_group_poll(state, &sess, cid, mid).await?;
 
-    let pre_state = hydrate_polls_for_messages(
-        state,
-        &sess,
-        cid,
-        conv.is_group,
-        conv.host_id,
-        &active_member_ids,
-        &[(msg.id, msg.sender_id, poll_def.clone())],
-    )
-    .await?;
-    if pre_state.get(&mid).map(|p| p.is_closed).unwrap_or(false) {
+    if is_poll_closed_verified(state, &sess, cid, mid, msg.sender_id, conv.host_id).await? {
         return Err(AppError::new("POLL_CLOSED", "This poll has been closed."));
     }
 
@@ -575,17 +628,7 @@ pub async fn poll_close_core(
         ));
     }
 
-    let pre_state = hydrate_polls_for_messages(
-        state,
-        &sess,
-        cid,
-        conv.is_group,
-        conv.host_id,
-        &active_member_ids,
-        &[(msg.id, msg.sender_id, poll_def.clone())],
-    )
-    .await?;
-    if pre_state.get(&mid).map(|p| p.is_closed).unwrap_or(false) {
+    if is_poll_closed_verified(state, &sess, cid, mid, msg.sender_id, conv.host_id).await? {
         return Err(AppError::new("POLL_CLOSED", "This poll is already closed."));
     }
 

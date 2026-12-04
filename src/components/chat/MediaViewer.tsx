@@ -1,19 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
+import { Check, Copy, Download, Eye, EyeOff, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
 import { tauriClient, extractErrorMessage } from "../../lib/tauri-client";
 import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import type { MediaAttachmentDto } from "../../lib/types";
 import {
-  type ConversationMediaGalleryItem,
   MAX_LIGHTBOX_ZOOM,
   MIN_LIGHTBOX_ZOOM,
-  resolveLightboxStepIndex,
   shouldOpenMediaLightbox,
   stepLightboxZoom,
   toggleDoubleClickZoom,
   zoomFromWheelDelta,
 } from "../../lib/ui-polish";
+export { MediaLightbox, type MediaLightboxProps } from "./MediaLightbox";
 
 interface MediaViewerProps {
   conversationId: string;
@@ -177,6 +176,7 @@ export function MediaViewer({
         <img
           src={attachment.media_url ?? undefined}
           alt={isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
+          decoding="async"
           onDoubleClick={(e) => {
             if (isSpoilerBlurred) return;
             e.stopPropagation();
@@ -261,6 +261,16 @@ export function MediaViewer({
     </div>
   ) : null;
 
+  const hasDimensions =
+    typeof attachment.width === "number" &&
+    typeof attachment.height === "number" &&
+    attachment.width > 0 &&
+    attachment.height > 0;
+  const mediaBoxStyle = hasDimensions
+    ? { aspectRatio: `${attachment.width} / ${attachment.height}` }
+    : undefined;
+  const mediaBoxClass = hasDimensions ? "w-full max-h-72" : "w-full max-h-72 aspect-[4/3]";
+
   return (
     <div
       className={`mt-1.5 overflow-hidden rounded-xl border border-[var(--border-hairline)] max-w-sm ${
@@ -268,13 +278,16 @@ export function MediaViewer({
       }`}
     >
       {isVideo ? (
-        <div className="relative group overflow-hidden">
+        <div
+          className={`relative group overflow-hidden ${mediaBoxClass}`}
+          style={mediaBoxStyle}
+        >
           <video
             ref={videoRef}
             src={attachment.media_url ?? undefined}
             controls={!isSpoilerBlurred}
             preload="metadata"
-            className={`w-full max-h-72 object-contain bg-black transition-[filter,transform] duration-150 ${
+            className={`w-full h-full object-contain bg-black transition-[filter,transform] duration-150 ${
               isSpoilerBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
             }`}
           />
@@ -327,13 +340,17 @@ export function MediaViewer({
           )}
         </div>
       ) : (
-        <div className="relative overflow-hidden">
+        <div
+          className={`relative overflow-hidden ${mediaBoxClass}`}
+          style={mediaBoxStyle}
+        >
           {isSpoilerBlurred ? (
             <>
               <img
                 src={attachment.media_url ?? undefined}
                 alt={formatSpoilerMediaLabel(attachment.mime_type)}
-                className="w-full max-h-72 object-cover blur-2xl scale-110 brightness-50 pointer-events-none select-none"
+                decoding="async"
+                className="w-full h-full object-cover blur-2xl scale-110 brightness-50 pointer-events-none select-none"
                 loading="lazy"
               />
               <button
@@ -364,14 +381,15 @@ export function MediaViewer({
                     setLightboxOpen(true);
                   }
                 }}
-                className={`block w-full ${isExpandable ? "cursor-zoom-in" : ""}`}
+                className={`block w-full h-full ${isExpandable ? "cursor-zoom-in" : ""}`}
                 title={isExpandable ? "Click to view full size" : undefined}
                 aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
               >
                 <img
                   src={attachment.media_url ?? undefined}
                   alt={attachment.file_name}
-                  className="w-full max-h-72 object-cover"
+                  decoding="async"
+                  className="w-full h-full object-cover"
                   loading="lazy"
                 />
               </button>
@@ -453,380 +471,4 @@ export function MediaViewer({
         (typeof document !== "undefined" ? createPortal(lightbox, document.body) : lightbox)}
     </div>
   );
-}
-
-export interface MediaLightboxProps {
-  items: ConversationMediaGalleryItem[];
-  activeMessageId: string | null;
-  spoilerResetVersion?: number;
-  onSelectMessageId: (messageId: string | null) => void;
-}
-
-export function MediaLightbox({
-  items,
-  activeMessageId,
-  spoilerResetVersion = 0,
-  onSelectMessageId,
-}: MediaLightboxProps) {
-  const activeIndex = activeMessageId
-    ? items.findIndex((item) => item.messageId === activeMessageId)
-    : -1;
-  const activeItem = activeIndex >= 0 ? items[activeIndex] : null;
-
-  const [zoom, setZoom] = useState(MIN_LIGHTBOX_ZOOM);
-  const [downloading, setDownloading] = useState(false);
-  const [copyingImage, setCopyingImage] = useState(false);
-  const [imageCopied, setImageCopied] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [spoilerRevealed, setSpoilerRevealed] = useState(false);
-  const [prevResetVersion, setPrevResetVersion] = useState(spoilerResetVersion);
-  const [prevActiveMessageId, setPrevActiveMessageId] = useState<string | null>(
-    activeItem?.messageId ?? null
-  );
-  const lightboxVideoRef = useRef<HTMLVideoElement | null>(null);
-
-  const curItemMsgId = activeItem?.messageId ?? null;
-  if (prevResetVersion !== spoilerResetVersion || prevActiveMessageId !== curItemMsgId) {
-    setPrevResetVersion(spoilerResetVersion);
-    setPrevActiveMessageId(curItemMsgId);
-    if (spoilerRevealed) {
-      setSpoilerRevealed(false);
-    }
-  }
-
-  const isActiveSpoiler = Boolean(activeItem?.isSpoiler);
-  const isLightboxBlurred = isActiveSpoiler && !spoilerRevealed;
-
-  useEffect(() => {
-    if (isLightboxBlurred) {
-      lightboxVideoRef.current?.pause();
-    }
-  }, [isLightboxBlurred]);
-
-  useEffect(() => {
-    setZoom(MIN_LIGHTBOX_ZOOM);
-    setActionError(null);
-    setImageCopied(false);
-  }, [activeItem?.messageId]);
-
-  useEffect(() => {
-    if (!actionError) return;
-    const timer = setTimeout(() => setActionError(null), 4000);
-    return () => clearTimeout(timer);
-  }, [actionError]);
-
-  useEffect(() => {
-    if (!activeItem) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onSelectMessageId(null);
-        return;
-      }
-      if (e.ctrlKey || e.metaKey) return;
-      if (e.key === "ArrowLeft") {
-        const nextIdx = resolveLightboxStepIndex(activeIndex, items.length, -1);
-        if (nextIdx >= 0 && nextIdx !== activeIndex) {
-          onSelectMessageId(items[nextIdx].messageId);
-        }
-      } else if (e.key === "ArrowRight") {
-        const nextIdx = resolveLightboxStepIndex(activeIndex, items.length, 1);
-        if (nextIdx >= 0 && nextIdx !== activeIndex) {
-          onSelectMessageId(items[nextIdx].messageId);
-        }
-      } else if (activeItem.kind === "image") {
-        if (e.key === "+" || e.key === "=") setZoom((z) => stepLightboxZoom(z, 1));
-        else if (e.key === "-" || e.key === "_") setZoom((z) => stepLightboxZoom(z, -1));
-        else if (e.key === "0") setZoom(MIN_LIGHTBOX_ZOOM);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeItem, activeIndex, items, onSelectMessageId]);
-
-  if (!activeItem) return null;
-
-  const isVideo = activeItem.kind === "video";
-  const hasPrev = activeIndex > 0;
-  const hasNext = activeIndex < items.length - 1;
-
-  const stepTo = (direction: 1 | -1, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    const nextIdx = resolveLightboxStepIndex(activeIndex, items.length, direction);
-    if (nextIdx >= 0 && nextIdx !== activeIndex) {
-      onSelectMessageId(items[nextIdx].messageId);
-    }
-  };
-
-  const handleDownload = async (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    if (downloading) return;
-    setActionError(null);
-    setDownloading(true);
-    try {
-      await tauriClient.messageSaveAttachment(activeItem.conversationId, activeItem.messageId);
-    } catch (err) {
-      setActionError(`Save failed: ${extractErrorMessage(err)}`);
-    } finally {
-      setDownloading(false);
-    }
-  };
-
-  const handleCopyImage = async (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    if (copyingImage || isVideo) return;
-    setActionError(null);
-    setCopyingImage(true);
-    try {
-      await tauriClient.messageCopyImage(activeItem.conversationId, activeItem.messageId);
-      setImageCopied(true);
-      setTimeout(() => setImageCopied(false), 1500);
-    } catch (err) {
-      setActionError(`Copy failed: ${extractErrorMessage(err)}`);
-    } finally {
-      setCopyingImage(false);
-    }
-  };
-
-  const content = (
-    <div
-      className="animate-fade-in fixed inset-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
-      onClick={() => onSelectMessageId(null)}
-      onWheel={(e) => {
-        if (isVideo || isLightboxBlurred) return;
-        e.preventDefault();
-        setZoom((z) => zoomFromWheelDelta(z, e.deltaY));
-      }}
-    >
-      <div
-        className="absolute top-4 left-4 flex items-center gap-2 rounded-lg bg-black/50 px-3 py-1.5 text-xs text-white"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <span className="tabular-nums font-semibold">
-          {activeIndex + 1} / {items.length}
-        </span>
-        <span className="truncate max-w-[220px] text-white/80">
-          {isLightboxBlurred ? formatSpoilerMediaLabel(activeItem.mimeType) : activeItem.fileName}
-        </span>
-      </div>
-
-      {!isVideo && (
-        <button
-          type="button"
-          onClick={(e) => void handleCopyImage(e)}
-          disabled={copyingImage}
-          className="absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
-          title={imageCopied ? "Copied!" : "Copy image"}
-          aria-label="Copy image"
-        >
-          {copyingImage ? (
-            <Loader2 className="w-5 h-5 animate-spin" />
-          ) : imageCopied ? (
-            <Check className="w-5 h-5 text-[#10B981]" />
-          ) : (
-            <Copy className="w-5 h-5" />
-          )}
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={(e) => void handleDownload(e)}
-        disabled={downloading}
-        className="absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
-        title="Download attachment"
-        aria-label="Download attachment"
-      >
-        {downloading ? (
-          <Loader2 className="w-5 h-5 animate-spin" />
-        ) : (
-          <Download className="w-5 h-5" />
-        )}
-      </button>
-      <button
-        type="button"
-        onClick={() => onSelectMessageId(null)}
-        className="absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-colors"
-        title="Close (Esc)"
-        aria-label="Close image viewer"
-      >
-        <X className="w-5 h-5" />
-      </button>
-
-      <button
-        type="button"
-        onClick={(e) => stepTo(-1, e)}
-        disabled={!hasPrev}
-        className="absolute left-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-colors"
-        title="Previous media (Left arrow)"
-        aria-label="Previous media"
-      >
-        <ChevronLeft className="w-6 h-6" />
-      </button>
-
-      {isVideo ? (
-        <div
-          className="relative flex items-center justify-center max-w-full max-h-[82vh] overflow-hidden rounded-lg"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <video
-            ref={lightboxVideoRef}
-            key={activeItem.messageId}
-            src={activeItem.mediaUrl}
-            controls={!isLightboxBlurred}
-            preload="metadata"
-            className={`max-w-full max-h-[82vh] rounded-lg bg-black shadow-2xl ${
-              isLightboxBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
-            }`}
-          />
-          {isLightboxBlurred ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSpoilerRevealed(true);
-              }}
-              aria-label="Spoiler · Click to view"
-              className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 border border-white/25 shadow-lg">
-                <EyeOff className="w-4 h-4" />
-                Spoiler · Click to view
-              </span>
-            </button>
-          ) : (
-            isActiveSpoiler && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  lightboxVideoRef.current?.pause();
-                  setSpoilerRevealed(false);
-                }}
-                aria-label="Hide spoiler attachment"
-                className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                Hide
-              </button>
-            )
-          )}
-        </div>
-      ) : (
-        <div
-          className="relative flex items-center justify-center max-w-full max-h-full overflow-hidden rounded-lg"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <img
-            key={activeItem.messageId}
-            src={activeItem.mediaUrl}
-            alt={isLightboxBlurred ? formatSpoilerMediaLabel(activeItem.mimeType) : activeItem.fileName}
-            onDoubleClick={(e) => {
-              if (isLightboxBlurred) return;
-              e.stopPropagation();
-              setZoom((z) => toggleDoubleClickZoom(z));
-            }}
-            style={isLightboxBlurred ? undefined : { transform: `scale(${zoom})` }}
-            title={isLightboxBlurred ? undefined : "Double-click to zoom"}
-            className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
-              isLightboxBlurred
-                ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
-                : zoom > MIN_LIGHTBOX_ZOOM
-                ? "cursor-zoom-out"
-                : "cursor-zoom-in"
-            }`}
-          />
-          {isLightboxBlurred ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSpoilerRevealed(true);
-              }}
-              aria-label="Spoiler · Click to view"
-              className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 border border-white/25 shadow-lg">
-                <EyeOff className="w-4 h-4" />
-                Spoiler · Click to view
-              </span>
-            </button>
-          ) : (
-            isActiveSpoiler && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSpoilerRevealed(false);
-                }}
-                aria-label="Hide spoiler attachment"
-                className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                Hide
-              </button>
-            )
-          )}
-        </div>
-      )}
-
-      <button
-        type="button"
-        onClick={(e) => stepTo(1, e)}
-        disabled={!hasNext}
-        className="absolute right-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-colors"
-        title="Next media (Right arrow)"
-        aria-label="Next media"
-      >
-        <ChevronRight className="w-6 h-6" />
-      </button>
-
-      {actionError && (
-        <div
-          role="alert"
-          onClick={(e) => e.stopPropagation()}
-          className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg text-xs text-white bg-red-600/90 shadow-lg"
-        >
-          {actionError}
-        </div>
-      )}
-
-      {!isVideo && (
-        <div
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            onClick={() => setZoom((z) => stepLightboxZoom(z, -1))}
-            disabled={zoom <= MIN_LIGHTBOX_ZOOM}
-            className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
-            title="Zoom out (-)"
-            aria-label="Zoom out"
-          >
-            <Minus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom(MIN_LIGHTBOX_ZOOM)}
-            className="px-2 py-1 text-xs font-medium rounded-md hover:bg-white/15 transition-colors tabular-nums"
-            title="Reset zoom (0)"
-            aria-label={`Reset zoom (${Math.round(zoom * 100)}%)`}
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => stepLightboxZoom(z, 1))}
-            disabled={zoom >= MAX_LIGHTBOX_ZOOM}
-            className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
-            title="Zoom in (+)"
-            aria-label="Zoom in"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-    </div>
-  );
-
-  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
 }

@@ -1,8 +1,12 @@
-import { OFFLINE_EMOJI_CATALOG } from "./emoji-catalog";
 import { resolveUserDisplayName } from "./conversations";
 import type { ReactionReactorDto } from "./types";
 
-export const CURATED_REACTION_EMOJIS = OFFLINE_EMOJI_CATALOG.map((e) => e.emoji);
+// Keep curated reaction emojis decoupled from `emoji-catalog.ts` metadata so
+// search keywords/names stay inside the lazy emoji picker chunk.
+export const CURATED_REACTION_EMOJIS: readonly string[] =
+  "👍 👎 ❤️ 😂 😮 😢 😡 🎉 🔥 👀 🙏 ✨ 💯 🚀 👏 🤔 🫡 ✅ ❓ 💙 😀 😃 😄 😁 😅 🤣 😊 😇 🙂 😉 😍 🥰 😘 😋 😜 🤪 🤨 🧐 🤓 😎 🥳 😏 😒 😞 😔 😟 😕 🥺 😭 😤 🤯 😳 🥵 🥶 😱 😨 😴 🤤 🤢 🤮 🤧 😷 🤒 🤠 🤡 👌 🤌 🤏 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ 👋 🤚 🖐️ ✋ 🖖 🤝 💪 🫶 🙌 👐 🤲 ✍️ 🧡 💛 💚 💜 🖤 🤍 🤎 💔 ❤️‍🔥 💕 💞 💓 💗 💖 💘 💝 💟 ❗ ‼️ ⁉️ ❎ ❌ ⭕ 🚫 ⚠️ 🔔 🔕 💬 💭 🗯️ 🎊 🎈 🎁 🎂 🍰 🥂 🍾 🍻 🏆 🥇 🥈 🥉 🏅 🎖️ 🎗️ 🎫 🎭 🎨 🎬 🎤 🎧 🎵 🎶 🎸 🥁 💻 🖥️ ⌨️ 🖱️ 📱 ☎️ 📧 📨 📩 📝 📋 📌 📍 📎 🔒 🔓 🔑 🔐 🛡️ ⚙️ 🔧 🔨 🛠️ 🧪 🔬 📊 📈 📉 🗂️ 📁 💡 🔦 🕯️ 📚 📖 🔖 🏷️ 💰 💳 💎 ⚖️ ⏱️ ⏰ ⏳ 📅 🗓️ 🗑️ 📦 📫 ✏️ 🖊️ 🔍 🔎 🧲 💣 🧨 🪄 🎯 🎲 🧩 🌟 ⭐ 🌙 ☀️ ⛅ ⛈️ 🌈 ❄️ 💧 🌊 ⚡ 🌪️ 🌸 🌺 🌻 🌹 🌷 🌱 🌲 🍀 🍁 🍂 🐾 🦋 🐝 ☕ 🍵 🧋 🍺 🍷 🍕 🍔 🍟 🌮 🍣 🍜 🍩 🍪 🍫 🍎 🍓 🥑 🍋 🌶️ 🚗 🚕 ✈️ 🛸 🚂 🚢 🚲 🏠 🏢 🌍 🗺️".split(
+    " "
+  );
 
 export const DEFAULT_QUICK_REACTION_EMOJIS = [
   "👍",

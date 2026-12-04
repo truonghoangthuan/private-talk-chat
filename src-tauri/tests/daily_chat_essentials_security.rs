@@ -202,6 +202,9 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
             attachment_path: None,
             reply_to_message_id: None,
             pasted_attachment: None,
+            pasted_blob_id: None,
+            attachment_width: None,
+            attachment_height: None,
             link_preview: None,
             reply_quote_text: None,
             attachment_is_spoiler: false,
@@ -224,6 +227,9 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
                 mime_type: "application/octet-stream".to_string(),
                 bytes_base64: forty_mb_b64.clone(),
             }),
+            pasted_blob_id: None,
+            attachment_width: None,
+            attachment_height: None,
             link_preview: None,
             reply_quote_text: None,
             attachment_is_spoiler: false,
@@ -254,6 +260,9 @@ async fn us1_outbox_batch_enforces_bounds_fifo_ordering_and_partial_failure() {
             attachment_path: Some(p.to_string_lossy().to_string()),
             reply_to_message_id: None,
             pasted_attachment: None,
+            pasted_blob_id: None,
+            attachment_width: None,
+            attachment_height: None,
             link_preview: None,
             reply_quote_text: None,
             attachment_is_spoiler: false,
@@ -1363,7 +1372,7 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
 
     // 9. Single-message decryption (Realtime/pin path) hydrates group polls and fails closed on DM polls
     let created_uuid = Uuid::parse_str(&created.id).unwrap();
-    let single_group = fetch_and_decrypt_single_message(&state, group_cid, created_uuid)
+    let single_group = fetch_and_decrypt_single_message(&state, group_cid, created_uuid, false)
         .await
         .expect("single group poll");
     assert_eq!(single_group.status, DecryptionStatus::Verified);
@@ -1372,7 +1381,7 @@ async fn us10_e2ee_group_quick_polls_and_fail_closed_invariants() {
     assert!(single_poll.is_closed);
     assert_eq!(single_poll.options[2].vote_count, 1);
 
-    let single_dm_bad = fetch_and_decrypt_single_message(&state, dm_cid, bad_dm_mid)
+    let single_dm_bad = fetch_and_decrypt_single_message(&state, dm_cid, bad_dm_mid, false)
         .await
         .expect("single dm poll");
     assert_eq!(single_dm_bad.status, DecryptionStatus::VerificationFailed);

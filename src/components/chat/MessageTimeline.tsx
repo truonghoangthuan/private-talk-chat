@@ -31,6 +31,7 @@ interface MessageTimelineProps {
   onLoadEarlier?: () => void;
   onEditMessage: (messageId: string, newText: string) => Promise<void>;
   onRemoveMessage: (messageId: string) => Promise<void>;
+  onRemoveMessagesBatch?: (messageIds: string[]) => Promise<void>;
   onReplyMessage: (message: MessageDto, quotedText?: string | null) => void;
   onTogglePinMessage: (message: MessageDto) => Promise<void>;
   onToggleReaction?: (messageId: string, emoji: string) => Promise<void>;
@@ -57,6 +58,9 @@ interface MessageTimelineProps {
   onJumpToAttention?: (messageId: string) => void;
   onAttentionMessageViewed?: (messageId: string) => void;
   contactNicknames?: Record<string, string>;
+  liveMessageIds?: Set<string>;
+  loadingMessages?: boolean;
+  isWindowFocused?: boolean;
 }
 
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
@@ -88,6 +92,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onLoadEarlier,
   onEditMessage,
   onRemoveMessage,
+  onRemoveMessagesBatch,
   onReplyMessage,
   onTogglePinMessage,
   onToggleReaction,
@@ -113,10 +118,32 @@ export const MessageTimeline = memo(function MessageTimeline({
   onJumpToAttention,
   onAttentionMessageViewed,
   contactNicknames,
+  liveMessageIds,
+  loadingMessages = false,
+  isWindowFocused = true,
 }: MessageTimelineProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [expiryNowMs, setExpiryNowMs] = useState(() => Date.now());
+  const hasExpiringMessages = useMemo(
+    () => messages.some((m) => Boolean(m.expires_at)),
+    [messages]
+  );
+
+  useEffect(() => {
+    if (!hasExpiringMessages || !isWindowFocused) return;
+    setExpiryNowMs(Date.now());
+    const id = window.setInterval(() => setExpiryNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [hasExpiringMessages, isWindowFocused]);
+
+  const handleForwardSingle = useCallback(
+    (msg: MessageDto) => {
+      onForwardMessages?.([msg.id]);
+    },
+    [onForwardMessages]
+  );
 
   const selectionMode = selectedIds.length > 0;
 
@@ -296,9 +323,16 @@ export const MessageTimeline = memo(function MessageTimeline({
         className="h-full overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
       >
         {timelineItems.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-            Messages are end-to-end encrypted before leaving your Windows device.
-          </div>
+          loadingMessages ? (
+            <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Loading messages…</span>
+            </div>
+          ) : (
+            <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
+              Messages are end-to-end encrypted before leaving your Windows device.
+            </div>
+          )
         ) : (
           <>
             {onLoadEarlier && hasMoreHistory && (
@@ -372,7 +406,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   isSelected={selectedIds.includes(item.message.id)}
                   onToggleSelect={toggleSelect}
                   onForwardMessage={
-                    onForwardMessages ? (msg) => onForwardMessages([msg.id]) : undefined
+                    onForwardMessages ? handleForwardSingle : undefined
                   }
                   onOpenLightbox={onOpenLightbox}
                   groupHostId={groupHostId}
@@ -380,6 +414,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   onCustomizeQuickReactions={onCustomizeQuickReactions}
                   onVotePoll={onVotePoll}
                   onClosePoll={onClosePoll}
+                  isLiveArrival={Boolean(liveMessageIds?.has(item.message.id))}
+                  expiryNowMs={item.message.expires_at ? expiryNowMs : 0}
                 />
               )
             )}
@@ -489,8 +525,12 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onClick={async () => {
                   setBulkBusy(true);
                   try {
-                    for (const m of selectedMessages) {
-                      await onRemoveMessage(m.id);
+                    if (onRemoveMessagesBatch) {
+                      await onRemoveMessagesBatch(selectedMessages.map((m) => m.id));
+                    } else {
+                      for (const m of selectedMessages) {
+                        await onRemoveMessage(m.id);
+                      }
                     }
                     clearSelection();
                   } finally {

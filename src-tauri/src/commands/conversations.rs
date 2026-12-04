@@ -3,8 +3,10 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::Utc;
+use futures_util::stream::{self, StreamExt};
 use tauri::{AppHandle, Emitter, Runtime, State};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::crypto::aead::{
     encrypt_and_sign_group_topic, encrypt_and_sign_message, is_valid_disappearing_ttl,
@@ -15,7 +17,8 @@ use crate::crypto::keys::{
     compute_channel_fingerprint, generate_epoch_key, unwrap_epoch_key_for_recipient,
     wrap_epoch_key_for_recipient, WrappedEpochKeyBundle,
 };
-use crate::platform::dpapi::epoch_cache_key;
+use crate::platform::dpapi::{epoch_cache_key, ConversationAlertMode};
+use crate::state::{summary_payload_digest, CachedPreview, CachedTopic, ConversationMeta};
 use crate::supabase::postgrest::WrappedKeyRpcItem;
 use crate::supabase::{
     ConversationMemberKeyRow, ConversationMemberRow, ConversationRow,
@@ -330,7 +333,7 @@ async fn build_conversation_dto_with_unread(
 
     let effective_unread =
         super::resolve_effective_unread(state, &sess, conv.id, unread_count, is_self).await;
-    let unread_attention_message_ids = if effective_unread > 0 && !is_self {
+    let unread_attention_message_ids = if conv.is_group && effective_unread > 0 && !is_self {
         scan_unread_attention_message_ids(
             state,
             &sess,
@@ -368,52 +371,116 @@ async fn build_conversation_dto_with_unread(
 
 pub async fn conversation_list_core(state: &AppState) -> Result<Vec<ConversationDto>, AppError> {
     let sess = state.ensure_active_session().await?;
+    let token = &sess.supabase_access_token;
     let (convs, unread_map) = tokio::try_join!(
         state
             .supabase
-            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id),
-        state
-            .supabase
-            .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
+            .list_conversations_for_user(token, sess.user_id),
+        state.supabase.rpc_get_unread_counts(token, sess.user_id)
     )?;
     if convs.is_empty() {
         return Ok(Vec::new());
     }
 
     let conv_ids: Vec<Uuid> = convs.iter().map(|c| c.id).collect();
-    let all_members = state
-        .supabase
-        .list_conversation_members_for_conversations(&sess.supabase_access_token, &conv_ids)
-        .await?;
+    let (all_members, latest_rows) = tokio::try_join!(
+        state
+            .supabase
+            .list_conversation_members_for_conversations(token, &conv_ids),
+        state
+            .supabase
+            .rpc_get_latest_messages_for_user(token, sess.user_id)
+    )?;
+
+    let mut latest_by_conv = HashMap::with_capacity(conv_ids.len());
+    for row in latest_rows {
+        latest_by_conv.insert(row.conversation_id, Some(row));
+    }
 
     let mut members_by_conv: HashMap<Uuid, Vec<ConversationMemberRow>> =
         HashMap::with_capacity(convs.len());
-    let mut member_id_set: HashSet<Uuid> = HashSet::new();
+    let mut profile_id_set: HashSet<Uuid> = HashSet::new();
     for mr in all_members {
-        member_id_set.insert(mr.user_id);
+        profile_id_set.insert(mr.user_id);
         members_by_conv
             .entry(mr.conversation_id)
             .or_default()
             .push(mr);
     }
-    let member_ids: Vec<Uuid> = member_id_set.into_iter().collect();
 
+    let now = Utc::now();
     let mut epoch_keys: HashMap<(Uuid, i32), [u8; 32]> = HashMap::new();
-    let mut missing_key_cids: Vec<Uuid> = Vec::new();
+    let mut missing_key_cid_set: HashSet<Uuid> = HashSet::new();
+
     for c in &convs {
-        if c.needs_rekey {
-            continue;
+        if let Some(last) = latest_by_conv.get(&c.id).and_then(|o| o.as_ref()) {
+            profile_id_set.insert(last.sender_id);
         }
-        let ck = epoch_cache_key(c.id, c.current_epoch);
-        if let Some(k) = sess.cached_epoch_keys.get(&ck) {
-            epoch_keys.insert((c.id, c.current_epoch), *k);
-        } else {
-            missing_key_cids.push(c.id);
+        if let Some(t_by) = c.topic_updated_by {
+            profile_id_set.insert(t_by);
+        }
+
+        let mut needed_epochs: Vec<i32> = Vec::with_capacity(3);
+        if !c.needs_rekey {
+            needed_epochs.push(c.current_epoch);
+        }
+        if let Some(last) = latest_by_conv.get(&c.id).and_then(|o| o.as_ref()) {
+            let row_digest = match (&last.nonce, &last.ciphertext, &last.signature) {
+                (Some(n), Some(ct), Some(sig)) => Some(summary_payload_digest(n, ct, sig)),
+                _ => None,
+            };
+            let preview_cached = row_digest.is_some()
+                && state
+                    .conversation_summary_cache
+                    .get_preview(c.id)
+                    .is_some_and(|p| {
+                        p.message_id == last.id
+                            && p.edited_at == last.edited_at
+                            && p.is_removed == last.is_removed
+                            && p.expires_at == last.expires_at
+                            && p.payload_digest == row_digest
+                            && last.expires_at.is_none_or(|exp| exp > now)
+                    });
+            if !last.is_removed && !preview_cached {
+                needed_epochs.push(last.epoch);
+            }
+        }
+        if c.is_group {
+            if let (Some(t_epoch), Some(t_nonce), Some(t_ct), Some(t_sig)) = (
+                c.topic_epoch,
+                c.topic_nonce.as_deref(),
+                c.topic_ciphertext.as_deref(),
+                c.topic_signature.as_deref(),
+            ) {
+                let topic_digest = summary_payload_digest(t_nonce, t_ct, t_sig);
+                let topic_cached = state
+                    .conversation_summary_cache
+                    .get_topic(c.id)
+                    .is_some_and(|t| {
+                        t.topic_epoch == t_epoch
+                            && Some(t.topic_updated_at) == c.topic_updated_at
+                            && t.payload_digest == topic_digest
+                    });
+                if !topic_cached {
+                    needed_epochs.push(t_epoch);
+                }
+            }
+        }
+
+        for ep in needed_epochs {
+            let ck = epoch_cache_key(c.id, ep);
+            if let Some(k) = sess.cached_epoch_keys.get(&ck) {
+                epoch_keys.insert((c.id, ep), *k);
+            } else {
+                missing_key_cid_set.insert(c.id);
+            }
         }
     }
 
-    let token = &sess.supabase_access_token;
-    let profiles_fut = get_profiles_cached(state, token, &member_ids);
+    let profile_ids: Vec<Uuid> = profile_id_set.into_iter().collect();
+    let missing_key_cids: Vec<Uuid> = missing_key_cid_set.into_iter().collect();
+
+    let profiles_fut = get_profiles_cached(state, token, &profile_ids);
     let keys_fut = async {
         if missing_key_cids.is_empty() {
             Ok(Vec::new())
@@ -425,32 +492,13 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                 .map_err(AppError::from)
         }
     };
-    let latest_fut = async {
-        let rows = state
-            .supabase
-            .rpc_get_latest_messages_for_user(token, sess.user_id)
-            .await
-            .map_err(AppError::from)?;
-        let mut map = HashMap::with_capacity(conv_ids.len());
-        for row in rows {
-            map.insert(row.conversation_id, Some(row));
-        }
-        Ok::<_, AppError>(map)
-    };
 
-    let (mut profiles_map, key_rows, latest_by_conv) =
-        tokio::try_join!(profiles_fut, keys_fut, latest_fut)?;
+    let (mut profiles_map, key_rows) = tokio::try_join!(profiles_fut, keys_fut)?;
 
-    // Fetch any distributor or non-member latest-message sender profiles in a single batch.
     let mut extra_profile_ids: HashSet<Uuid> = HashSet::new();
     for kr in &key_rows {
         if !profiles_map.contains_key(&kr.distributor_id) {
             extra_profile_ids.insert(kr.distributor_id);
-        }
-    }
-    for last in latest_by_conv.values().flatten() {
-        if !profiles_map.contains_key(&last.sender_id) {
-            extra_profile_ids.insert(last.sender_id);
         }
     }
     if !extra_profile_ids.is_empty() {
@@ -507,26 +555,31 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
     }
 
     let mut out = Vec::with_capacity(convs.len());
-    for conv in convs {
+    let mut attention_targets: Vec<(usize, ConversationRow, u32)> = Vec::new();
+
+    for (idx, conv) in convs.into_iter().enumerate() {
         let server_unread = unread_map.get(&conv.id).copied().unwrap_or(0);
         let member_rows = members_by_conv.remove(&conv.id).unwrap_or_default();
         let is_self = super::is_self_conversation(&conv, &member_rows, sess.user_id);
+        let member_ids_meta: Vec<Uuid> = member_rows.iter().map(|m| m.user_id).collect();
+        state.conversation_summary_cache.insert_meta(
+            conv.id,
+            ConversationMeta {
+                is_group: conv.is_group,
+                is_self_note: is_self,
+                host_id: conv.host_id,
+                member_ids: member_ids_meta,
+                updated_at: conv.updated_at,
+            },
+        );
+
         let effective_unread =
             super::resolve_effective_unread(state, &sess, conv.id, server_unread, is_self).await;
-        let unread_attention_message_ids = if effective_unread > 0 && !is_self {
-            scan_unread_attention_message_ids(
-                state,
-                &sess,
-                &conv,
-                effective_unread,
-                &epoch_keys,
-                &mut profiles_map,
-            )
-            .await
-            .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let alert_mode = super::resolve_effective_alert_mode(&sess, conv.id, now);
+        let needs_attention_scan = conv.is_group
+            && !is_self
+            && effective_unread > 0
+            && alert_mode == ConversationAlertMode::MentionsOnly;
 
         let mut members = Vec::with_capacity(member_rows.len());
         for mr in member_rows {
@@ -536,11 +589,14 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
             };
             let avatar_url = resolve_avatar_url(&profile.avatar_path);
             let presence = state.realtime.get_user_presence(mr.user_id);
-            let is_online = presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline;
+            let is_online =
+                presence.availability != crate::platform::dpapi::AvailabilityStatus::Offline;
             let last_active_at = if is_online {
                 None
             } else {
-                state.realtime.resolve_peer_last_active(mr.user_id, Some(&profile))
+                state
+                    .realtime
+                    .resolve_peer_last_active(mr.user_id, Some(&profile))
             };
             members.push(ConversationMemberDto {
                 user_id: mr.user_id.to_string(),
@@ -561,57 +617,100 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
         if let Some(last) = latest_by_conv.get(&conv.id).and_then(|o| o.as_ref()) {
             latest_timestamp = Some(last.created_at);
             if last.is_removed {
-                latest_preview = Some("Message removed".to_string());
+                let text = "Message removed".to_string();
+                latest_preview = Some(text.clone());
+                state.conversation_summary_cache.insert_preview(
+                    conv.id,
+                    CachedPreview {
+                        message_id: last.id,
+                        edited_at: last.edited_at,
+                        is_removed: true,
+                        preview_text: Zeroizing::new(text),
+                        sender_id: last.sender_id,
+                        expires_at: last.expires_at,
+                        payload_digest: None,
+                    },
+                );
             } else if let (Some(nonce), Some(ct), Some(sig)) =
                 (&last.nonce, &last.ciphertext, &last.signature)
             {
-                let ep_key_opt = if let Some(k) = epoch_keys.get(&(conv.id, last.epoch)) {
-                    Some(*k)
-                } else {
-                    ensure_epoch_key(state, conv.id, last.epoch).await.ok()
-                };
-                if let (Some(ep_key), Some(sender_prof)) =
-                    (ep_key_opt, profiles_map.get(&last.sender_id))
+                let row_digest = summary_payload_digest(nonce, ct, sig);
+                if let Some(cached) = state
+                    .conversation_summary_cache
+                    .get_preview(conv.id)
+                    .filter(|p| {
+                        p.message_id == last.id
+                            && p.edited_at == last.edited_at
+                            && !p.is_removed
+                            && p.expires_at == last.expires_at
+                            && p.payload_digest == Some(row_digest)
+                            && last.expires_at.is_none_or(|exp| exp > now)
+                    })
                 {
-                    if let Ok(sender_sign) = to_fixed_32(&sender_prof.public_sign_key) {
-                        match verify_and_decrypt_message(
-                            conv.id,
-                            last.id,
-                            last.epoch,
-                            &ep_key,
-                            &sender_sign,
-                            nonce,
-                            ct,
-                            sig,
-                        ) {
-                            Ok(env) if env.expires_at == last.expires_at => {
-                                latest_preview = env
-                                    .text
-                                    .map(|t| super::spoiler::mask_spoilers(&t))
-                                    .or_else(|| {
-                                        env.system_notice
-                                            .as_ref()
-                                            .map(super::messages::system_notice_preview)
-                                    })
-                                    .or_else(|| {
-                                        env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
-                                    })
-                                    .or_else(|| {
-                                        env.attachment.as_ref().map(|a| {
-                                            if a.is_spoiler {
-                                                super::messages::spoiler_media_label(&a.mime_type)
-                                                    .to_string()
-                                            } else {
-                                                format!("[{}]", a.file_name)
-                                            }
+                    latest_preview = Some(cached.preview_text.to_string());
+                } else {
+                    let ep_key_opt = if let Some(k) = epoch_keys.get(&(conv.id, last.epoch)) {
+                        Some(*k)
+                    } else {
+                        ensure_epoch_key(state, conv.id, last.epoch).await.ok()
+                    };
+                    if let (Some(ep_key), Some(sender_prof)) =
+                        (ep_key_opt, profiles_map.get(&last.sender_id))
+                    {
+                        if let Ok(sender_sign) = to_fixed_32(&sender_prof.public_sign_key) {
+                            match verify_and_decrypt_message(
+                                conv.id,
+                                last.id,
+                                last.epoch,
+                                &ep_key,
+                                &sender_sign,
+                                nonce,
+                                ct,
+                                sig,
+                            ) {
+                                Ok(env) if env.expires_at == last.expires_at => {
+                                    latest_preview = env
+                                        .text
+                                        .map(|t| super::spoiler::mask_spoilers(&t))
+                                        .or_else(|| {
+                                            env.system_notice
+                                                .as_ref()
+                                                .map(super::messages::system_notice_preview)
                                         })
-                                    });
+                                        .or_else(|| {
+                                            env.poll.as_ref().map(|p| format!("Poll: {}", p.question))
+                                        })
+                                        .or_else(|| {
+                                            env.attachment.as_ref().map(|a| {
+                                                if a.is_spoiler {
+                                                    super::messages::spoiler_media_label(&a.mime_type)
+                                                        .to_string()
+                                                } else {
+                                                    format!("[{}]", a.file_name)
+                                                }
+                                            })
+                                        });
+                                    if let Some(ref p_text) = latest_preview {
+                                        state.conversation_summary_cache.insert_preview(
+                                            conv.id,
+                                            CachedPreview {
+                                                message_id: last.id,
+                                                edited_at: last.edited_at,
+                                                is_removed: false,
+                                                preview_text: Zeroizing::new(p_text.clone()),
+                                                sender_id: last.sender_id,
+                                                expires_at: last.expires_at,
+                                                payload_digest: Some(row_digest),
+                                            },
+                                        );
+                                    }
+                                }
+                                Ok(_) | Err(DecryptionStatus::VerificationFailed) => {
+                                    latest_preview =
+                                        Some("Verification failed — content blocked".to_string());
+                                }
+                                Err(_) => {}
                             }
-                            Ok(_) | Err(DecryptionStatus::VerificationFailed) => {
-                                latest_preview =
-                                    Some("Verification failed — content blocked".to_string());
-                            }
-                            Err(_) => {}
                         }
                     }
                 }
@@ -647,55 +746,124 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                 conv.topic_ciphertext.as_deref(),
                 conv.topic_signature.as_deref(),
             ) {
-                let t_ep_opt = if let Some(k) = epoch_keys.get(&(conv.id, t_epoch)) {
-                    Some(*k)
+                let topic_digest = summary_payload_digest(t_nonce, t_ct, t_sig);
+                if let Some(cached_topic) = state
+                    .conversation_summary_cache
+                    .get_topic(conv.id)
+                    .filter(|t| {
+                        t.topic_epoch == t_epoch
+                            && Some(t.topic_updated_at) == conv.topic_updated_at
+                            && t.payload_digest == topic_digest
+                    })
+                {
+                    topic = Some(cached_topic.topic_text.to_string());
                 } else {
-                    ensure_epoch_key(state, conv.id, t_epoch).await.ok()
-                };
-                let updater_opt = if let Some(p) = profiles_map.get(&t_by) {
-                    Some(p.clone())
-                } else {
-                    get_profile_cached(state, token, t_by).await.ok()
-                };
-                if let (Some(t_ep_key), Some(updater_prof)) = (t_ep_opt, updater_opt) {
-                    if let Ok(updater_sign) = to_fixed_32(&updater_prof.public_sign_key) {
-                        if let Ok(env) = verify_and_decrypt_group_topic(
-                            conv.id,
-                            t_by,
-                            t_epoch,
-                            &t_ep_key,
-                            &updater_sign,
-                            t_nonce,
-                            t_ct,
-                            t_sig,
-                        ) {
-                            topic = Some(env.topic);
+                    let t_ep_opt = if let Some(k) = epoch_keys.get(&(conv.id, t_epoch)) {
+                        Some(*k)
+                    } else {
+                        ensure_epoch_key(state, conv.id, t_epoch).await.ok()
+                    };
+                    let updater_opt = if let Some(p) = profiles_map.get(&t_by) {
+                        Some(p.clone())
+                    } else {
+                        get_profile_cached(state, token, t_by).await.ok()
+                    };
+                    if let (Some(t_ep_key), Some(updater_prof)) = (t_ep_opt, updater_opt) {
+                        if let Ok(updater_sign) = to_fixed_32(&updater_prof.public_sign_key) {
+                            if let Ok(env) = verify_and_decrypt_group_topic(
+                                conv.id,
+                                t_by,
+                                t_epoch,
+                                &t_ep_key,
+                                &updater_sign,
+                                t_nonce,
+                                t_ct,
+                                t_sig,
+                            ) {
+                                topic = Some(env.topic.clone());
+                                if let Some(updated_at) = conv.topic_updated_at {
+                                    state.conversation_summary_cache.insert_topic(
+                                        conv.id,
+                                        CachedTopic {
+                                            topic_updated_at: updated_at,
+                                            topic_epoch: t_epoch,
+                                            topic_text: Zeroizing::new(env.topic),
+                                            payload_digest: topic_digest,
+                                        },
+                                    );
+                                }
+                            } else {
+                                state.conversation_summary_cache.remove_topic(conv.id);
+                            }
                         }
                     }
                 }
+            } else {
+                state.conversation_summary_cache.remove_topic(conv.id);
             }
         }
 
+        let conv_id = conv.id;
+        let conv_is_group = conv.is_group;
+        let conv_name = conv.name.clone();
+        let conv_host_id = conv.host_id;
+        let conv_current_epoch = conv.current_epoch;
+        let conv_needs_rekey = conv.needs_rekey;
+        let conv_disappearing_ttl = conv.disappearing_ttl_seconds;
+        let conv_updated_at = conv.updated_at;
+
+        if needs_attention_scan {
+            attention_targets.push((idx, conv, effective_unread));
+        }
+
         out.push(ConversationDto {
-            id: conv.id.to_string(),
-            is_group: conv.is_group,
-            name: conv.name,
+            id: conv_id.to_string(),
+            is_group: conv_is_group,
+            name: conv_name,
             avatar_url,
             topic,
-            host_id: conv.host_id.map(|id| id.to_string()),
-            current_epoch: conv.current_epoch,
-            needs_rekey: conv.needs_rekey,
+            host_id: conv_host_id.map(|id| id.to_string()),
+            current_epoch: conv_current_epoch,
+            needs_rekey: conv_needs_rekey,
             channel_fingerprint,
             members,
             latest_preview,
             latest_timestamp,
             unread_count: effective_unread,
             is_self,
-            unread_attention_message_ids,
-            disappearing_ttl_seconds: conv.disappearing_ttl_seconds.and_then(|v| u32::try_from(v).ok()),
-            updated_at: conv.updated_at,
+            unread_attention_message_ids: Vec::new(),
+            disappearing_ttl_seconds: conv_disappearing_ttl.and_then(|v| u32::try_from(v).ok()),
+            updated_at: conv_updated_at,
         });
     }
+
+    if !attention_targets.is_empty() {
+        let scanned = stream::iter(attention_targets.into_iter().map(|(idx, conv, eff)| {
+            let pmap = &profiles_map;
+            let ekeys = &epoch_keys;
+            let sess_ref = &sess;
+            async move {
+                let ids = scan_unread_attention_message_ids(
+                    state, sess_ref, &conv, eff, ekeys, pmap,
+                )
+                .await
+                .unwrap_or_default();
+                (idx, conv.id, ids)
+            }
+        }))
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
+        for (idx, cid, ids) in scanned {
+            let parsed_ids: HashSet<Uuid> =
+                ids.iter().filter_map(|s| Uuid::parse_str(s).ok()).collect();
+            state
+                .conversation_summary_cache
+                .set_unread_attention(cid, parsed_ids);
+            out[idx].unread_attention_message_ids = ids;
+        }
+    }
+
     Ok(out)
 }
 
@@ -705,11 +873,15 @@ async fn scan_unread_attention_message_ids(
     conv: &crate::supabase::ConversationRow,
     effective_unread: u32,
     epoch_keys: &HashMap<(Uuid, i32), [u8; 32]>,
-    profiles_map: &mut HashMap<Uuid, crate::supabase::ProfileRow>,
+    profiles_map: &HashMap<Uuid, crate::supabase::ProfileRow>,
 ) -> Result<Vec<String>, AppError> {
     let token = &sess.supabase_access_token;
     let watermark = sess.local_read_watermarks.get(&conv.id);
-    let max_scan = (effective_unread as usize).clamp(50, 500);
+    let max_scan = (effective_unread as usize).min(200);
+    if max_scan == 0 {
+        return Ok(Vec::new());
+    }
+    let mut local_profiles: HashMap<Uuid, crate::supabase::ProfileRow> = HashMap::new();
 
     let mut scanned = 0usize;
     let mut before_ts: Option<chrono::DateTime<chrono::Utc>> = None;
@@ -757,7 +929,10 @@ async fn scan_unread_attention_message_ids(
             let mut missing_senders: Vec<Uuid> = Vec::new();
             for &idx in &candidate_indices {
                 let row = &rows[idx];
-                if !read_ids.contains(&row.id) && !profiles_map.contains_key(&row.sender_id) {
+                if !read_ids.contains(&row.id)
+                    && !profiles_map.contains_key(&row.sender_id)
+                    && !local_profiles.contains_key(&row.sender_id)
+                {
                     missing_senders.push(row.sender_id);
                 }
             }
@@ -765,7 +940,7 @@ async fn scan_unread_attention_message_ids(
                 missing_senders.sort();
                 missing_senders.dedup();
                 if let Ok(extra) = get_profiles_cached(state, token, &missing_senders).await {
-                    profiles_map.extend(extra);
+                    local_profiles.extend(extra);
                 }
             }
 
@@ -790,7 +965,10 @@ async fn scan_unread_attention_message_ids(
                 } else {
                     continue;
                 };
-                let Some(sender_prof) = profiles_map.get(&row.sender_id) else {
+                let Some(sender_prof) = profiles_map
+                    .get(&row.sender_id)
+                    .or_else(|| local_profiles.get(&row.sender_id))
+                else {
                     continue;
                 };
                 let Ok(sender_sign) = to_fixed_32(&sender_prof.public_sign_key) else {
@@ -1437,6 +1615,7 @@ pub async fn conversation_update_group_topic_core(
         }
     };
 
+    state.conversation_summary_cache.remove_topic(cid);
     build_conversation_dto(state, updated).await
 }
 
@@ -1454,6 +1633,7 @@ pub async fn conversation_rename_group_core(
         .supabase
         .rename_group(&sess.supabase_access_token, cid, &valid_name)
         .await?;
+    state.conversation_summary_cache.remove_conversation(cid);
     build_conversation_dto(state, updated).await
 }
 
@@ -1468,14 +1648,14 @@ pub async fn conversation_add_group_member_core(
     let target_id = Uuid::parse_str(contact_user_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid contact user ID"))?;
 
-    let convs = state
+    let conv = state
         .supabase
-        .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
-        .await?;
-    let conv = convs
-        .into_iter()
-        .find(|c| c.id == cid && c.is_group)
-        .ok_or_else(|| AppError::new("NOT_FOUND", "Group conversation not found"))?;
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await
+        .map_err(|_| AppError::new("NOT_FOUND", "Group conversation not found"))?;
+    if !conv.is_group {
+        return Err(AppError::new("NOT_FOUND", "Group conversation not found"));
+    }
 
     let existing_members = state
         .supabase
@@ -1545,6 +1725,7 @@ pub async fn conversation_add_group_member_core(
         .add_group_member_with_keys(&sess.supabase_access_token, member_row, historical_keys)
         .await?;
 
+    state.conversation_summary_cache.remove_conversation(cid);
     load_conversation_dto(state, cid).await
 }
 
@@ -1554,14 +1735,14 @@ async fn rotate_epoch_and_remove(
     target_user_id: Uuid,
 ) -> Result<Option<ConversationDto>, AppError> {
     let sess = state.ensure_active_session().await?;
-    let convs = state
+    let conv = state
         .supabase
-        .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
-        .await?;
-    let conv = convs
-        .into_iter()
-        .find(|c| c.id == cid && c.is_group)
-        .ok_or_else(|| AppError::new("NOT_FOUND", "Group conversation not found"))?;
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await
+        .map_err(|_| AppError::new("NOT_FOUND", "Group conversation not found"))?;
+    if !conv.is_group {
+        return Err(AppError::new("NOT_FOUND", "Group conversation not found"));
+    }
 
     if target_user_id != sess.user_id && conv.host_id != Some(sess.user_id) {
         return Err(AppError::new(
@@ -1635,6 +1816,7 @@ async fn rotate_epoch_and_remove(
                 .insert(epoch_cache_key(cid, new_epoch), ep_key_val);
         })
         .await?;
+    state.conversation_summary_cache.remove_conversation(cid);
 
     Ok(Some(load_conversation_dto(state, cid).await?))
 }
@@ -1662,15 +1844,18 @@ pub async fn purge_local_conversation_state(
     state.media_cache.remove_conversation(cid);
     state.media_descriptor_cache.remove_conversation(cid);
     state.search_index.remove_conversation(cid);
+    state.conversation_summary_cache.remove_conversation(cid);
 
     let prefix = format!("{cid}:");
     let removed_ids: Arc<std::sync::Mutex<Vec<Uuid>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let removed_ids_ref = Arc::clone(&removed_ids);
     state
-        .mutate_session_for_user(user_id, move |cur| {
+        .mutate_session_if_dirty(user_id, move |cur| {
+            let prev_keys = cur.cached_epoch_keys.len();
             cur.cached_epoch_keys
                 .retain(|k, _| !k.starts_with(&prefix));
+            let prev_bm = cur.saved_bookmarks.len();
             cur.saved_bookmarks.retain(|b| b.conversation_id != cid);
             let mut ids = removed_ids_ref.lock().expect("removed_ids");
             cur.outbox.retain(|e| {
@@ -1681,6 +1866,9 @@ pub async fn purge_local_conversation_state(
                     true
                 }
             });
+            cur.cached_epoch_keys.len() != prev_keys
+                || cur.saved_bookmarks.len() != prev_bm
+                || !ids.is_empty()
         })
         .await?;
 
@@ -1884,7 +2072,8 @@ pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, Ap
             }
         }
         state
-            .mutate_session_for_user(sess.user_id, move |cur| {
+            .mutate_session_if_dirty(sess.user_id, move |cur| {
+                let mut changed = false;
                 for (cid, wm) in updates {
                     let should_update = cur
                         .local_read_watermarks
@@ -1896,10 +2085,13 @@ pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, Ap
                         .unwrap_or(true);
                     if should_update {
                         cur.local_read_watermarks.insert(cid, wm);
+                        changed = true;
                     }
                 }
+                changed
             })
             .await?;
+        state.conversation_summary_cache.clear_all_unread_attention();
         return Ok(0);
     }
 
@@ -1907,6 +2099,7 @@ pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, Ap
         .supabase
         .rpc_mark_all_conversations_read(&sess.supabase_access_token, sess.user_id)
         .await?;
+    state.conversation_summary_cache.clear_all_unread_attention();
     Ok(count)
 }
 

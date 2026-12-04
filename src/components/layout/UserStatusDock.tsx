@@ -228,6 +228,7 @@ export function UserStatusDock({
             <img
               src={user.avatar_url}
               alt=""
+              decoding="async"
               onError={() => setAvatarFailed(true)}
               className="w-8 h-8 rounded-full object-cover"
             />

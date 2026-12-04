@@ -132,6 +132,8 @@ async fn hydrate_conversation_for_search(
                         .as_ref()
                         .is_some_and(|a| is_executable_filename(&a.file_name)),
                     attachment_is_spoiler: env.attachment.as_ref().is_some_and(|a| a.is_spoiler),
+                    attachment_width: env.attachment.as_ref().and_then(|a| a.width),
+                    attachment_height: env.attachment.as_ref().and_then(|a| a.height),
                     expires_at: env.expires_at,
                     extracted_urls: extract_http_urls(&super::super::spoiler::mask_spoilers(
                         text_raw,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -24,7 +24,9 @@ import {
   formatSpoilerMediaLabel,
   maskSpoilersInText,
 } from "../../lib/formatting";
-import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
+const EmojiPickerPopover = lazy(() =>
+  import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
+);
 import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import type {
@@ -55,6 +57,22 @@ function extractHttpUrlsClient(text: string): string[] {
     }
   }
   return out;
+}
+
+export function computeSharedMediaRevision(messages: MessageDto[]): string {
+  let count = 0;
+  let lastKey = "";
+  for (const m of messages) {
+    if (m.status !== "verified" || m.is_removed) continue;
+    const hasAttachment = m.attachment !== null;
+    const hasLink =
+      !hasAttachment && Boolean(m.text && /https?:\/\/[^\s<>"'`]+/.test(m.text));
+    if (hasAttachment || hasLink) {
+      count += 1;
+      lastKey = `${m.id}:${m.edited_at ?? m.created_at}`;
+    }
+  }
+  return `${count}:${lastKey}`;
 }
 
 interface VaultInspectorProps {
@@ -127,6 +145,22 @@ export function VaultInspector({
   const [timerError, setTimerError] = useState<string | null>(null);
   const [quickSendPickerOpen, setQuickSendPickerOpen] = useState(false);
   const [quickSendBusy, setQuickSendBusy] = useState(false);
+  const [isWideLayout, setIsWideLayout] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 1120px)").matches
+      : true
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(min-width: 1120px)");
+    setIsWideLayout(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsWideLayout(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+
+  const sharedMediaRevision = useMemo(() => computeSharedMediaRevision(messages), [messages]);
 
   useEffect(() => {
     setSafetyExpanded(conversation.is_group && conversation.needs_rekey);
@@ -153,7 +187,7 @@ export function VaultInspector({
     return () => {
       cancelled = true;
     };
-  }, [open, conversation.id, messages.length, onSharedMediaLoaded]);
+  }, [open, conversation.id, sharedMediaRevision, onSharedMediaLoaded]);
 
   useEffect(() => {
     if (!open) return;
@@ -310,6 +344,7 @@ export function VaultInspector({
               <img
                 src={conversation.avatar_url}
                 alt={conversation.name ?? "Group avatar"}
+                decoding="async"
                 className="w-10 h-10 rounded-full object-cover shrink-0 border border-[var(--border-hairline)]"
               />
             ) : (
@@ -434,19 +469,21 @@ export function VaultInspector({
             </div>
             {quickSendPickerOpen && (
               <div className="relative z-20 pt-1">
-                <EmojiPickerPopover
-                  onSelect={async (emoji) => {
-                    setQuickSendPickerOpen(false);
-                    setQuickSendBusy(true);
-                    try {
-                      await onChangeQuickSendEmoji(emoji);
-                    } finally {
-                      setQuickSendBusy(false);
-                    }
-                  }}
-                  onClose={() => setQuickSendPickerOpen(false)}
-                  align="right"
-                />
+                <Suspense fallback={null}>
+                  <EmojiPickerPopover
+                    onSelect={async (emoji) => {
+                      setQuickSendPickerOpen(false);
+                      setQuickSendBusy(true);
+                      try {
+                        await onChangeQuickSendEmoji(emoji);
+                      } finally {
+                        setQuickSendBusy(false);
+                      }
+                    }}
+                    onClose={() => setQuickSendPickerOpen(false)}
+                    align="right"
+                  />
+                </Suspense>
               </div>
             )}
           </section>
@@ -601,6 +638,8 @@ export function VaultInspector({
                         <img
                           src={item.media_url}
                           alt={isSpoiler ? formatSpoilerMediaLabel(item.kind) : item.file_name}
+                          decoding="async"
+                          loading="lazy"
                           className={`w-full h-full object-cover transition-transform ${
                             isSpoiler
                               ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
@@ -913,17 +952,18 @@ export function VaultInspector({
     </aside>
   );
 
+  if (isWideLayout) {
+    return <div className="flex h-full">{content}</div>;
+  }
+
   return (
-    <>
-      <div className="hidden min-[1120px]:flex h-full">{content}</div>
-      <div
-        className="min-[1120px]:hidden fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[1px]"
-        onClick={onClose}
-      >
-        <div className="h-full" onClick={(e) => e.stopPropagation()}>
-          {content}
-        </div>
+    <div
+      className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      onClick={onClose}
+    >
+      <div className="h-full" onClick={(e) => e.stopPropagation()}>
+        {content}
       </div>
-    </>
+    </div>
   );
 }

@@ -148,13 +148,7 @@ body,
 }
 
 .timeline-message-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
-}
-
-.timeline-message-row:hover,
-.timeline-message-row:focus-within {
-  content-visibility: visible;
+  contain: layout style;
 }
 
 ::-webkit-scrollbar {
@@ -207,4 +201,9 @@ body,
   .typing-dot-3 {
     animation: none !important;
   }
+}
+
+[data-window-blurred="true"],
+[data-window-blurred="true"] * {
+  animation-play-state: paused !important;
 }

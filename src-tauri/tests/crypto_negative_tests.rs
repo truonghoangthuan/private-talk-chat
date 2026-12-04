@@ -159,6 +159,8 @@ fn corrupted_media_hash_and_ciphertext_fail_closed() {
         media_nonce: B64.encode(enc.media_nonce),
         media_sha256: B64.encode(enc.media_sha256),
         is_spoiler: false,
+        width: None,
+        height: None,
     };
 
     let dec = decrypt_media_attachment(conv_id, msg_id, 1, &epoch_key, &meta, &enc.ciphertext)

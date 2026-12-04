@@ -179,7 +179,43 @@ pub struct MediaAttachmentDto {
     pub is_executable: bool,
     #[serde(default)]
     pub is_spoiler: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     pub media_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagedPasteDto {
+    pub paste_id: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub kind: AttachmentKind,
+    pub is_executable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchRemoveMessagesDto {
+    pub removed_ids: Vec<String>,
+    pub updated_messages: Vec<MessageDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadReceiptItemPayload {
+    pub message_id: String,
+    pub seen_by: Vec<SeenReceiptDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadReceiptsBatchPayload {
+    pub conversation_id: String,
+    pub receipts: Vec<ReadReceiptItemPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,6 +381,10 @@ pub struct StagedFilePreviewDto {
     pub size_bytes: u64,
     pub kind: AttachmentKind,
     pub is_executable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     pub preview_data_url: Option<String>,
     pub error: Option<String>,
 }
@@ -355,6 +395,12 @@ pub struct OutboxBatchItemInput {
     pub attachment_path: Option<String>,
     pub reply_to_message_id: Option<String>,
     pub pasted_attachment: Option<PastedAttachmentInput>,
+    #[serde(default)]
+    pub pasted_blob_id: Option<String>,
+    #[serde(default)]
+    pub attachment_width: Option<u32>,
+    #[serde(default)]
+    pub attachment_height: Option<u32>,
     #[serde(default)]
     pub link_preview: Option<LinkPreviewDto>,
     #[serde(default)]
@@ -375,6 +421,10 @@ pub struct SharedMediaItemDto {
     pub kind: AttachmentKind,
     #[serde(default)]
     pub is_spoiler: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     pub media_url: String,
 }
 

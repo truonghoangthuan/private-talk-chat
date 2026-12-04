@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useState } from "react";
 import {
   AlertTriangle,
   Clock,
@@ -15,7 +15,9 @@ import {
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { resolveQuickReactionEmojis, updateQuickReactionSlot } from "../../lib/reactions";
-import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
+const EmojiPickerPopover = lazy(() =>
+  import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
+);
 import type {
   BlockedUserDto,
   DesktopPreferencesDto,
@@ -426,27 +428,29 @@ export function ProfileModal({
               </div>
               {editingReactionSlot !== null && (
                 <div className="relative z-20 pt-1">
-                  <EmojiPickerPopover
-                    onSelect={async (emoji) => {
-                      const next = updateQuickReactionSlot(
-                        resolveQuickReactionEmojis(quickReactionEmojis),
-                        editingReactionSlot,
-                        emoji
-                      );
-                      setEditingReactionSlot(null);
-                      setReactionPrefsError(null);
-                      setReactionPrefsBusy(true);
-                      try {
-                        await onSetQuickReactions(next);
-                      } catch (err) {
-                        setReactionPrefsError(extractErrorMessage(err));
-                      } finally {
-                        setReactionPrefsBusy(false);
-                      }
-                    }}
-                    onClose={() => setEditingReactionSlot(null)}
-                    align="left"
-                  />
+                  <Suspense fallback={null}>
+                    <EmojiPickerPopover
+                      onSelect={async (emoji) => {
+                        const next = updateQuickReactionSlot(
+                          resolveQuickReactionEmojis(quickReactionEmojis),
+                          editingReactionSlot,
+                          emoji
+                        );
+                        setEditingReactionSlot(null);
+                        setReactionPrefsError(null);
+                        setReactionPrefsBusy(true);
+                        try {
+                          await onSetQuickReactions(next);
+                        } catch (err) {
+                          setReactionPrefsError(extractErrorMessage(err));
+                        } finally {
+                          setReactionPrefsBusy(false);
+                        }
+                      }}
+                      onClose={() => setEditingReactionSlot(null)}
+                      align="left"
+                    />
+                  </Suspense>
                 </div>
               )}
               {reactionPrefsError && (

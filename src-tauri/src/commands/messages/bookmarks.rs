@@ -14,7 +14,7 @@ use crate::commands::{
     SavedBookmarkDto,
 };
 
-use super::{decrypt_envelope_in_memory, preload_conversation_epochs, to_fixed_32};
+use super::{decrypt_envelope_in_memory, preload_multi_conversation_epochs, to_fixed_32};
 
 pub const MAX_SAVED_BOOKMARKS: usize = 500;
 
@@ -256,8 +256,52 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
     };
 
     let active_conv_ids: HashSet<Uuid> = convs.iter().map(|c| c.id).collect();
+    let bookmarked_conv_ids: HashSet<Uuid> = sess
+        .saved_bookmarks
+        .iter()
+        .map(|b| b.conversation_id)
+        .filter(|cid| active_conv_ids.contains(cid))
+        .collect();
+
+    let dm_conv_ids: Vec<Uuid> = convs
+        .iter()
+        .filter(|c| !c.is_group && bookmarked_conv_ids.contains(&c.id))
+        .map(|c| c.id)
+        .collect();
+    let dm_members = if dm_conv_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .supabase
+            .list_conversation_members_for_conversations(&sess.supabase_access_token, &dm_conv_ids)
+            .await
+            .unwrap_or_default()
+    };
+    let mut members_by_conv: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    let mut dm_peer_ids: HashSet<Uuid> = HashSet::new();
+    for m in dm_members {
+        members_by_conv
+            .entry(m.conversation_id)
+            .or_default()
+            .push(m.user_id);
+        if m.user_id != sess.user_id {
+            dm_peer_ids.insert(m.user_id);
+        }
+    }
+    let dm_peer_vec: Vec<Uuid> = dm_peer_ids.into_iter().collect();
+    let dm_peer_profiles = if dm_peer_vec.is_empty() {
+        HashMap::new()
+    } else {
+        get_profiles_cached(state, &sess.supabase_access_token, &dm_peer_vec)
+            .await
+            .unwrap_or_default()
+    };
+
     let mut conv_titles: HashMap<Uuid, String> = HashMap::new();
     for c in &convs {
+        if !bookmarked_conv_ids.contains(&c.id) {
+            continue;
+        }
         if c.is_group {
             conv_titles.insert(
                 c.id,
@@ -267,18 +311,14 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
                     .unwrap_or_else(|| "Group Chat".to_string()),
             );
         } else {
-            let members = state
-                .supabase
-                .list_conversation_members(&sess.supabase_access_token, c.id)
-                .await
-                .unwrap_or_default();
-            let title = if members.len() == 1 && members[0].user_id == sess.user_id {
+            let member_ids = members_by_conv.get(&c.id).map(Vec::as_slice).unwrap_or(&[]);
+            let title = if member_ids.len() == 1 && member_ids[0] == sess.user_id {
                 "Note to Self".to_string()
-            } else if let Some(peer) = members.iter().find(|m| m.user_id != sess.user_id) {
-                get_profile_cached(state, &sess.supabase_access_token, peer.user_id)
-                    .await
-                    .map(|p| p.display_name)
-                    .unwrap_or_else(|_| "Direct Chat".to_string())
+            } else if let Some(peer_id) = member_ids.iter().find(|&&uid| uid != sess.user_id) {
+                dm_peer_profiles
+                    .get(peer_id)
+                    .map(|p| p.display_name.clone())
+                    .unwrap_or_else(|| "Direct Chat".to_string())
             } else {
                 "Direct Chat".to_string()
             };
@@ -294,9 +334,11 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
         .collect();
 
     if msg_ids.is_empty() {
-        state
-            .mutate_session_for_user(sess.user_id, |cur| {
+        let _ = state
+            .mutate_session_if_dirty(sess.user_id, |cur| {
+                let changed = !cur.saved_bookmarks.is_empty();
                 cur.saved_bookmarks.clear();
+                changed
             })
             .await?;
         return Ok(Vec::new());
@@ -334,25 +376,23 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let profiles: HashMap<Uuid, ProfileRow> = if sender_ids.is_empty() {
-        HashMap::new()
-    } else {
-        get_profiles_cached(state, &sess.supabase_access_token, &sender_ids).await?
-    };
-
     let mut epochs_by_conv: HashMap<Uuid, HashSet<i32>> = HashMap::new();
     for r in row_by_id.values() {
         if !r.is_removed {
             epochs_by_conv.entry(r.conversation_id).or_default().insert(r.epoch);
         }
     }
-    let mut keys_by_conv: HashMap<Uuid, HashMap<i32, [u8; 32]>> = HashMap::new();
-    for (cid, epochs) in epochs_by_conv {
-        let ep_vec: Vec<i32> = epochs.into_iter().collect();
-        if let Ok(map) = preload_conversation_epochs(state, &sess, cid, &ep_vec).await {
-            keys_by_conv.insert(cid, map);
-        }
-    }
+    let (profiles, keys_by_conv): (HashMap<Uuid, ProfileRow>, HashMap<Uuid, HashMap<i32, [u8; 32]>>) =
+        tokio::try_join!(
+            async {
+                if sender_ids.is_empty() {
+                    Ok(HashMap::new())
+                } else {
+                    get_profiles_cached(state, &sess.supabase_access_token, &sender_ids).await
+                }
+            },
+            preload_multi_conversation_epochs(state, &sess, &epochs_by_conv),
+        )?;
 
     let mut refreshed_entries = Vec::with_capacity(sess.saved_bookmarks.len());
     let mut mutated = false;
