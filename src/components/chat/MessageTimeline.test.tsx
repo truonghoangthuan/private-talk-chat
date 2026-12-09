@@ -4,7 +4,7 @@ import { MessageBubble } from "./MessageBubble";
 import { MessageTimeline } from "./MessageTimeline";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { formatClockTime } from "../../lib/formatting";
-import { upsertMessageWithReplySync } from "../../lib/timeline";
+import { buildTimelineItems, upsertMessageWithReplySync } from "../../lib/timeline";
 import type { MessageDto, PinnedMessageDto } from "../../lib/types";
 
 function makeMessage(overrides: Partial<MessageDto> = {}): MessageDto {
@@ -524,5 +524,82 @@ describe("MessageTimeline poll card rendering", () => {
       [{ conversation_id: "c1", message_ids: ["m-exp"] }]
     );
     expect(pruned.toasts).toEqual([{ id: "m-keep", conversationId: "c1" }]);
+  });
+
+  it("places each reader's seen avatar only on their furthest-read message, excludes currentUserId, and keeps Sent suppressed on earlier own messages", () => {
+    const bob = {
+      user_id: "u2",
+      username: "bob",
+      display_name: "Bob",
+      avatar_url: null,
+      seen_at: "2026-12-09T10:00:00Z",
+    };
+    const carol = {
+      user_id: "u3",
+      username: "carol",
+      display_name: "Carol",
+      avatar_url: null,
+      seen_at: "2026-12-09T10:01:00Z",
+    };
+    const me = {
+      user_id: "u1",
+      username: "alice",
+      display_name: "Alice",
+      avatar_url: null,
+      seen_at: "2026-12-09T10:02:00Z",
+    };
+
+    const m1 = makeMessage({
+      id: "m1",
+      sender_id: "u1",
+      created_at: "2026-12-09T09:58:00Z",
+      seen_by: [bob, carol],
+    });
+    const m2 = makeMessage({
+      id: "m2",
+      sender_id: "u1",
+      created_at: "2026-12-09T09:59:00Z",
+      seen_by: [bob, carol],
+    });
+    const m3 = makeMessage({
+      id: "m3",
+      sender_id: "u2",
+      created_at: "2026-12-09T10:00:30Z",
+      seen_by: [me, carol],
+    });
+
+    const items = buildTimelineItems([m1, m2, m3], null, new Date("2026-12-09T12:00:00Z"), "u1");
+    const msgItems = items.filter((i) => i.kind === "message");
+    expect(msgItems).toHaveLength(3);
+    expect(msgItems[0].visibleSeenBy).toEqual([]);
+    expect(msgItems[1].visibleSeenBy.map((s) => s.user_id)).toEqual(["u2"]);
+    expect(msgItems[2].visibleSeenBy.map((s) => s.user_id)).toEqual(["u3"]);
+
+    // When Bob reads m3 too, Bob moves off m2 onto m3.
+    const m3Updated = { ...m3, seen_by: [me, carol, bob] };
+    const updatedItems = buildTimelineItems(
+      [m1, m2, m3Updated],
+      null,
+      new Date("2026-12-09T12:00:00Z"),
+      "u1"
+    );
+    const updatedMsgItems = updatedItems.filter((i) => i.kind === "message");
+    expect(updatedMsgItems[1].visibleSeenBy).toEqual([]);
+    expect(updatedMsgItems[2].visibleSeenBy.map((s) => s.user_id)).toEqual(["u3", "u2"]);
+
+    // Earlier own message with visibleSeenBy=[] still suppresses "Sent" because message.seen_by is non-empty.
+    const earlierBubbleHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={m1}
+        isOwn
+        visibleSeenBy={msgItems[0].visibleSeenBy}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(earlierBubbleHtml).not.toContain(">Sent<");
+    expect(earlierBubbleHtml).not.toContain("Seen by Bob");
   });
 });

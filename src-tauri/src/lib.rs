@@ -295,6 +295,7 @@ pub fn run() {
                 if !platform::startup::should_start_minimized(std::env::args()) {
                     let _ = window.show();
                     let _ = window.set_focus();
+                    platform::taskbar::reapply_taskbar_unread_badge(app.handle());
                 }
             }
             let _ = platform::tray::setup_system_tray(app.handle());
@@ -393,6 +394,7 @@ pub fn run() {
                     let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
+                    platform::taskbar::reapply_taskbar_unread_badge(&app_handle);
                 }
                 if let Some(cid) = conv_id {
                     let _ = app_handle.emit(

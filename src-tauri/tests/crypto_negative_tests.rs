@@ -230,8 +230,43 @@ async fn media_protocol_blocks_unauthenticated_and_evicted_requests_and_badge_re
     assert_eq!(format_badge_label(3), Some("3".to_string()));
     assert_eq!(format_badge_label(142), Some("99+".to_string()));
     assert!(render_unread_badge_bgra(0).is_none());
-    let buf = render_unread_badge_bgra(3).expect("badge pixels");
-    assert_eq!(buf.len(), 32 * 32 * 4);
+
+    for (count, min_white_pixels) in [(1u32, 30usize), (12, 50), (142, 45)] {
+        let buf = render_unread_badge_bgra(count).expect("badge pixels");
+        assert_eq!(buf.len(), 32 * 32 * 4);
+        // Corners remain transparent
+        assert_eq!(buf[3], 0);
+        // Count centered pure-white digit pixels inside circle
+        let mut white_count = 0usize;
+        for y in 4..28usize {
+            for x in 3..29usize {
+                let idx = (y * 32 + x) * 4;
+                if buf[idx] == 255
+                    && buf[idx + 1] == 255
+                    && buf[idx + 2] == 255
+                    && buf[idx + 3] == 255
+                {
+                    white_count += 1;
+                }
+            }
+        }
+        assert!(
+            white_count >= min_white_pixels,
+            "expected >= {min_white_pixels} centered white digit pixels for count={count}, got {white_count}"
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        for count in [1u32, 12, 142] {
+            let buf = render_unread_badge_bgra(count).expect("badge pixels");
+            for _ in 0..20 {
+                let icon = private_talk_lib::platform::taskbar::create_badge_hicon(&buf)
+                    .expect("create_badge_hicon should succeed");
+                assert!(!icon.0.is_invalid());
+            }
+        }
+    }
 }
 
 #[test]

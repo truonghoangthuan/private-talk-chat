@@ -66,6 +66,18 @@ interface UseRealtimeEventsOptions {
 
 const MAX_COUNTED_UNREAD_IDS = 500;
 
+export function shouldAutoMarkIncomingSeen(
+  msg: Pick<MessageDto, "sender_id" | "is_removed">,
+  currentUserId: string,
+  isWindowFocused: boolean | undefined
+): boolean {
+  return (
+    msg.sender_id !== currentUserId &&
+    !msg.is_removed &&
+    isWindowFocused !== false
+  );
+}
+
 export function useRealtimeEvents({
   userId,
   userRef,
@@ -145,7 +157,7 @@ export function useRealtimeEvents({
             });
           }
           setPinnedMessages((prev) => syncPinnedMessage(prev, msg));
-          if (msg.sender_id !== currentUser.id && !msg.is_removed) {
+          if (shouldAutoMarkIncomingSeen(msg, currentUser.id, isWindowFocusedRef?.current)) {
             tauriClient.messageMarkSeen(msg.conversation_id, msg.id).catch(() => {});
           }
         } else {
@@ -196,11 +208,13 @@ export function useRealtimeEvents({
           return;
         }
         setConversations((prev) => {
+          const activeFocusedConvId =
+            isWindowFocusedRef?.current === false ? null : activeConvId;
           const res = applyMessageUpsertToConversations(
             prev,
             msg,
             currentUser.id,
-            activeConvId,
+            activeFocusedConvId,
             countedUnreadIdsRef.current
           );
           if (res.incrementedUnread) {

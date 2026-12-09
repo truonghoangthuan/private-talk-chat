@@ -1952,3 +1952,24 @@ async fn t047_us4_topic_cache_dm_skip_200_cap_logout_evict_expiry_rpcs_and_read_
     assert!(f.state.conversation_summary_cache.get_meta(f.cid).is_none());
     assert!(f.state.avatar_cache.get("av.png").is_none());
 }
+
+#[test]
+fn tauri_csp_allows_local_ipc_protocol_without_wildcard_origins() {
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri.conf.json");
+    let csp = conf["app"]["security"]["csp"]
+        .as_str()
+        .expect("app.security.csp string");
+    let connect_src = csp
+        .split(';')
+        .map(str::trim)
+        .find(|d| d.starts_with("connect-src "))
+        .expect("connect-src directive");
+    let tokens: Vec<&str> = connect_src.split_whitespace().collect();
+    assert!(tokens.contains(&"'self'"));
+    assert!(tokens.contains(&"ipc:"));
+    assert!(tokens.contains(&"http://ipc.localhost"));
+    assert!(!tokens.contains(&"*"));
+    assert!(!tokens.contains(&"http://*"));
+    assert!(!tokens.contains(&"https://*"));
+}

@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::commands::auth::auth_lock_session_core;
 use crate::commands::AppState;
-use crate::platform::taskbar::update_taskbar_unread_badge;
+use crate::platform::taskbar::{reapply_taskbar_unread_badge, update_taskbar_unread_badge};
 
 pub fn setup_system_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let open_item = MenuItemBuilder::with_id("tray_open", "Open Bloop").build(app)?;
@@ -30,6 +30,7 @@ pub fn setup_system_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                     let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
+                    reapply_taskbar_unread_badge(app);
                 }
             }
             "tray_lock" => {
@@ -61,6 +62,7 @@ pub fn setup_system_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                     let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
+                    reapply_taskbar_unread_badge(app);
                 }
             }
         });

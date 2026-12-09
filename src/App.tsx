@@ -1054,6 +1054,32 @@ export function App() {
   });
   resetOnLogoutRef.current = resetOnLogout;
 
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const prevFocusedForSeenRef = useRef<boolean>(isWindowFocused);
+
+  useEffect(() => {
+    const becameFocused = !prevFocusedForSeenRef.current && isWindowFocused;
+    prevFocusedForSeenRef.current = isWindowFocused;
+    if (!becameFocused || !user || !selectedConversationId || isViewingHistorical) {
+      return;
+    }
+    const targetConvId = selectedConversationId;
+    const lastIncoming = [...messagesRef.current]
+      .reverse()
+      .find((m) => m.sender_id !== user.id && !m.is_removed);
+    if (lastIncoming) {
+      tauriClient
+        .messageMarkSeen(targetConvId, lastIncoming.id)
+        .then(() => {
+          handleClearConversationUnread(targetConvId);
+        })
+        .catch(() => {});
+    } else {
+      handleClearConversationUnread(targetConvId);
+    }
+  }, [isWindowFocused, selectedConversationId, isViewingHistorical, user, handleClearConversationUnread]);
+
   const handleAddContactByUsername = useCallback(
     async (uname: string) => {
       const res = await tauriClient.contactAddByUsername(uname);

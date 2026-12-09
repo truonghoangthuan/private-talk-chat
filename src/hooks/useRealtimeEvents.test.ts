@@ -9,6 +9,7 @@ import {
   upsertMessageWithReplySync,
 } from "../lib/timeline";
 import { ConversationViewCache } from "./useConversationMessages";
+import { shouldAutoMarkIncomingSeen } from "./useRealtimeEvents";
 
 function makeMsg(overrides: Partial<MessageDto> = {}): MessageDto {
   return {
@@ -235,5 +236,48 @@ describe("US4 useRealtimeEvents batching, no-op short-circuits, and eviction", (
     expect(remResult.bookmarks.map((b) => b.conversation_id)).toEqual(["c-1"]);
     expect(remResult.toasts).toEqual([]);
     expect(remResult.replyingTo).toBeNull();
+  });
+
+  it("does not mark active-conversation incoming messages seen or zero unread while window is unfocused", () => {
+    const incoming = makeMsg({
+      id: "m-unfocused",
+      conversation_id: "c-1",
+      sender_id: "u-2",
+      created_at: "2026-12-04T00:05:00Z",
+    });
+
+    expect(shouldAutoMarkIncomingSeen(incoming, "u-1", false)).toBe(false);
+    expect(shouldAutoMarkIncomingSeen(incoming, "u-1", true)).toBe(true);
+    expect(shouldAutoMarkIncomingSeen(incoming, "u-1", undefined)).toBe(true);
+    expect(
+      shouldAutoMarkIncomingSeen(makeMsg({ id: "m-own", sender_id: "u-1" }), "u-1", true)
+    ).toBe(false);
+
+    const convs = [
+      makeConv({
+        id: "c-1",
+        unread_count: 0,
+        latest_timestamp: "2026-12-04T00:00:00Z",
+      }),
+    ];
+    const unfocusedRes = applyMessageUpsertToConversations(
+      convs,
+      incoming,
+      "u-1",
+      null,
+      new Set()
+    );
+    expect(unfocusedRes.incrementedUnread).toBe(true);
+    expect(unfocusedRes.next[0].unread_count).toBe(1);
+
+    const focusedRes = applyMessageUpsertToConversations(
+      convs,
+      incoming,
+      "u-1",
+      "c-1",
+      new Set()
+    );
+    expect(focusedRes.incrementedUnread).toBe(false);
+    expect(focusedRes.next[0].unread_count).toBe(0);
   });
 });

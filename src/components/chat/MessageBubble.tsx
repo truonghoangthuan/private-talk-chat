@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useS
 import { createPortal } from "react-dom";
 import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, X } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
-import type { MessageDto } from "../../lib/types";
+import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
 import { formatReactionTooltip, resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
@@ -33,6 +33,7 @@ interface MessageBubbleProps {
   isOwn: boolean;
   isGroupedWithPrev?: boolean;
   isGroupedWithNext?: boolean;
+  visibleSeenBy?: SeenReceiptDto[];
   isHighlighted?: boolean;
   /** Active in-conversation search query (issue #65); matches render with a `<mark>` highlight. */
   searchQuery?: string;
@@ -204,6 +205,7 @@ export const MessageBubble = memo(function MessageBubble({
   isOwn,
   isGroupedWithPrev = false,
   isGroupedWithNext = false,
+  visibleSeenBy,
   isHighlighted = false,
   searchQuery = "",
   currentUsername = "",
@@ -237,6 +239,7 @@ export const MessageBubble = memo(function MessageBubble({
   spoilerResetVersion = 0,
   contactNicknames,
 }: MessageBubbleProps) {
+  const renderedSeenBy = visibleSeenBy ?? message.seen_by;
   const senderDisplay = resolveUserDisplayName(
     message.sender_id,
     message.sender_display_name,
@@ -1368,7 +1371,7 @@ export const MessageBubble = memo(function MessageBubble({
         expiryLabel !== null ||
         mentionsMe ||
         deliveryState !== null ||
-        message.seen_by.length > 0 ||
+        renderedSeenBy.length > 0 ||
         message.pending ||
         message.outboxStatus) && (
         <div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
@@ -1433,17 +1436,17 @@ export const MessageBubble = memo(function MessageBubble({
             </span>
           )}
 
-          {message.seen_by.length > 0 && (
+          {renderedSeenBy.length > 0 && (
             <div
               className="flex items-center -space-x-1.5 pl-1"
-              title={message.seen_by
+              title={renderedSeenBy
                 .map(
                   (s) =>
                     `Seen by ${resolveUserDisplayName(s.user_id, s.display_name, contactNicknames)} • ${formatClockTime(s.seen_at, use24Hour)}`
                 )
                 .join("\n")}
             >
-              {message.seen_by.slice(0, 5).map((s) => {
+              {renderedSeenBy.slice(0, 5).map((s) => {
                 const seenName = resolveUserDisplayName(s.user_id, s.display_name, contactNicknames);
                 return s.avatar_url && !failedSeenAvatars.has(s.avatar_url) ? (
                   <img
