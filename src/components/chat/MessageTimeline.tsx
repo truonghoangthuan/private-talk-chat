@@ -227,8 +227,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [unreadAttentionMessageIds, messages, onAttentionMessageViewed]);
 
   const timelineItems = useMemo(
-    () => buildTimelineItems(messages, unreadDividerMessageId),
-    [messages, unreadDividerMessageId]
+    () => buildTimelineItems(messages, unreadDividerMessageId, undefined, currentUserId),
+    [messages, unreadDividerMessageId, currentUserId]
   );
 
   useEffect(() => {
@@ -382,6 +382,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   isOwn={item.message.sender_id === currentUserId}
                   isGroupedWithPrev={item.isGroupedWithPrev}
                   isGroupedWithNext={item.isGroupedWithNext}
+                  visibleSeenBy={item.visibleSeenBy}
                   isHighlighted={highlightedMessageId === item.message.id}
                   searchQuery={searchQuery}
                   currentUsername={currentUsername}

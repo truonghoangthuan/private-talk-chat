@@ -14,6 +14,7 @@ export interface TimelineMessageItem {
   message: MessageDto;
   isGroupedWithPrev: boolean;
   isGroupedWithNext: boolean;
+  visibleSeenBy: SeenReceiptDto[];
 }
 
 export interface TimelineDateDividerItem {
@@ -44,6 +45,7 @@ export interface SearchHighlightSegment {
 
 const GROUP_WINDOW_MS = 120_000;
 const SCROLL_BOTTOM_THRESHOLD_PX = 120;
+const EMPTY_SEEN_BY: SeenReceiptDto[] = [];
 
 export function findUnreadDividerMessageId(
   messages: MessageDto[],
@@ -85,8 +87,27 @@ function canGroupMessages(a: MessageDto, b: MessageDto): boolean {
 export function buildTimelineItems(
   messages: MessageDto[],
   unreadDividerMessageId: string | null = null,
-  referenceNow: Date = new Date()
+  referenceNow: Date = new Date(),
+  currentUserId?: string
 ): TimelineRenderItem[] {
+  const visibleSeenByIndex: SeenReceiptDto[][] = new Array(messages.length);
+  const placedReaders = new Set<string>();
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const rawSeen = messages[i].seen_by;
+    if (rawSeen.length === 0) {
+      visibleSeenByIndex[i] = EMPTY_SEEN_BY;
+      continue;
+    }
+    const visible: SeenReceiptDto[] = [];
+    for (const receipt of rawSeen) {
+      if (currentUserId && receipt.user_id === currentUserId) continue;
+      if (placedReaders.has(receipt.user_id)) continue;
+      placedReaders.add(receipt.user_id);
+      visible.push(receipt);
+    }
+    visibleSeenByIndex[i] = visible.length > 0 ? visible : EMPTY_SEEN_BY;
+  }
+
   const items: TimelineRenderItem[] = [];
   let prevDayKey: string | null = null;
 
@@ -117,6 +138,7 @@ export function buildTimelineItems(
       message: current,
       isGroupedWithPrev,
       isGroupedWithNext,
+      visibleSeenBy: visibleSeenByIndex[i],
     });
   }
 

@@ -16,51 +16,106 @@ pub fn render_unread_badge_bgra(unread_count: u32) -> Option<[u8; 32 * 32 * 4]> 
     let label = format_badge_label(unread_count)?;
     let mut pixels = [0u8; 32 * 32 * 4];
 
-    // Draw filled indigo-crimson circle (radius 15 centered at 15.5, 15.5).
+    // Draw filled #EF4444 circle (radius 15.5 centered at 15.5, 15.5) with premultiplied alpha.
     for y in 0..32i32 {
         for x in 0..32i32 {
             let dx = (x as f32) - 15.5;
             let dy = (y as f32) - 15.5;
             let dist = (dx * dx + dy * dy).sqrt();
             let idx = ((y * 32 + x) * 4) as usize;
-            if dist <= 14.5 {
+            if dist <= 14.0 {
                 // BGRA for #EF4444 (R=239, G=68, B=68)
                 pixels[idx] = 68;
                 pixels[idx + 1] = 68;
                 pixels[idx + 2] = 239;
                 pixels[idx + 3] = 255;
             } else if dist <= 15.5 {
-                // White subtle border
-                pixels[idx] = 255;
-                pixels[idx + 1] = 255;
-                pixels[idx + 2] = 255;
+                // Premultiplied white subtle border (alpha=220)
+                pixels[idx] = 220;
+                pixels[idx + 1] = 220;
+                pixels[idx + 2] = 220;
                 pixels[idx + 3] = 220;
             }
         }
     }
 
-    // Minimal 5x7 bitmap font for '0'..'9' and '+'.
-    let chars: Vec<char> = label.chars().collect();
-    let char_w = 5i32;
-    let gap = 1i32;
-    let total_w = (chars.len() as i32) * char_w + ((chars.len() as i32) - 1) * gap;
-    let start_x = (32 - total_w) / 2;
-    let start_y = (32 - 7) / 2;
+    let draw_pixel = |pixels: &mut [u8; 32 * 32 * 4], px: i32, py: i32| {
+        if (0..32).contains(&px) && (0..32).contains(&py) {
+            let idx = ((py * 32 + px) * 4) as usize;
+            pixels[idx] = 255;
+            pixels[idx + 1] = 255;
+            pixels[idx + 2] = 255;
+            pixels[idx + 3] = 255;
+        }
+    };
 
-    for (ci, ch) in chars.iter().enumerate() {
-        let glyph = glyph_5x7(*ch);
-        let gx = start_x + (ci as i32) * (char_w + gap);
-        for (row, bits) in glyph.iter().enumerate() {
-            for col in 0..5i32 {
-                if (bits >> (4 - col)) & 1 == 1 {
-                    let px = gx + col;
-                    let py = start_y + (row as i32);
-                    if (0..32).contains(&px) && (0..32).contains(&py) {
-                        let idx = ((py * 32 + px) * 4) as usize;
-                        pixels[idx] = 255;
-                        pixels[idx + 1] = 255;
-                        pixels[idx + 2] = 255;
-                        pixels[idx + 3] = 255;
+    if label == "99+" {
+        // Compact 2x-scaled 4x6 '9' + '9' + 3x5 '+' (24x12px) so "99+" stays crisp when scaled to 16x16.
+        let glyph_9: [u8; 6] = [0b0110, 0b1001, 0b1001, 0b0111, 0b0001, 0b0110];
+        let glyph_plus: [u8; 5] = [0b000, 0b010, 0b111, 0b010, 0b000];
+        let scale = 2i32;
+        let start_x = 4i32;
+        let start_y = 10i32;
+        for gx in [start_x, start_x + 9] {
+            for (row, bits) in glyph_9.iter().enumerate() {
+                for col in 0..4i32 {
+                    if (bits >> (3 - col)) & 1 == 1 {
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                draw_pixel(
+                                    &mut pixels,
+                                    gx + col * scale + sx,
+                                    start_y + (row as i32) * scale + sy,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let plus_x = start_x + 18;
+        let plus_y = start_y + 1;
+        for (row, bits) in glyph_plus.iter().enumerate() {
+            for col in 0..3i32 {
+                if (bits >> (2 - col)) & 1 == 1 {
+                    for sy in 0..scale {
+                        for sx in 0..scale {
+                            draw_pixel(
+                                &mut pixels,
+                                plus_x + col * scale + sx,
+                                plus_y + (row as i32) * scale + sy,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // Bold 3x scale for single digit (15x21) and 2x scale for two digits (22x14).
+        let chars: Vec<char> = label.chars().collect();
+        let scale = if chars.len() == 1 { 3i32 } else { 2i32 };
+        let char_w = 5 * scale;
+        let char_h = 7 * scale;
+        let gap = if chars.len() == 1 { 0 } else { 2 };
+        let total_w = (chars.len() as i32) * char_w + ((chars.len() as i32) - 1) * gap;
+        let start_x = (32 - total_w) / 2;
+        let start_y = (32 - char_h) / 2;
+
+        for (ci, ch) in chars.iter().enumerate() {
+            let glyph = glyph_5x7(*ch);
+            let gx = start_x + (ci as i32) * (char_w + gap);
+            for (row, bits) in glyph.iter().enumerate() {
+                for col in 0..5i32 {
+                    if (bits >> (4 - col)) & 1 == 1 {
+                        for sy in 0..scale {
+                            for sx in 0..scale {
+                                draw_pixel(
+                                    &mut pixels,
+                                    gx + col * scale + sx,
+                                    start_y + (row as i32) * scale + sy,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -88,77 +143,162 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 }
 
 #[cfg(windows)]
-static LAST_BADGE_COUNT: std::sync::atomic::AtomicU32 =
+static DESIRED_BADGE_COUNT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(windows)]
+static APPLIED_BADGE_COUNT: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(u32::MAX);
 
 #[cfg(windows)]
-pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32) {
+pub struct OwnedHicon(pub windows::Win32::UI::WindowsAndMessaging::HICON);
+
+#[cfg(windows)]
+impl Drop for OwnedHicon {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(self.0);
+            }
+        }
+    }
+}
+
+/// Builds a 32-bpp alpha `HICON` via `CreateDIBSection` (`BITMAPV5HEADER` + `BI_BITFIELDS`)
+/// and a matching 1-bpp AND mask so Windows taskbar overlays preserve alpha transparency.
+#[cfg(windows)]
+pub fn create_badge_hicon(bgra: &[u8; 32 * 32 * 4]) -> windows::core::Result<OwnedHicon> {
+    use windows::Win32::Graphics::Gdi::{
+        CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPV5HEADER, BI_BITFIELDS,
+        DIB_RGB_COLORS, HDC,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
+
+    let mut header = BITMAPV5HEADER::default();
+    header.bV5Size = std::mem::size_of::<BITMAPV5HEADER>() as u32;
+    header.bV5Width = 32;
+    header.bV5Height = -32;
+    header.bV5Planes = 1;
+    header.bV5BitCount = 32;
+    header.bV5Compression = BI_BITFIELDS;
+    header.bV5RedMask = 0x00FF_0000;
+    header.bV5GreenMask = 0x0000_FF00;
+    header.bV5BlueMask = 0x0000_00FF;
+    header.bV5AlphaMask = 0xFF00_0000;
+    header.bV5CSType = 0x7352_4742; // LCS_sRGB
+
+    let mut mask = [0u8; 32 * 4];
+    for y in 0..32usize {
+        for x in 0..32usize {
+            if bgra[(y * 32 + x) * 4 + 3] == 0 {
+                mask[y * 4 + x / 8] |= 1 << (7 - (x % 8));
+            }
+        }
+    }
+
+    unsafe {
+        let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let hbm_color = CreateDIBSection(
+            HDC::default(),
+            &header as *const BITMAPV5HEADER as *const BITMAPINFO,
+            DIB_RGB_COLORS,
+            &mut bits_ptr,
+            None,
+            0,
+        )?;
+        if hbm_color.is_invalid() || bits_ptr.is_null() {
+            if !hbm_color.is_invalid() {
+                let _ = DeleteObject(hbm_color);
+            }
+            return Err(windows::core::Error::from_win32());
+        }
+        std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits_ptr as *mut u8, bgra.len());
+
+        let hbm_mask = CreateBitmap(32, 32, 1, 1, Some(mask.as_ptr() as *const _));
+        if hbm_mask.is_invalid() {
+            let _ = DeleteObject(hbm_color);
+            return Err(windows::core::Error::from_win32());
+        }
+
+        let icon_info = ICONINFO {
+            fIcon: true.into(),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: hbm_mask,
+            hbmColor: hbm_color,
+        };
+        let icon_res = CreateIconIndirect(&icon_info);
+        let _ = DeleteObject(hbm_color);
+        let _ = DeleteObject(hbm_mask);
+        icon_res.map(OwnedHicon)
+    }
+}
+
+#[cfg(windows)]
+fn apply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32, force: bool) {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
-    use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, HICON, ICONINFO};
+    use windows::Win32::UI::WindowsAndMessaging::HICON;
 
-    if LAST_BADGE_COUNT.load(Ordering::Relaxed) == unread_count {
+    if !force && APPLIED_BADGE_COUNT.load(Ordering::SeqCst) == unread_count {
         return;
     }
 
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
     let Ok(hwnd) = window.hwnd() else {
         return;
     };
-    if LAST_BADGE_COUNT.swap(unread_count, Ordering::Relaxed) == unread_count {
-        return;
-    }
     let hwnd_raw = hwnd.0 as isize;
 
     let badge = render_unread_badge_bgra(unread_count);
     let label = format_badge_label(unread_count);
 
     let _ = window.run_on_main_thread(move || unsafe {
+        if DESIRED_BADGE_COUNT.load(Ordering::SeqCst) != unread_count {
+            return;
+        }
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
         let com_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if let Ok(taskbar) = CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) {
-            let _ = taskbar.HrInit();
-            match (badge, label) {
-                (Some(bgra), Some(text)) => {
-                    let hbm_color = CreateBitmap(32, 32, 1, 32, Some(bgra.as_ptr() as *const _));
-                    let mask = [0u8; 32 * 4]; // 1bpp AND mask
-                    let hbm_mask = CreateBitmap(32, 32, 1, 1, Some(mask.as_ptr() as *const _));
-
-                    if !hbm_color.is_invalid() && !hbm_mask.is_invalid() {
-                        let icon_info = ICONINFO {
-                            fIcon: true.into(),
-                            xHotspot: 0,
-                            yHotspot: 0,
-                            hbmMask: hbm_mask,
-                            hbmColor: hbm_color,
-                        };
-                        if let Ok(hicon) = CreateIconIndirect(&icon_info) {
-                            let desc: Vec<u16> = format!("{text} unread messages\0").encode_utf16().collect();
-                            let _ = taskbar.SetOverlayIcon(hwnd, hicon, PCWSTR(desc.as_ptr()));
-                            let _ = DestroyIcon(hicon);
+        match CoCreateInstance::<_, ITaskbarList3>(&TaskbarList, None, CLSCTX_INPROC_SERVER) {
+            Ok(taskbar) => {
+                if let Err(err) = taskbar.HrInit() {
+                    tracing::warn!("ITaskbarList3::HrInit failed: {:?}", err);
+                } else {
+                    let result = match (badge, label) {
+                        (Some(bgra), Some(text)) => match create_badge_hicon(&bgra) {
+                            Ok(owned_hicon) => {
+                                let desc: Vec<u16> =
+                                    format!("{text} unread messages\0").encode_utf16().collect();
+                                taskbar.SetOverlayIcon(hwnd, owned_hicon.0, PCWSTR(desc.as_ptr()))
+                            }
+                            Err(err) => Err(err),
+                        },
+                        _ => taskbar.SetOverlayIcon(hwnd, HICON::default(), PCWSTR::null()),
+                    };
+                    match result {
+                        Ok(()) => {
+                            APPLIED_BADGE_COUNT.store(unread_count, Ordering::SeqCst);
+                        }
+                        Err(err) => {
+                            tracing::warn!("ITaskbarList3::SetOverlayIcon failed: {:?}", err);
                         }
                     }
-
-                    if !hbm_color.is_invalid() {
-                        let _ = DeleteObject(hbm_color);
-                    }
-                    if !hbm_mask.is_invalid() {
-                        let _ = DeleteObject(hbm_mask);
-                    }
                 }
-                _ => {
-                    let _ = taskbar.SetOverlayIcon(hwnd, HICON::default(), PCWSTR::null());
-                }
+            }
+            Err(err) => {
+                tracing::warn!("CoCreateInstance(TaskbarList) failed: {:?}", err);
             }
         }
         if com_init.is_ok() {
@@ -167,8 +307,27 @@ pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count:
     });
 }
 
+#[cfg(windows)]
+pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32) {
+    use std::sync::atomic::Ordering;
+
+    DESIRED_BADGE_COUNT.store(unread_count, Ordering::SeqCst);
+    apply_taskbar_unread_badge(app, unread_count, false);
+}
+
+#[cfg(windows)]
+pub fn reapply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>) {
+    use std::sync::atomic::Ordering;
+
+    let unread_count = DESIRED_BADGE_COUNT.load(Ordering::SeqCst);
+    apply_taskbar_unread_badge(app, unread_count, true);
+}
+
 #[cfg(not(windows))]
 pub fn update_taskbar_unread_badge<R: Runtime>(_app: &AppHandle<R>, _unread_count: u32) {}
+
+#[cfg(not(windows))]
+pub fn reapply_taskbar_unread_badge<R: Runtime>(_app: &AppHandle<R>) {}
 
 #[cfg(windows)]
 pub fn apply_main_window_icons<R: Runtime>(app: &AppHandle<R>) {

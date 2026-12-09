@@ -75,19 +75,21 @@ pub fn apply_window_frame_attributes<R: Runtime>(_window: &tauri::WebviewWindow<
 
 #[cfg(windows)]
 pub fn register_session_lock_listener<R: Runtime>(app: &AppHandle<R>) {
+    use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::RemoteDesktop::{
         WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC, PBT_APMSUSPEND,
-        WM_NCDESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDPROC, WTS_CONSOLE_DISCONNECT,
-        WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+        CallWindowProcW, GetWindowLongPtrW, RegisterWindowMessageW, SetWindowLongPtrW,
+        GWLP_WNDPROC, PBT_APMSUSPEND, WM_NCDESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+        WNDPROC, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
     };
 
     struct SubclassState<R: Runtime> {
         app: AppHandle<R>,
         prev_proc: WNDPROC,
+        taskbar_created_msg: u32,
     }
 
     static SUBCLASS_PTR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -111,6 +113,9 @@ pub fn register_session_lock_listener<R: Runtime>(app: &AppHandle<R>) {
             };
             if should_lock {
                 crate::trigger_os_auto_lock(&state.app);
+            }
+            if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
+                crate::platform::taskbar::reapply_taskbar_unread_badge(&state.app);
             }
             let prev = state.prev_proc;
             if msg == WM_NCDESTROY {
@@ -142,9 +147,11 @@ pub fn register_session_lock_listener<R: Runtime>(app: &AppHandle<R>) {
             } else {
                 None
             };
+            let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
             let boxed = Box::into_raw(Box::new(SubclassState {
                 app: app.clone(),
                 prev_proc,
+                taskbar_created_msg,
             }));
             SUBCLASS_PTR.store(boxed as usize, std::sync::atomic::Ordering::Release);
             SetWindowLongPtrW(hwnd, GWLP_WNDPROC, session_lock_wndproc::<R> as *const () as isize);
