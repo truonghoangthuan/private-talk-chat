@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { handleExternalLinkClick } from "../../lib/tauri-client";
 import { Check, Copy } from "lucide-react";
 import {
   isJumboEmojiMessage,
@@ -109,7 +110,7 @@ function InlineLinkAndFormatSegments({
             target="_blank"
             rel="noopener noreferrer"
             data-no-dblclick-reply="true"
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => handleExternalLinkClick(e, segment.text)}
             className={`underline underline-offset-2 [overflow-wrap:break-word] ${
               isOwn ? "text-white hover:text-white/80" : "text-[var(--accent-text)] hover:opacity-80"
             }`}

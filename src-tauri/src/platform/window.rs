@@ -161,3 +161,71 @@ pub fn register_session_lock_listener<R: Runtime>(app: &AppHandle<R>) {
 
 #[cfg(not(windows))]
 pub fn register_session_lock_listener<R: Runtime>(_app: &AppHandle<R>) {}
+
+/// Validates and canonicalizes an external `http://` or `https://` URL before OS shell dispatch.
+pub fn validate_external_url(raw: &str) -> Result<String, &'static str> {
+    if raw.is_empty() || raw.len() > 2048 {
+        return Err("External URL must be between 1 and 2048 characters.");
+    }
+    if raw
+        .chars()
+        .any(|c| c == '\0' || c.is_ascii_control() || c.is_whitespace())
+    {
+        return Err("External URL contains disallowed control or whitespace characters.");
+    }
+    let parsed = reqwest::Url::parse(raw).map_err(|_| "External URL is malformed.")?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return Err("Only http and https URLs can be opened externally."),
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("External URLs with embedded credentials are not allowed.");
+    }
+    match parsed.host_str() {
+        Some(host) if !host.is_empty() => {}
+        _ => return Err("External URL must include a valid host."),
+    }
+    let canonical = parsed.as_str().to_string();
+    if canonical.len() > 2048 {
+        return Err("External URL exceeds maximum allowed length.");
+    }
+    Ok(canonical)
+}
+
+#[cfg(windows)]
+pub fn open_external_url_in_browser(raw: &str) -> Result<(), &'static str> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let canonical = validate_external_url(raw)?;
+    let verb_w: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let url_w: Vec<u16> = std::ffi::OsStr::new(&canonical)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(url_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        return Err("Unable to open URL in default browser.");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn open_external_url_in_browser(raw: &str) -> Result<(), &'static str> {
+    let _ = validate_external_url(raw)?;
+    Err("External URL opening is only supported on Windows.")
+}

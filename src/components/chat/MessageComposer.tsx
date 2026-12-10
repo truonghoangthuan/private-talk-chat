@@ -936,7 +936,7 @@ export function MessageComposer({
           <button
             type="button"
             onClick={onCancelReply}
-            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
             aria-label="Cancel reply"
             title="Cancel reply"
           >

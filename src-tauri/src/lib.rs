@@ -501,6 +501,7 @@ pub fn run() {
             commands::conversation_quick_emoji_set,
             commands::quick_reactions_set,
             commands::window_set_theme,
+            commands::open_external_url,
             commands::contacts::contact_add_by_username,
             commands::contacts::contact_list,
             commands::contacts::contact_list_requests,

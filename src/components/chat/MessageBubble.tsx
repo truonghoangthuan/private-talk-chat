@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, X } from "lucide-react";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, handleExternalLinkClick, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
 import { formatReactionTooltip, resolveQuickReactionEmojis } from "../../lib/reactions";
@@ -663,7 +663,7 @@ export const MessageBubble = memo(function MessageBubble({
           <div
             className={`${
               confirmingRemove ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-            } flex items-center gap-1 transition-opacity mb-1`}
+            } flex items-center gap-1 transition-opacity mb-1 shrink-0`}
           >
             {confirmingRemove ? (
               <>
@@ -791,7 +791,7 @@ export const MessageBubble = memo(function MessageBubble({
 
         <div
           onDoubleClick={handleBubbleDoubleClick}
-          className={`rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] border transition-shadow ${
+          className={`min-w-0 max-w-full rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] border transition-shadow ${
             isOwn
               ? "bg-[var(--bg-bubble)] text-white border-[var(--border-hairline)]"
               : mentionsMe
@@ -851,7 +851,7 @@ export const MessageBubble = memo(function MessageBubble({
                 <button
                   type="button"
                   onClick={() => onJumpToMessage?.(message.reply_to!.message_id)}
-                  className={`mb-2 w-full text-left px-2.5 py-1.5 rounded-lg border-l-2 text-xs transition-colors ${
+                  className={`mb-2 block w-full max-w-full overflow-hidden text-left px-2.5 py-1.5 rounded-lg border-l-2 text-xs transition-colors ${
                     isOwn
                       ? "bg-black/20 border-white/70 text-white/90 hover:bg-black/30"
                       : "bg-[var(--bg-canvas)]/70 border-[var(--accent-primary)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -911,7 +911,7 @@ export const MessageBubble = memo(function MessageBubble({
                     target="_blank"
                     rel="noopener noreferrer"
                     data-no-dblclick-reply="true"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(e) => handleExternalLinkClick(e, message.link_preview!.url)}
                     className={`mt-2 block rounded-xl border px-3 py-2 text-left transition-colors ${
                       isOwn
                         ? "bg-black/20 border-white/20 hover:bg-black/30 text-white"
@@ -1194,7 +1194,7 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
 
         {!isOwn && (
-          <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center gap-1 transition-opacity mb-1">
+          <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center gap-1 transition-opacity mb-1 shrink-0">
             {onToggleReaction && (
               <button
                 ref={reactionTriggerRef}

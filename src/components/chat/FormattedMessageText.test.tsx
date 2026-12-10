@@ -83,4 +83,18 @@ describe("FormattedMessageText spoilers", () => {
     stateOverrides.values = [];
     stateOverrides.setters = [];
   });
+
+  it("prevents default navigation and invokes openExternalUrl via handleExternalLinkClick", async () => {
+    const { handleExternalLinkClick, tauriClient } = await import("../../lib/tauri-client");
+    const spy = vi.spyOn(tauriClient, "openExternalUrl").mockResolvedValue(undefined);
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+
+    handleExternalLinkClick({ preventDefault, stopPropagation }, "https://example.com/test?x=1");
+
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith("https://example.com/test?x=1");
+    spy.mockRestore();
+  });
 });

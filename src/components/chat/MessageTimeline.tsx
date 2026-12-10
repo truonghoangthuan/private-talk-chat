@@ -320,7 +320,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         role="region"
         aria-label="Message history"
         tabIndex={0}
-        className="h-full overflow-y-auto px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
+        className="h-full overflow-y-auto overflow-x-hidden px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
       >
         {timelineItems.length === 0 ? (
           loadingMessages ? (
