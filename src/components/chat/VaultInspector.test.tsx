@@ -306,5 +306,6 @@ describe("VaultInspector", () => {
     expect(typeof tauriClient.messageRemoveBatch).toBe("function");
     expect(typeof tauriClient.messageToggleReaction).toBe("function");
     expect(typeof tauriClient.pollVote).toBe("function");
+    expect(typeof tauriClient.openExternalUrl).toBe("function");
   });
 });

@@ -602,4 +602,49 @@ describe("MessageTimeline poll card rendering", () => {
     expect(earlierBubbleHtml).not.toContain(">Sent<");
     expect(earlierBubbleHtml).not.toContain("Seen by Bob");
   });
+
+  it("applies flex-shrink and overflow-hidden guards on reply bubbles and timeline", () => {
+    const longReply = "📅 ".repeat(40) + "https://event-planner-pi-olive.vercel.app/e/3308?join=abc";
+    const replyBubbleHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          id: "m-reply",
+          text: "Ok",
+          reply_to: {
+            message_id: "m0",
+            sender_id: "u2",
+            sender_display_name: "Bob",
+            text: longReply,
+            quoted_text: null,
+            has_attachment: false,
+            attachment_is_spoiler: false,
+            attachment_mime: null,
+            is_edited: false,
+            status: "verified",
+          },
+        })}
+        isOwn={false}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(replyBubbleHtml).toContain("min-w-0 max-w-full");
+    expect(replyBubbleHtml).toContain("block w-full max-w-full overflow-hidden");
+
+    const timelineHtml = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[makeMessage()]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(timelineHtml).toContain("overflow-y-auto overflow-x-hidden");
+  });
 });

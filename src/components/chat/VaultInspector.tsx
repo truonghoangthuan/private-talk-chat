@@ -28,7 +28,7 @@ const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
 );
 import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, handleExternalLinkClick, tauriClient } from "../../lib/tauri-client";
 import type {
   ConversationAlertMode,
   ConversationDto,
@@ -758,6 +758,7 @@ export function VaultInspector({
                       href={item.url}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => handleExternalLinkClick(e, item.url)}
                       className="flex items-center gap-1.5 font-medium text-[var(--accent-text)] hover:underline break-all"
                     >
                       <ExternalLink className="w-3 h-3 shrink-0" />

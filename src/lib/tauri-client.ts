@@ -108,6 +108,9 @@ export const tauriClient = {
   windowSetTheme: (dark: boolean) =>
     invoke<void>("window_set_theme", { dark }),
 
+  openExternalUrl: (url: string) =>
+    invoke<void>("open_external_url", { url }),
+
   conversationQuickEmojiSet: (conversationId: string, emoji: string | null) =>
     invoke<import("./types").EmojiPreferencesDto>("conversation_quick_emoji_set", {
       conversationId,
@@ -785,6 +788,15 @@ export const tauriClient = {
     }
   },
 };
+
+export function handleExternalLinkClick(
+  e: { preventDefault: () => void; stopPropagation: () => void },
+  url: string
+): void {
+  e.preventDefault();
+  e.stopPropagation();
+  void tauriClient.openExternalUrl(url).catch(() => {});
+}
 
 export function extractErrorMessage(err: unknown): string {
   if (typeof err === "object" && err !== null && "message" in err) {

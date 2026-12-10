@@ -512,6 +512,12 @@ pub fn window_set_theme<R: Runtime>(app: AppHandle<R>, dark: bool) {
     }
 }
 
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), AppError> {
+    crate::platform::window::open_external_url_in_browser(&url)
+        .map_err(|msg| AppError::new("VALIDATION_ERROR", msg))
+}
+
 pub fn message_mentions_user(text: Option<&str>, username: &str) -> bool {
     let Some(body) = text else {
         return false;
