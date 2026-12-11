@@ -159,7 +159,7 @@ async fn postgrest_pagination_scoped_reads_and_rpc_requests_match_contract() {
 
     // 4. rename_group calls rename_group_conversation RPC.
     let renamed = client
-        .rename_group("tok", cid, "Renamed")
+        .rename_group("tok", uid, cid, "Renamed", None)
         .await
         .expect("rename");
     assert_eq!(renamed.name.as_deref(), Some("Renamed"));

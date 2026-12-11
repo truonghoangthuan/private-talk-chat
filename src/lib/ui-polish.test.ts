@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   loadConversationAlertModes,
+  loadSidebarCollapsed,
   reconcileConversationAlertModes,
   saveConversationAlertModes,
+  saveSidebarCollapsed,
 } from "./preferences";
 import {
   assessPasswordStrength,
+  clampLightboxPan,
   getPasswordVisibilityToggleLabel,
   resolvePasswordInputType,
   buildConversationPreviewLabel,
@@ -3591,5 +3594,67 @@ describe("per-user conversation alert mode persistence", () => {
         selectedText: "",
       })
     ).toBe(false);
+  });
+
+  it("persists bloop:sidebar-collapsed independently of bloop:sidebar-width and exposes Ctrl/Cmd + \\ shortcut", () => {
+    const store = new Map<string, string>();
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+    try {
+      saveSidebarWidth(360);
+      expect(loadSidebarCollapsed()).toBe(false);
+      saveSidebarCollapsed(true);
+      expect(loadSidebarCollapsed()).toBe(true);
+      expect(loadSidebarWidth()).toBe(360);
+      saveSidebarCollapsed(false);
+      expect(loadSidebarCollapsed()).toBe(false);
+      expect(loadSidebarWidth()).toBe(360);
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: prevStorage,
+      });
+    }
+
+    expect(
+      KEYBOARD_SHORTCUTS.some((s) => s.keys === "Ctrl/Cmd + \\" && /sidebar/i.test(s.description))
+    ).toBe(true);
+  });
+
+  it("clamps MediaLightbox pan offsets across unzoomed, 4-corner, asymmetric-axis, and resized viewports", () => {
+    expect(clampLightboxPan({ x: 120, y: -90 }, 1, 1600, 1200, 1000, 800)).toEqual({
+      x: 0,
+      y: 0,
+    });
+    // Image 800x600 at 2x = 1600x1200 inside 1000x800 viewport -> maxX = 300, maxY = 200
+    expect(clampLightboxPan({ x: 500, y: 500 }, 2, 800, 600, 1000, 800)).toEqual({
+      x: 300,
+      y: 200,
+    });
+    expect(clampLightboxPan({ x: -500, y: -500 }, 2, 800, 600, 1000, 800)).toEqual({
+      x: -300,
+      y: -200,
+    });
+    // Ultra-wide image where zoomed height still fits viewport -> Y clamps to 0 while X pans
+    expect(clampLightboxPan({ x: 400, y: 150 }, 2, 900, 300, 1000, 800)).toEqual({
+      x: 400,
+      y: 0,
+    });
+    // Window resize expands viewport -> re-clamp tightens bounds
+    expect(clampLightboxPan({ x: 300, y: 200 }, 2, 800, 600, 1400, 1000)).toEqual({
+      x: 100,
+      y: 100,
+    });
   });
 });

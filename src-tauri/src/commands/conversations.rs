@@ -9,9 +9,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::crypto::aead::{
+    decrypt_chat_background_media, detect_image_mime, encrypt_and_sign_chat_background,
     encrypt_and_sign_group_topic, encrypt_and_sign_message, is_valid_disappearing_ttl,
-    validate_group_topic, verify_and_decrypt_group_topic, verify_and_decrypt_message,
-    DecryptionStatus, EncryptedMessageEnvelope, SystemNoticeEnvelope,
+    validate_group_topic, verify_and_decrypt_chat_background_meta,
+    verify_and_decrypt_group_topic, verify_and_decrypt_message, DecryptionStatus,
+    EncryptedMessageEnvelope, SystemNoticeEnvelope, MAX_CHAT_BACKGROUND_BYTES,
 };
 use crate::crypto::keys::{
     compute_channel_fingerprint, generate_epoch_key, unwrap_epoch_key_for_recipient,
@@ -19,7 +21,7 @@ use crate::crypto::keys::{
 };
 use crate::platform::dpapi::{epoch_cache_key, ConversationAlertMode};
 use crate::state::{summary_payload_digest, CachedPreview, CachedTopic, ConversationMeta};
-use crate::supabase::postgrest::WrappedKeyRpcItem;
+use crate::supabase::postgrest::{EncryptedNoticeInput, WrappedKeyRpcItem};
 use crate::supabase::{
     ConversationMemberKeyRow, ConversationMemberRow, ConversationRow,
 };
@@ -56,6 +58,89 @@ fn to_fixed_48(bytes: &[u8]) -> Result<[u8; 48], AppError> {
     bytes
         .try_into()
         .map_err(|_| AppError::new("CRYPTO_ERROR", "Invalid 48-byte wrapped key"))
+}
+
+fn validate_bg_object_path(conversation_id: Uuid, bg_id: Uuid, path: &str) -> bool {
+    !path.contains("..") && path == format!("{conversation_id}/bg_{bg_id}.enc")
+}
+
+async fn verify_conversation_background_meta(
+    state: &AppState,
+    token: &str,
+    conv: &ConversationRow,
+    epoch_keys: &HashMap<(Uuid, i32), [u8; 32]>,
+    profiles_map: &HashMap<Uuid, crate::supabase::ProfileRow>,
+) -> (Option<String>, bool) {
+    let any_present = conv.bg_id.is_some()
+        || conv.bg_epoch.is_some()
+        || conv.bg_updated_by.is_some()
+        || conv.bg_object_path.is_some()
+        || conv.bg_nonce.is_some()
+        || conv.bg_ciphertext.is_some()
+        || conv.bg_signature.is_some();
+    if !any_present {
+        return (None, false);
+    }
+
+    let (
+        Some(bg_id),
+        Some(bg_epoch),
+        Some(bg_by),
+        Some(bg_path),
+        Some(bg_nonce),
+        Some(bg_ct),
+        Some(bg_sig),
+    ) = (
+        conv.bg_id,
+        conv.bg_epoch,
+        conv.bg_updated_by,
+        conv.bg_object_path.as_deref(),
+        conv.bg_nonce.as_deref(),
+        conv.bg_ciphertext.as_deref(),
+        conv.bg_signature.as_deref(),
+    )
+    else {
+        return (None, true);
+    };
+
+    if !validate_bg_object_path(conv.id, bg_id, bg_path) {
+        return (None, true);
+    }
+
+    let ep_opt = if let Some(k) = epoch_keys.get(&(conv.id, bg_epoch)) {
+        Some(*k)
+    } else {
+        ensure_epoch_key(state, conv.id, bg_epoch).await.ok()
+    };
+    let prof_opt = if let Some(p) = profiles_map.get(&bg_by) {
+        Some(p.clone())
+    } else {
+        get_profile_cached(state, token, bg_by).await.ok()
+    };
+
+    let (Some(ep_key), Some(updater_prof)) = (ep_opt, prof_opt) else {
+        return (None, true);
+    };
+    let Ok(updater_sign) = to_fixed_32(&updater_prof.public_sign_key) else {
+        return (None, true);
+    };
+    match verify_and_decrypt_chat_background_meta(
+        conv.id,
+        bg_id,
+        bg_by,
+        bg_epoch,
+        &ep_key,
+        &updater_sign,
+        bg_nonce,
+        bg_ct,
+        bg_sig,
+    ) {
+        Ok(_) => (
+            Some(super::media_protocol_url(&format!("/bg/{}/{bg_id}", conv.id))),
+            false,
+        ),
+        Err(_) => (None, true),
+    }
 }
 
 fn to_fixed_64(bytes: &[u8]) -> Result<[u8; 64], AppError> {
@@ -331,6 +416,15 @@ async fn build_conversation_dto_with_unread(
         }
     }
 
+    let (background_url, background_verification_failed) = verify_conversation_background_meta(
+        state,
+        &sess.supabase_access_token,
+        &conv,
+        &epoch_keys,
+        &profiles_map,
+    )
+    .await;
+
     let effective_unread =
         super::resolve_effective_unread(state, &sess, conv.id, unread_count, is_self).await;
     let unread_attention_message_ids = if conv.is_group && effective_unread > 0 && !is_self {
@@ -365,6 +459,8 @@ async fn build_conversation_dto_with_unread(
         is_self,
         unread_attention_message_ids,
         disappearing_ttl_seconds: conv.disappearing_ttl_seconds.and_then(|v| u32::try_from(v).ok()),
+        background_url,
+        background_verification_failed,
         updated_at: conv.updated_at,
     })
 }
@@ -419,10 +515,16 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
         if let Some(t_by) = c.topic_updated_by {
             profile_id_set.insert(t_by);
         }
+        if let Some(bg_by) = c.bg_updated_by {
+            profile_id_set.insert(bg_by);
+        }
 
-        let mut needed_epochs: Vec<i32> = Vec::with_capacity(3);
+        let mut needed_epochs: Vec<i32> = Vec::with_capacity(4);
         if !c.needs_rekey {
             needed_epochs.push(c.current_epoch);
+        }
+        if let Some(bg_epoch) = c.bg_epoch {
+            needed_epochs.push(bg_epoch);
         }
         if let Some(last) = latest_by_conv.get(&c.id).and_then(|o| o.as_ref()) {
             let row_digest = match (&last.nonce, &last.ciphertext, &last.signature) {
@@ -803,6 +905,15 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
             }
         }
 
+        let (background_url, background_verification_failed) = verify_conversation_background_meta(
+            state,
+            token,
+            &conv,
+            &epoch_keys,
+            &profiles_map,
+        )
+        .await;
+
         let conv_id = conv.id;
         let conv_is_group = conv.is_group;
         let conv_name = conv.name.clone();
@@ -833,6 +944,8 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
             is_self,
             unread_attention_message_ids: Vec::new(),
             disappearing_ttl_seconds: conv_disappearing_ttl.and_then(|v| u32::try_from(v).ok()),
+            background_url,
+            background_verification_failed,
             updated_at: conv_updated_at,
         });
     }
@@ -1068,6 +1181,14 @@ pub async fn conversation_open_note_to_self_core(
         disappearing_ttl_seconds: None,
         disappearing_updated_by: None,
         disappearing_updated_at: None,
+        bg_id: None,
+        bg_epoch: None,
+        bg_updated_by: None,
+        bg_object_path: None,
+        bg_nonce: None,
+        bg_ciphertext: None,
+        bg_signature: None,
+        bg_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -1182,6 +1303,14 @@ pub async fn conversation_start_direct_core(
         disappearing_ttl_seconds: None,
         disappearing_updated_by: None,
         disappearing_updated_at: None,
+        bg_id: None,
+        bg_epoch: None,
+        bg_updated_by: None,
+        bg_object_path: None,
+        bg_nonce: None,
+        bg_ciphertext: None,
+        bg_signature: None,
+        bg_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -1268,7 +1397,7 @@ fn sanitize_and_validate_group_topic_input(
     if !validate_group_topic(&trimmed) {
         return Err(AppError::new(
             "INVALID_GROUP_TOPIC",
-            "Group topic must be 160 characters or fewer.",
+            "Group topic must be 100 characters or fewer.",
         ));
     }
     Ok(Some(trimmed))
@@ -1371,6 +1500,14 @@ pub async fn conversation_create_group_with_identity_core(
         disappearing_ttl_seconds: None,
         disappearing_updated_by: None,
         disappearing_updated_at: None,
+        bg_id: None,
+        bg_epoch: None,
+        bg_updated_by: None,
+        bg_object_path: None,
+        bg_nonce: None,
+        bg_ciphertext: None,
+        bg_signature: None,
+        bg_updated_at: None,
         created_at: now,
         updated_at: now,
     };
@@ -1454,6 +1591,7 @@ pub async fn conversation_create_group_with_identity_core(
                     sess.user_id,
                     saved_id,
                     Some(&obj_path),
+                    None,
                 )
                 .await?;
             state.avatar_cache.insert(obj_path, mime.to_string(), bytes);
@@ -1487,11 +1625,60 @@ pub async fn conversation_create_group_with_identity_core(
     build_conversation_dto(state, saved).await
 }
 
-pub async fn conversation_update_group_avatar_core(
+fn encrypt_system_notice(
+    conversation_id: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    ed25519_private_key: &[u8; 32],
+    notice: SystemNoticeEnvelope,
+) -> Result<(Uuid, crate::crypto::aead::EncryptedMessagePayload), AppError> {
+    let notice_msg_id = Uuid::new_v4();
+    let envelope = EncryptedMessageEnvelope {
+        text: None,
+        attachment: None,
+        reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
+        is_forwarded: false,
+        poll: None,
+        link_preview: None,
+        expires_at: None,
+        system_notice: Some(notice),
+    };
+    let enc = encrypt_and_sign_message(
+        conversation_id,
+        notice_msg_id,
+        epoch,
+        epoch_key,
+        ed25519_private_key,
+        &envelope,
+    )
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "System notice encryption failed"))?;
+    Ok((notice_msg_id, enc))
+}
+
+async fn finalize_system_notice_dto(
+    state: &AppState,
+    access_token: &str,
+    notice_msg_id: Uuid,
+) -> Result<super::MessageDto, AppError> {
+    state
+        .recent_sent_ids
+        .lock()
+        .expect("recent_sent_ids")
+        .put(notice_msg_id, std::time::Instant::now());
+    let notice_row = state
+        .supabase
+        .get_message(access_token, notice_msg_id)
+        .await?;
+    super::messages::decrypt_message_row(state, notice_row).await
+}
+
+pub async fn conversation_update_group_avatar_with_notice_core(
     state: &AppState,
     conversation_id: &str,
     avatar_file_path: Option<String>,
-) -> Result<ConversationDto, AppError> {
+) -> Result<(ConversationDto, Option<super::MessageDto>), AppError> {
     let sess = state.ensure_active_session().await?;
     let cid = Uuid::parse_str(conversation_id)
         .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
@@ -1505,11 +1692,53 @@ pub async fn conversation_update_group_avatar_core(
             "Only group conversations support custom avatars.",
         ));
     }
+    let members = state
+        .supabase
+        .list_conversation_members(&sess.supabase_access_token, cid)
+        .await?;
+    if !members.iter().any(|m| m.user_id == sess.user_id) {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "You are not a member of this conversation.",
+        ));
+    }
     let old_path = conv.avatar_path.clone();
+    let trimmed_path = avatar_file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    let updated = match avatar_file_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(path) => {
-            let (ext, mime, bytes) = read_and_validate_group_avatar_file(path)?;
+    if trimmed_path.is_none() && old_path.is_none() {
+        let dto = build_conversation_dto(state, conv).await?;
+        return Ok((dto, None));
+    }
+
+    let prepared_avatar = match trimmed_path {
+        Some(path) => Some(read_and_validate_group_avatar_file(path)?),
+        None => None,
+    };
+
+    let (active_epoch, epoch_key) =
+        super::messages::ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
+    let (notice_msg_id, notice_enc) = encrypt_system_notice(
+        cid,
+        active_epoch,
+        &epoch_key,
+        &sess.ed25519_private_key,
+        SystemNoticeEnvelope::GroupAvatarChanged {
+            is_removed: prepared_avatar.is_none(),
+        },
+    )?;
+    let notice_input = EncryptedNoticeInput {
+        notice_id: notice_msg_id,
+        epoch: active_epoch,
+        nonce: &notice_enc.nonce,
+        ciphertext: &notice_enc.ciphertext,
+        signature: &notice_enc.signature,
+    };
+
+    let updated = match prepared_avatar {
+        Some((ext, mime, bytes)) => {
             let new_path = format!("groups/{cid}/{}.{ext}", Uuid::new_v4());
             state
                 .supabase
@@ -1521,22 +1750,39 @@ pub async fn conversation_update_group_avatar_core(
                     bytes.clone(),
                 )
                 .await?;
-            let row = state
+            let rpc_res = state
                 .supabase
                 .rpc_update_group_avatar(
                     &sess.supabase_access_token,
                     sess.user_id,
                     cid,
                     Some(&new_path),
+                    Some(notice_input),
                 )
-                .await?;
+                .await;
+            let row = match rpc_res {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = state
+                        .supabase
+                        .delete_storage_object(&sess.supabase_access_token, "avatars", &new_path)
+                        .await;
+                    return Err(err.into());
+                }
+            };
             state.avatar_cache.insert(new_path, mime.to_string(), bytes);
             row
         }
         None => {
             state
                 .supabase
-                .rpc_update_group_avatar(&sess.supabase_access_token, sess.user_id, cid, None)
+                .rpc_update_group_avatar(
+                    &sess.supabase_access_token,
+                    sess.user_id,
+                    cid,
+                    None,
+                    Some(notice_input),
+                )
                 .await?
         }
     };
@@ -1549,7 +1795,21 @@ pub async fn conversation_update_group_avatar_core(
             .await;
     }
 
-    build_conversation_dto(state, updated).await
+    let notice_dto =
+        finalize_system_notice_dto(state, &sess.supabase_access_token, notice_msg_id).await?;
+    let conv_dto = build_conversation_dto(state, updated).await?;
+    Ok((conv_dto, Some(notice_dto)))
+}
+
+pub async fn conversation_update_group_avatar_core(
+    state: &AppState,
+    conversation_id: &str,
+    avatar_file_path: Option<String>,
+) -> Result<ConversationDto, AppError> {
+    let (conv_dto, _) =
+        conversation_update_group_avatar_with_notice_core(state, conversation_id, avatar_file_path)
+            .await?;
+    Ok(conv_dto)
 }
 
 pub async fn conversation_update_group_topic_core(
@@ -1619,22 +1879,84 @@ pub async fn conversation_update_group_topic_core(
     build_conversation_dto(state, updated).await
 }
 
+pub async fn conversation_rename_group_with_notice_core(
+    state: &AppState,
+    conversation_id: &str,
+    name: &str,
+) -> Result<(ConversationDto, Option<super::MessageDto>), AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let valid_name = validate_group_name(name)?;
+    let conv = state
+        .supabase
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await?;
+    if !conv.is_group {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "Only group conversations can be renamed.",
+        ));
+    }
+    let members = state
+        .supabase
+        .list_conversation_members(&sess.supabase_access_token, cid)
+        .await?;
+    if !members.iter().any(|m| m.user_id == sess.user_id) {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "You are not a member of this conversation.",
+        ));
+    }
+
+    if conv.name.as_deref() == Some(valid_name.as_str()) {
+        let dto = build_conversation_dto(state, conv).await?;
+        return Ok((dto, None));
+    }
+
+    let (active_epoch, epoch_key) =
+        super::messages::ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
+    let (notice_msg_id, notice_enc) = encrypt_system_notice(
+        cid,
+        active_epoch,
+        &epoch_key,
+        &sess.ed25519_private_key,
+        SystemNoticeEnvelope::GroupNameChanged {
+            new_name: valid_name.clone(),
+        },
+    )?;
+
+    let updated = state
+        .supabase
+        .rename_group(
+            &sess.supabase_access_token,
+            sess.user_id,
+            cid,
+            &valid_name,
+            Some(EncryptedNoticeInput {
+                notice_id: notice_msg_id,
+                epoch: active_epoch,
+                nonce: &notice_enc.nonce,
+                ciphertext: &notice_enc.ciphertext,
+                signature: &notice_enc.signature,
+            }),
+        )
+        .await?;
+    state.conversation_summary_cache.remove_conversation(cid);
+    let notice_dto =
+        finalize_system_notice_dto(state, &sess.supabase_access_token, notice_msg_id).await?;
+    let conv_dto = build_conversation_dto(state, updated).await?;
+    Ok((conv_dto, Some(notice_dto)))
+}
+
 pub async fn conversation_rename_group_core(
     state: &AppState,
     conversation_id: &str,
     name: &str,
 ) -> Result<ConversationDto, AppError> {
-    let sess = state.ensure_active_session().await?;
-    let cid = Uuid::parse_str(conversation_id)
-        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
-    let valid_name = validate_group_name(name)?;
-
-    let updated = state
-        .supabase
-        .rename_group(&sess.supabase_access_token, cid, &valid_name)
-        .await?;
-    state.conversation_summary_cache.remove_conversation(cid);
-    build_conversation_dto(state, updated).await
+    let (conv_dto, _) =
+        conversation_rename_group_with_notice_core(state, conversation_id, name).await?;
+    Ok(conv_dto)
 }
 
 pub async fn conversation_add_group_member_core(
@@ -1966,9 +2288,16 @@ pub async fn conversation_update_group_avatar<R: Runtime>(
     conversation_id: String,
     avatar_file_path: Option<String>,
 ) -> Result<ConversationDto, AppError> {
-    let dto =
-        conversation_update_group_avatar_core(&state, &conversation_id, avatar_file_path).await?;
-    let _ = app.emit("realtime:conversation_updated", &dto);
+    let (dto, notice_dto) = conversation_update_group_avatar_with_notice_core(
+        &state,
+        &conversation_id,
+        avatar_file_path,
+    )
+    .await?;
+    if let Some(notice) = notice_dto {
+        let _ = app.emit("realtime:conversation_updated", &dto);
+        let _ = app.emit("realtime:message_upsert", &notice);
+    }
     Ok(dto)
 }
 
@@ -1991,8 +2320,12 @@ pub async fn conversation_rename_group<R: Runtime>(
     conversation_id: String,
     name: String,
 ) -> Result<ConversationDto, AppError> {
-    let dto = conversation_rename_group_core(&state, &conversation_id, &name).await?;
-    let _ = app.emit("realtime:conversation_updated", &dto);
+    let (dto, notice_dto) =
+        conversation_rename_group_with_notice_core(&state, &conversation_id, &name).await?;
+    if let Some(notice) = notice_dto {
+        let _ = app.emit("realtime:conversation_updated", &dto);
+        let _ = app.emit("realtime:message_upsert", &notice);
+    }
     Ok(dto)
 }
 
@@ -2214,5 +2547,404 @@ pub async fn conversation_set_disappearing_timer<R: Runtime>(
         conversation_set_disappearing_timer_core(&state, &conversation_id, ttl_seconds).await?;
     let _ = app.emit("realtime:conversation_updated", &conv_dto);
     let _ = app.emit("realtime:message_upsert", &notice_dto);
+    Ok(conv_dto)
+}
+
+fn read_and_validate_background_image(path: &str) -> Result<(&'static str, Vec<u8>), AppError> {
+    let bytes = std::fs::read(path)
+        .map_err(|_| AppError::new("IO_ERROR", "Could not read the selected image file."))?;
+    if bytes.is_empty() || bytes.len() > MAX_CHAT_BACKGROUND_BYTES {
+        return Err(AppError::new(
+            "FILE_TOO_LARGE",
+            "Background image must be between 1 byte and 10 MiB.",
+        ));
+    }
+    let mime = detect_image_mime(&bytes).ok_or_else(|| {
+        AppError::new(
+            "UNSUPPORTED_MEDIA",
+            "Background image must be a valid PNG, JPG, WEBP, or GIF image.",
+        )
+    })?;
+    if super::messages::extract_image_dimensions(&bytes).is_none() {
+        return Err(AppError::new(
+            "UNSUPPORTED_MEDIA",
+            "Background image header is invalid or exceeds 16384x16384 dimensions.",
+        ));
+    }
+    Ok((mime, bytes))
+}
+
+pub async fn load_verified_background_bytes(
+    state: &AppState,
+    conversation_id: Uuid,
+    bg_id: Uuid,
+) -> Result<crate::state::media_cache::MediaCacheEntry, AppError> {
+    let sess = state.ensure_active_session().await?;
+
+    if let Some(entry) = state.media_cache.get(conversation_id, bg_id) {
+        return Ok(entry);
+    }
+
+    let sf_key = format!("bg:{conversation_id}/{bg_id}");
+    let (entry, _) = state
+        .media_cache
+        .inflight
+        .run(&sf_key, || async {
+            if let Some(entry) = state.media_cache.get(conversation_id, bg_id) {
+                return Ok((entry, String::new()));
+            }
+            let members = state
+                .supabase
+                .list_conversation_members(&sess.supabase_access_token, conversation_id)
+                .await?;
+            if !members.iter().any(|m| m.user_id == sess.user_id) {
+                return Err(AppError::new(
+                    "FORBIDDEN",
+                    "You are not a member of this conversation.",
+                ));
+            }
+            let conv = state
+                .supabase
+                .get_conversation_by_id(&sess.supabase_access_token, conversation_id)
+                .await?;
+            if conv.bg_id != Some(bg_id) {
+                return Err(AppError::new("NOT_FOUND", "Chat background not found."));
+            }
+            let (
+                Some(bg_epoch),
+                Some(bg_by),
+                Some(bg_path),
+                Some(bg_nonce),
+                Some(bg_ct),
+                Some(bg_sig),
+            ) = (
+                conv.bg_epoch,
+                conv.bg_updated_by,
+                conv.bg_object_path.as_deref(),
+                conv.bg_nonce.as_deref(),
+                conv.bg_ciphertext.as_deref(),
+                conv.bg_signature.as_deref(),
+            )
+            else {
+                return Err(AppError::new(
+                    "VERIFICATION_FAILED",
+                    "Chat background metadata is incomplete.",
+                ));
+            };
+            if !validate_bg_object_path(conversation_id, bg_id, bg_path) {
+                return Err(AppError::new(
+                    "VERIFICATION_FAILED",
+                    "Chat background object path failed validation.",
+                ));
+            }
+            let epoch_key = ensure_epoch_key(state, conversation_id, bg_epoch).await?;
+            let updater = get_profile_cached(state, &sess.supabase_access_token, bg_by).await?;
+            let updater_pub = to_fixed_32(&updater.public_sign_key)?;
+            let meta = verify_and_decrypt_chat_background_meta(
+                conversation_id,
+                bg_id,
+                bg_by,
+                bg_epoch,
+                &epoch_key,
+                &updater_pub,
+                bg_nonce,
+                bg_ct,
+                bg_sig,
+            )
+            .map_err(|_| {
+                AppError::new(
+                    "VERIFICATION_FAILED",
+                    "Chat background metadata failed verification.",
+                )
+            })?;
+
+            let enc_blob = state
+                .supabase
+                .download_storage_object(&sess.supabase_access_token, "chat-media", bg_path)
+                .await?;
+            let meta_clone = meta.clone();
+            let plain = tokio::task::spawn_blocking(move || {
+                decrypt_chat_background_media(
+                    conversation_id,
+                    bg_id,
+                    bg_epoch,
+                    &epoch_key,
+                    &meta_clone,
+                    &enc_blob,
+                )
+            })
+            .await
+            .map_err(|_| AppError::new("INTERNAL_ERROR", "Background decryption task failed"))?
+            .map_err(|_| {
+                AppError::new(
+                    "VERIFICATION_FAILED",
+                    "Chat background image failed integrity verification.",
+                )
+            })?;
+
+            if super::messages::extract_image_dimensions(&plain).is_none() {
+                return Err(AppError::new(
+                    "VERIFICATION_FAILED",
+                    "Decrypted chat background image has invalid dimensions.",
+                ));
+            }
+
+            let plain_arc = Arc::new(plain);
+            state.media_cache.insert(
+                conversation_id,
+                bg_id,
+                meta.mime_type.clone(),
+                plain_arc.clone(),
+            );
+            let cached = state.media_cache.get(conversation_id, bg_id).unwrap_or(
+                crate::state::media_cache::MediaCacheEntry {
+                    mime_type: meta.mime_type,
+                    bytes: plain_arc,
+                    expires_at: None,
+                },
+            );
+            Ok((cached, String::new()))
+        })
+        .await?;
+    Ok(entry)
+}
+
+pub async fn conversation_set_background_core(
+    state: &AppState,
+    conversation_id: &str,
+    image_file_path: Option<String>,
+) -> Result<(ConversationDto, Option<super::MessageDto>), AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id)
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let conv = state
+        .supabase
+        .get_conversation_by_id(&sess.supabase_access_token, cid)
+        .await?;
+    let members = state
+        .supabase
+        .list_conversation_members(&sess.supabase_access_token, cid)
+        .await?;
+    if !members.iter().any(|m| m.user_id == sess.user_id) {
+        return Err(AppError::new(
+            "FORBIDDEN",
+            "You are not a member of this conversation.",
+        ));
+    }
+
+    let old_bg_id = conv.bg_id;
+    let old_bg_object_path = conv.bg_object_path.clone();
+
+    let Some(raw_path) = image_file_path else {
+        if old_bg_id.is_none() {
+            let conv_dto = build_conversation_dto(state, conv).await?;
+            return Ok((conv_dto, None));
+        }
+
+        let (active_epoch, epoch_key) =
+            super::messages::ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
+        let notice_msg_id = Uuid::new_v4();
+        let notice_envelope = EncryptedMessageEnvelope {
+            text: None,
+            attachment: None,
+            reply_to_message_id: None,
+            reply_quote_text: None,
+            reply_to_expires_at: None,
+            is_forwarded: false,
+            poll: None,
+            link_preview: None,
+            expires_at: None,
+            system_notice: Some(SystemNoticeEnvelope::ChatBackgroundChanged { is_reset: true }),
+        };
+        let notice_enc = encrypt_and_sign_message(
+            cid,
+            notice_msg_id,
+            active_epoch,
+            &epoch_key,
+            &sess.ed25519_private_key,
+            &notice_envelope,
+        )
+        .map_err(|_| AppError::new("CRYPTO_ERROR", "System notice encryption failed"))?;
+
+        let updated_conv = state
+            .supabase
+            .rpc_set_conversation_background(
+                &sess.supabase_access_token,
+                sess.user_id,
+                cid,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                notice_msg_id,
+                active_epoch,
+                &notice_enc.nonce,
+                &notice_enc.ciphertext,
+                &notice_enc.signature,
+            )
+            .await?;
+
+        if let Some(prev_id) = old_bg_id {
+            state.media_cache.remove(cid, prev_id);
+        }
+        if let Some(prev_path) = old_bg_object_path.as_deref() {
+            let _ = state
+                .supabase
+                .delete_storage_object(&sess.supabase_access_token, "chat-media", prev_path)
+                .await;
+        }
+        state
+            .recent_sent_ids
+            .lock()
+            .expect("recent_sent_ids")
+            .put(notice_msg_id, std::time::Instant::now());
+
+        let notice_row = state
+            .supabase
+            .get_message(&sess.supabase_access_token, notice_msg_id)
+            .await?;
+        let notice_dto = super::messages::decrypt_message_row(state, notice_row).await?;
+        let conv_dto = build_conversation_dto(state, updated_conv).await?;
+        return Ok((conv_dto, Some(notice_dto)));
+    };
+
+    let trimmed_path = raw_path.trim().to_string();
+    if trimmed_path.is_empty() {
+        return Err(AppError::new(
+            "IO_ERROR",
+            "Could not read the selected image file.",
+        ));
+    }
+
+    let (mime, raw_bytes) =
+        tokio::task::spawn_blocking(move || read_and_validate_background_image(&trimmed_path))
+            .await
+            .map_err(|_| AppError::new("INTERNAL_ERROR", "Failed to read background image"))??;
+
+    let (active_epoch, epoch_key) =
+        super::messages::ensure_group_rekeyed_for_send(state, &sess, &conv).await?;
+    let bg_id = Uuid::new_v4();
+    let bg_object_path = format!("{cid}/bg_{bg_id}.enc");
+
+    let enc_bg = encrypt_and_sign_chat_background(
+        cid,
+        bg_id,
+        sess.user_id,
+        active_epoch,
+        &epoch_key,
+        &sess.ed25519_private_key,
+        mime,
+        &raw_bytes,
+    )
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "Chat background encryption failed"))?;
+
+    let notice_msg_id = Uuid::new_v4();
+    let notice_envelope = EncryptedMessageEnvelope {
+        text: None,
+        attachment: None,
+        reply_to_message_id: None,
+        reply_quote_text: None,
+        reply_to_expires_at: None,
+        is_forwarded: false,
+        poll: None,
+        link_preview: None,
+        expires_at: None,
+        system_notice: Some(SystemNoticeEnvelope::ChatBackgroundChanged { is_reset: false }),
+    };
+    let notice_enc = encrypt_and_sign_message(
+        cid,
+        notice_msg_id,
+        active_epoch,
+        &epoch_key,
+        &sess.ed25519_private_key,
+        &notice_envelope,
+    )
+    .map_err(|_| AppError::new("CRYPTO_ERROR", "System notice encryption failed"))?;
+
+    state
+        .supabase
+        .upload_storage_object(
+            &sess.supabase_access_token,
+            "chat-media",
+            &bg_object_path,
+            "application/octet-stream",
+            enc_bg.media_ciphertext,
+        )
+        .await?;
+
+    let rpc_res = state
+        .supabase
+        .rpc_set_conversation_background(
+            &sess.supabase_access_token,
+            sess.user_id,
+            cid,
+            Some(bg_id),
+            Some(active_epoch),
+            Some(&bg_object_path),
+            Some(&enc_bg.meta_nonce),
+            Some(&enc_bg.meta_ciphertext),
+            Some(&enc_bg.meta_signature),
+            notice_msg_id,
+            active_epoch,
+            &notice_enc.nonce,
+            &notice_enc.ciphertext,
+            &notice_enc.signature,
+        )
+        .await;
+
+    let updated_conv = match rpc_res {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = state
+                .supabase
+                .delete_storage_object(&sess.supabase_access_token, "chat-media", &bg_object_path)
+                .await;
+            return Err(err.into());
+        }
+    };
+
+    state
+        .media_cache
+        .insert(cid, bg_id, mime.to_string(), Zeroizing::new(raw_bytes));
+    if let Some(prev_id) = old_bg_id {
+        state.media_cache.remove(cid, prev_id);
+    }
+    if let Some(prev_path) = old_bg_object_path.as_deref() {
+        let _ = state
+            .supabase
+            .delete_storage_object(&sess.supabase_access_token, "chat-media", prev_path)
+            .await;
+    }
+
+    state
+        .recent_sent_ids
+        .lock()
+        .expect("recent_sent_ids")
+        .put(notice_msg_id, std::time::Instant::now());
+
+    let notice_row = state
+        .supabase
+        .get_message(&sess.supabase_access_token, notice_msg_id)
+        .await?;
+    let notice_dto = super::messages::decrypt_message_row(state, notice_row).await?;
+    let conv_dto = build_conversation_dto(state, updated_conv).await?;
+    Ok((conv_dto, Some(notice_dto)))
+}
+
+#[tauri::command]
+pub async fn conversation_set_background<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    image_file_path: Option<String>,
+) -> Result<ConversationDto, AppError> {
+    let (conv_dto, notice_dto) =
+        conversation_set_background_core(&state, &conversation_id, image_file_path).await?;
+    if let Some(notice) = notice_dto {
+        let _ = app.emit("realtime:conversation_updated", &conv_dto);
+        let _ = app.emit("realtime:message_upsert", &notice);
+    }
     Ok(conv_dto)
 }

@@ -109,5 +109,48 @@ describe("GroupManageDrawer", () => {
     );
     expect(createHtml).toContain("Set Avatar");
     expect(createHtml).toContain("Encrypted Topic");
+    expect(createHtml).toContain("0/100");
+    expect(createHtml).not.toContain("/160");
+  });
+
+  it("counts Unicode characters accurately in X/100 counter and preserves pre-existing >100-char topics intact", () => {
+    const emojiTopic = "🔐".repeat(100);
+    const exact100Html = renderToStaticMarkup(
+      <GroupManageDrawer
+        mode="manage"
+        currentUserId="u1"
+        contacts={[]}
+        conversation={{ ...baseConv, topic: emojiTopic }}
+        onClose={() => {}}
+        onCreateGroup={async () => {}}
+        onRenameGroup={async () => {}}
+        onUpdateGroupTopic={async () => {}}
+        onAddMember={async () => {}}
+        onRemoveMember={async () => {}}
+        onLeaveGroup={async () => {}}
+      />
+    );
+    expect(exact100Html).toContain("<span>100/100</span>");
+    expect(exact100Html).not.toContain('<span class="text-[#EF4444] font-semibold">100/100</span>');
+    expect(exact100Html).not.toContain("maxLength");
+
+    const legacy120Topic = "A".repeat(120);
+    const legacyHtml = renderToStaticMarkup(
+      <GroupManageDrawer
+        mode="manage"
+        currentUserId="u1"
+        contacts={[]}
+        conversation={{ ...baseConv, topic: legacy120Topic }}
+        onClose={() => {}}
+        onCreateGroup={async () => {}}
+        onRenameGroup={async () => {}}
+        onUpdateGroupTopic={async () => {}}
+        onAddMember={async () => {}}
+        onRemoveMember={async () => {}}
+        onLeaveGroup={async () => {}}
+      />
+    );
+    expect(legacyHtml).toContain(legacy120Topic);
+    expect(legacyHtml).toContain('<span class="text-[#EF4444] font-semibold">120/100</span>');
   });
 });

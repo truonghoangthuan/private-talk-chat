@@ -274,19 +274,29 @@ impl SupabaseClient {
     pub async fn rename_group(
         &self,
         access_token: &str,
+        caller_id: Uuid,
         conversation_id: Uuid,
         new_name: &str,
+        notice: Option<EncryptedNoticeInput<'_>>,
     ) -> Result<ConversationRow, SupabaseError> {
         if let Some(cfg) = &self.config {
+            let mut body = serde_json::json!({
+                "conv_id": conversation_id,
+                "new_name": new_name,
+            });
+            if let Some(n) = notice {
+                body["p_notice_id"] = serde_json::json!(n.notice_id);
+                body["p_epoch"] = serde_json::json!(n.epoch);
+                body["p_nonce"] = serde_json::json!(vec_to_pg_bytea(n.nonce));
+                body["p_ciphertext"] = serde_json::json!(vec_to_pg_bytea(n.ciphertext));
+                body["p_signature"] = serde_json::json!(vec_to_pg_bytea(n.signature));
+            }
             let resp = self
                 .http
                 .post(format!("{}/rest/v1/rpc/rename_group_conversation", cfg.url))
                 .header("apikey", &cfg.anon_key)
                 .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "conv_id": conversation_id,
-                    "new_name": new_name,
-                }))
+                .json(&body)
                 .send()
                 .await
                 .map_err(|_| SupabaseError::NetworkError)?;
@@ -298,7 +308,13 @@ impl SupabaseClient {
                         "session expired, please log in again",
                     ));
                 }
-                return Err(SupabaseError::Forbidden("cannot rename group"));
+                if text.contains("REKEY_REQUIRED") {
+                    return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+                }
+                if status == 403 || text.contains("FORBIDDEN") || text.contains("NOT_A_MEMBER") || text.contains("42501") {
+                    return Err(SupabaseError::Forbidden("cannot rename group"));
+                }
+                return Err(SupabaseError::InvalidResponse);
             }
             let dto = resp
                 .json::<RemoteConversationDto>()
@@ -308,13 +324,71 @@ impl SupabaseClient {
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+        }
+        let trimmed = new_name.trim();
+        let char_len = trimmed.chars().count();
+        if !(1..=80).contains(&char_len) {
+            return Err(SupabaseError::InvalidResponse);
+        }
         let conv = store
             .conversations
-            .get_mut(&conversation_id)
-            .ok_or(SupabaseError::NotFound("conversation"))?;
-        conv.name = Some(new_name.to_string());
-        conv.updated_at = Utc::now();
-        Ok(conv.clone())
+            .get(&conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?
+            .clone();
+        if !conv.is_group {
+            return Err(SupabaseError::Forbidden("not a group conversation"));
+        }
+        if conv.name.as_deref() == Some(trimmed) {
+            return Ok(conv);
+        }
+        if let Some(n) = notice {
+            if conv.needs_rekey {
+                return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+            }
+            if n.epoch != conv.current_epoch
+                || n.nonce.len() != 12
+                || n.ciphertext.is_empty()
+                || n.ciphertext.len() > 4096
+                || n.signature.len() != 64
+            {
+                return Err(SupabaseError::InvalidResponse);
+            }
+        }
+        let now = Utc::now();
+        let updated = {
+            let c = store
+                .conversations
+                .get_mut(&conversation_id)
+                .expect("conversation checked");
+            c.name = Some(trimmed.to_string());
+            c.updated_at = now;
+            c.clone()
+        };
+        if let Some(n) = notice {
+            store.messages.push(crate::supabase::MessageRow {
+                id: n.notice_id,
+                conversation_id,
+                sender_id: caller_id,
+                epoch: n.epoch,
+                nonce: Some(n.nonce.to_vec()),
+                ciphertext: Some(n.ciphertext.to_vec()),
+                signature: Some(n.signature.to_vec()),
+                media_object_path: None,
+                is_edited: false,
+                edited_at: None,
+                is_removed: false,
+                removed_at: None,
+                expires_at: None,
+                created_at: now,
+            });
+        }
+        Ok(updated)
     }
 
     pub async fn add_group_member_with_keys(
@@ -688,17 +762,26 @@ impl SupabaseClient {
         caller_id: Uuid,
         conversation_id: Uuid,
         avatar_path: Option<&str>,
+        notice: Option<EncryptedNoticeInput<'_>>,
     ) -> Result<ConversationRow, SupabaseError> {
         if let Some(cfg) = &self.config {
+            let mut body = serde_json::json!({
+                "p_conv_id": conversation_id,
+                "p_avatar_path": avatar_path,
+            });
+            if let Some(n) = notice {
+                body["p_notice_id"] = serde_json::json!(n.notice_id);
+                body["p_epoch"] = serde_json::json!(n.epoch);
+                body["p_nonce"] = serde_json::json!(vec_to_pg_bytea(n.nonce));
+                body["p_ciphertext"] = serde_json::json!(vec_to_pg_bytea(n.ciphertext));
+                body["p_signature"] = serde_json::json!(vec_to_pg_bytea(n.signature));
+            }
             let resp = self
                 .http
                 .post(format!("{}/rest/v1/rpc/update_group_avatar", cfg.url))
                 .header("apikey", &cfg.anon_key)
                 .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_conv_id": conversation_id,
-                    "p_avatar_path": avatar_path,
-                }))
+                .json(&body)
                 .send()
                 .await
                 .map_err(|_| SupabaseError::NetworkError)?;
@@ -709,6 +792,9 @@ impl SupabaseClient {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
+                }
+                if text.contains("REKEY_REQUIRED") {
+                    return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
                 }
                 if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
                     return Err(SupabaseError::Forbidden("cannot update group avatar"));
@@ -739,14 +825,57 @@ impl SupabaseClient {
         }
         let conv = store
             .conversations
-            .get_mut(&conversation_id)
-            .ok_or(SupabaseError::NotFound("conversation"))?;
+            .get(&conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?
+            .clone();
         if !conv.is_group {
             return Err(SupabaseError::Forbidden("not a group conversation"));
         }
-        conv.avatar_path = avatar_path.map(str::to_string);
-        conv.updated_at = Utc::now();
-        Ok(conv.clone())
+        if avatar_path.is_none() && conv.avatar_path.is_none() {
+            return Ok(conv);
+        }
+        if let Some(n) = notice {
+            if conv.needs_rekey {
+                return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+            }
+            if n.epoch != conv.current_epoch
+                || n.nonce.len() != 12
+                || n.ciphertext.is_empty()
+                || n.ciphertext.len() > 4096
+                || n.signature.len() != 64
+            {
+                return Err(SupabaseError::InvalidResponse);
+            }
+        }
+        let now = Utc::now();
+        let updated = {
+            let c = store
+                .conversations
+                .get_mut(&conversation_id)
+                .expect("conversation checked");
+            c.avatar_path = avatar_path.map(str::to_string);
+            c.updated_at = now;
+            c.clone()
+        };
+        if let Some(n) = notice {
+            store.messages.push(crate::supabase::MessageRow {
+                id: n.notice_id,
+                conversation_id,
+                sender_id: caller_id,
+                epoch: n.epoch,
+                nonce: Some(n.nonce.to_vec()),
+                ciphertext: Some(n.ciphertext.to_vec()),
+                signature: Some(n.signature.to_vec()),
+                media_object_path: None,
+                is_edited: false,
+                edited_at: None,
+                is_removed: false,
+                removed_at: None,
+                expires_at: None,
+                created_at: now,
+            });
+        }
+        Ok(updated)
     }
 
     pub async fn rpc_update_group_topic(
@@ -963,6 +1092,172 @@ impl SupabaseClient {
             nonce: Some(nonce.to_vec()),
             ciphertext: Some(ciphertext.to_vec()),
             signature: Some(signature.to_vec()),
+            media_object_path: None,
+            is_edited: false,
+            edited_at: None,
+            is_removed: false,
+            removed_at: None,
+            expires_at: None,
+            created_at: now,
+        });
+        Ok(updated)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn rpc_set_conversation_background(
+        &self,
+        access_token: &str,
+        caller_id: Uuid,
+        conversation_id: Uuid,
+        bg_id: Option<Uuid>,
+        bg_epoch: Option<i32>,
+        bg_object_path: Option<&str>,
+        bg_nonce: Option<&[u8]>,
+        bg_ciphertext: Option<&[u8]>,
+        bg_signature: Option<&[u8]>,
+        notice_id: Uuid,
+        notice_epoch: i32,
+        notice_nonce: &[u8],
+        notice_ciphertext: &[u8],
+        notice_signature: &[u8],
+    ) -> Result<ConversationRow, SupabaseError> {
+        if let Some(cfg) = &self.config {
+            let resp = self
+                .http
+                .post(format!("{}/rest/v1/rpc/set_conversation_background", cfg.url))
+                .header("apikey", &cfg.anon_key)
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({
+                    "p_conv_id": conversation_id,
+                    "p_bg_id": bg_id,
+                    "p_bg_epoch": bg_epoch,
+                    "p_bg_object_path": bg_object_path,
+                    "p_bg_nonce": bg_nonce.map(vec_to_pg_bytea),
+                    "p_bg_ciphertext": bg_ciphertext.map(vec_to_pg_bytea),
+                    "p_bg_signature": bg_signature.map(vec_to_pg_bytea),
+                    "p_notice_id": notice_id,
+                    "p_notice_epoch": notice_epoch,
+                    "p_notice_nonce": vec_to_pg_bytea(notice_nonce),
+                    "p_notice_ciphertext": vec_to_pg_bytea(notice_ciphertext),
+                    "p_notice_signature": vec_to_pg_bytea(notice_signature),
+                }))
+                .send()
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if is_auth_error(status, &text) {
+                    return Err(SupabaseError::AuthRejected(
+                        "session expired, please log in again",
+                    ));
+                }
+                if text.contains("REKEY_REQUIRED") {
+                    return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+                }
+                if status == 404 || text.contains("NOT_FOUND") || text.contains("P0002") {
+                    return Err(SupabaseError::NotFound("conversation"));
+                }
+                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                    return Err(SupabaseError::Forbidden("cannot update chat background"));
+                }
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let dto = resp
+                .json::<RemoteConversationDto>()
+                .await
+                .map_err(|_| SupabaseError::InvalidResponse)?;
+            return dto.try_into();
+        }
+
+        let mut store = self.local_store.lock().expect("local store lock");
+        if !store
+            .members
+            .iter()
+            .any(|m| m.conversation_id == conversation_id && m.user_id == caller_id)
+        {
+            return Err(SupabaseError::Forbidden("NOT_A_MEMBER"));
+        }
+        if is_direct_conversation_blocked(&store, conversation_id, caller_id) {
+            return Err(SupabaseError::Forbidden("direct conversation is blocked"));
+        }
+        let conv = store
+            .conversations
+            .get(&conversation_id)
+            .ok_or(SupabaseError::NotFound("conversation"))?
+            .clone();
+        if bg_id.is_none() && conv.bg_id.is_none() {
+            return Ok(conv);
+        }
+        if conv.needs_rekey {
+            return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
+        }
+        if notice_epoch != conv.current_epoch
+            || notice_nonce.len() != 12
+            || notice_ciphertext.is_empty()
+            || notice_ciphertext.len() > 4096
+            || notice_signature.len() != 64
+        {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        if let Some(bid) = bg_id {
+            let expected_path = format!("{conversation_id}/bg_{bid}.enc");
+            let (Some(ep), Some(path), Some(bn), Some(bct), Some(bsig)) = (
+                bg_epoch,
+                bg_object_path,
+                bg_nonce,
+                bg_ciphertext,
+                bg_signature,
+            ) else {
+                return Err(SupabaseError::InvalidResponse);
+            };
+            if ep != conv.current_epoch
+                || path.contains("..")
+                || path != expected_path
+                || bn.len() != 12
+                || bct.is_empty()
+                || bct.len() > 2048
+                || bsig.len() != 64
+            {
+                return Err(SupabaseError::InvalidResponse);
+            }
+        }
+        let now = Utc::now();
+        let updated = {
+            let conv_mut = store
+                .conversations
+                .get_mut(&conversation_id)
+                .expect("conversation checked");
+            if let Some(bid) = bg_id {
+                conv_mut.bg_id = Some(bid);
+                conv_mut.bg_epoch = bg_epoch;
+                conv_mut.bg_updated_by = Some(caller_id);
+                conv_mut.bg_object_path = bg_object_path.map(str::to_string);
+                conv_mut.bg_nonce = bg_nonce.map(|v| v.to_vec());
+                conv_mut.bg_ciphertext = bg_ciphertext.map(|v| v.to_vec());
+                conv_mut.bg_signature = bg_signature.map(|v| v.to_vec());
+                conv_mut.bg_updated_at = Some(now);
+            } else {
+                conv_mut.bg_id = None;
+                conv_mut.bg_epoch = None;
+                conv_mut.bg_updated_by = None;
+                conv_mut.bg_object_path = None;
+                conv_mut.bg_nonce = None;
+                conv_mut.bg_ciphertext = None;
+                conv_mut.bg_signature = None;
+                conv_mut.bg_updated_at = None;
+            }
+            conv_mut.updated_at = now;
+            conv_mut.clone()
+        };
+        store.messages.push(crate::supabase::MessageRow {
+            id: notice_id,
+            conversation_id,
+            sender_id: caller_id,
+            epoch: notice_epoch,
+            nonce: Some(notice_nonce.to_vec()),
+            ciphertext: Some(notice_ciphertext.to_vec()),
+            signature: Some(notice_signature.to_vec()),
             media_object_path: None,
             is_edited: false,
             edited_at: None,

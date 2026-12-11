@@ -14,6 +14,7 @@ import {
   Clock,
   MessageSquarePlus,
   NotebookPen,
+  PanelLeftClose,
   Pin,
   Search,
   Timer,
@@ -372,6 +373,7 @@ interface SidebarProps {
     originalDisplayName: string;
     username: string;
   }) => void;
+  onCollapseSidebar?: () => void;
 }
 
 export interface BuildConversationContextMenuOptions {
@@ -564,6 +566,7 @@ export const Sidebar = memo(function Sidebar({
   contactNicknames,
   defaultBlockedExpanded = false,
   onEditNickname,
+  onCollapseSidebar,
 }: SidebarProps) {
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -764,14 +767,27 @@ export const Sidebar = memo(function Sidebar({
       <div className="p-4 border-b border-[var(--border-hairline)] shrink-0">
         <div className="flex items-center justify-between mb-3">
           <h1 className="text-sm font-semibold tracking-tight">Bloop</h1>
-          <button
-            type="button"
-            onClick={onOpenCreateGroup}
-            className="p-1.5 rounded-lg hover:bg-[var(--accent-primary)]/10 text-[var(--text-muted)] hover:text-[var(--accent-text)] transition-colors"
-            title="Create group chat"
-          >
-            <MessageSquarePlus className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            {onCollapseSidebar && (
+              <button
+                type="button"
+                onClick={onCollapseSidebar}
+                aria-label="Collapse sidebar"
+                title="Collapse sidebar (Ctrl+\)"
+                className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenCreateGroup}
+              className="p-1.5 rounded-lg hover:bg-[var(--accent-primary)]/10 text-[var(--text-muted)] hover:text-[var(--accent-text)] transition-colors"
+              title="Create group chat"
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div

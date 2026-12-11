@@ -234,6 +234,15 @@ export const tauriClient = {
       ttlSeconds,
     }),
 
+  conversationSetBackground: (
+    conversationId: string,
+    imageFilePath: string | null
+  ) =>
+    invoke<ConversationDto>("conversation_set_background", {
+      conversationId,
+      imageFilePath,
+    }),
+
   // Messaging, Typing, Seen Receipts
   messageLoadInitial: (conversationId: string, limit = 50) =>
     invoke<InitialConversationLoadDto>("message_load_initial", {
@@ -761,6 +770,21 @@ export const tauriClient = {
         {
           name: "Images",
           extensions: ["png", "jpg", "jpeg", "webp"],
+        },
+      ],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  pickBackgroundImageFile: async (): Promise<string | null> => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      filters: [
+        {
+          name: "Images",
+          extensions: ["png", "jpg", "jpeg", "webp", "gif"],
         },
       ],
     });

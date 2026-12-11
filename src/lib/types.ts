@@ -4,10 +4,11 @@ export type DecryptionStatus =
   | "removed"
   | "expired";
 
-export type SystemNoticeDto = {
-  kind: "disappearing_timer_changed";
-  ttl_seconds: number | null;
-};
+export type SystemNoticeDto =
+  | { kind: "disappearing_timer_changed"; ttl_seconds: number | null }
+  | { kind: "chat_background_changed"; is_reset: boolean }
+  | { kind: "group_name_changed"; new_name: string }
+  | { kind: "group_avatar_changed"; is_removed: boolean };
 
 export interface EmojiPreferencesDto {
   quick_send_emojis: Record<string, string>;
@@ -102,6 +103,8 @@ export interface ConversationDto {
   is_self: boolean;
   unread_attention_message_ids: string[];
   disappearing_ttl_seconds?: number | null;
+  background_url?: string | null;
+  background_verification_failed?: boolean;
   updated_at: string;
 }
 

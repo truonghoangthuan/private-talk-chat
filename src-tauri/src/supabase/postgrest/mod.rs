@@ -12,6 +12,15 @@ use super::{
     ProfileRow, SupabaseError,
 };
 
+#[derive(Clone, Copy)]
+pub struct EncryptedNoticeInput<'a> {
+    pub notice_id: Uuid,
+    pub epoch: i32,
+    pub nonce: &'a [u8],
+    pub ciphertext: &'a [u8],
+    pub signature: &'a [u8],
+}
+
 pub(crate) fn is_blocked_between(store: &LocalLoopbackStore, a: Uuid, b: Uuid) -> bool {
     store
         .blocked_users
@@ -134,6 +143,22 @@ struct RemoteConversationDto {
     disappearing_updated_by: Option<Uuid>,
     #[serde(default)]
     disappearing_updated_at: Option<chrono::DateTime<Utc>>,
+    #[serde(default)]
+    bg_id: Option<Uuid>,
+    #[serde(default)]
+    bg_epoch: Option<i32>,
+    #[serde(default)]
+    bg_updated_by: Option<Uuid>,
+    #[serde(default)]
+    bg_object_path: Option<String>,
+    #[serde(default)]
+    bg_nonce: Option<String>,
+    #[serde(default)]
+    bg_ciphertext: Option<String>,
+    #[serde(default)]
+    bg_signature: Option<String>,
+    #[serde(default)]
+    bg_updated_at: Option<chrono::DateTime<Utc>>,
     created_at: chrono::DateTime<Utc>,
     updated_at: chrono::DateTime<Utc>,
 }
@@ -160,6 +185,14 @@ impl TryFrom<RemoteConversationDto> for ConversationRow {
             disappearing_ttl_seconds: v.disappearing_ttl_seconds,
             disappearing_updated_by: v.disappearing_updated_by,
             disappearing_updated_at: v.disappearing_updated_at,
+            bg_id: v.bg_id,
+            bg_epoch: v.bg_epoch,
+            bg_updated_by: v.bg_updated_by,
+            bg_object_path: v.bg_object_path,
+            bg_nonce: v.bg_nonce.as_deref().map(pg_bytea_to_vec).transpose()?,
+            bg_ciphertext: v.bg_ciphertext.as_deref().map(pg_bytea_to_vec).transpose()?,
+            bg_signature: v.bg_signature.as_deref().map(pg_bytea_to_vec).transpose()?,
+            bg_updated_at: v.bg_updated_at,
             created_at: v.created_at,
             updated_at: v.updated_at,
         })

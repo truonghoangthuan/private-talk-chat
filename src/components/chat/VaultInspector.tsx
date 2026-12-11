@@ -102,6 +102,7 @@ interface VaultInspectorProps {
   onOpenLightbox?: (messageId: string) => void;
   onSharedMediaLoaded?: (media: SharedMediaItemDto[]) => void;
   onSetDisappearingTimer?: (ttlSeconds: number | null) => Promise<void>;
+  onSetBackground?: (imageFilePath: string | null) => Promise<void>;
   quickSendEmoji?: string;
   onChangeQuickSendEmoji?: (emoji: string | null) => Promise<void>;
 }
@@ -129,6 +130,7 @@ export function VaultInspector({
   onOpenLightbox,
   onSharedMediaLoaded,
   onSetDisappearingTimer,
+  onSetBackground,
   quickSendEmoji = "👍",
   onChangeQuickSendEmoji,
 }: VaultInspectorProps) {
@@ -143,6 +145,8 @@ export function VaultInspector({
   const [showAllMedia, setShowAllMedia] = useState(false);
   const [timerBusy, setTimerBusy] = useState(false);
   const [timerError, setTimerError] = useState<string | null>(null);
+  const [bgBusy, setBgBusy] = useState(false);
+  const [bgError, setBgError] = useState<string | null>(null);
   const [quickSendPickerOpen, setQuickSendPickerOpen] = useState(false);
   const [quickSendBusy, setQuickSendBusy] = useState(false);
   const [isWideLayout, setIsWideLayout] = useState<boolean>(() =>
@@ -170,6 +174,7 @@ export function VaultInspector({
     setSharedActionError(null);
     setShowAllMedia(false);
     setTimerError(null);
+    setBgError(null);
   }, [conversation.id, conversation.is_group, conversation.needs_rekey]);
 
   useEffect(() => {
@@ -421,6 +426,77 @@ export function VaultInspector({
             {timerError && (
               <p className="text-[11px] text-[#EF4444]" role="alert">
                 {timerError}
+              </p>
+            )}
+          </section>
+        )}
+
+        {onSetBackground && (
+          <section className="p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Chat background
+                </h4>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  End-to-end encrypted for this chat
+                </p>
+              </div>
+              {conversation.background_url && (
+                <img
+                  src={conversation.background_url}
+                  alt="Current chat background preview"
+                  decoding="async"
+                  className="w-14 h-9 rounded-lg object-cover shrink-0 border border-[var(--border-hairline)]"
+                />
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={bgBusy}
+                onClick={async () => {
+                  const filePath = await tauriClient.pickBackgroundImageFile();
+                  if (!filePath) return;
+                  setBgError(null);
+                  setBgBusy(true);
+                  try {
+                    await onSetBackground(filePath);
+                  } catch (err) {
+                    setBgError(extractErrorMessage(err));
+                  } finally {
+                    setBgBusy(false);
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors"
+              >
+                {conversation.background_url ? "Change background" : "Set background"}
+              </button>
+              {conversation.background_url && (
+                <button
+                  type="button"
+                  disabled={bgBusy}
+                  onClick={async () => {
+                    setBgError(null);
+                    setBgBusy(true);
+                    try {
+                      await onSetBackground(null);
+                    } catch (err) {
+                      setBgError(extractErrorMessage(err));
+                    } finally {
+                      setBgBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            {bgError && (
+              <p className="text-[11px] text-[#EF4444]" role="alert">
+                {bgError}
               </p>
             )}
           </section>

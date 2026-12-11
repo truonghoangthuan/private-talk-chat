@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { MediaLightbox, MediaViewer } from "./MediaViewer";
+import { createBackdropClickGuard } from "./MediaLightbox";
 import {
   buildConversationMediaGallery,
   reconcileLightboxAfterRemoval,
@@ -309,5 +310,66 @@ describe("MediaLightbox & gallery helpers", () => {
     );
     expect(legacyHtml).toContain("aspect-[4/3]");
     expect(legacyHtml).toContain('decoding="async"');
+  });
+
+  it("renders zoomed pan transform, grab/grabbing cursors, and hides zoom toolbar on blurred spoilers", () => {
+    initialState
+      .mockReturnValueOnce(2)
+      .mockReturnValueOnce({ x: 45, y: -30 })
+      .mockReturnValueOnce(false);
+    const zoomedIdleHtml = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m1" onSelectMessageId={() => {}} />
+    );
+    expect(zoomedIdleHtml).toContain("translate3d(45px, -30px, 0) scale(2)");
+    expect(zoomedIdleHtml).toContain("cursor-grab");
+    expect(zoomedIdleHtml).toContain('draggable="false"');
+
+    initialState
+      .mockReturnValueOnce(2)
+      .mockReturnValueOnce({ x: -20, y: 15 })
+      .mockReturnValueOnce(true);
+    const draggingHtml = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m1" onSelectMessageId={() => {}} />
+    );
+    expect(draggingHtml).toContain("translate3d(-20px, 15px, 0) scale(2)");
+    expect(draggingHtml).toContain("cursor-grabbing");
+    expect(draggingHtml).not.toContain("transition-transform");
+
+    const spoilerHtml = renderToStaticMarkup(
+      <MediaLightbox
+        items={[
+          {
+            ...sampleItems[0],
+            messageId: "m-spoiler-lock",
+            isSpoiler: true,
+          },
+        ]}
+        activeMessageId="m-spoiler-lock"
+        onSelectMessageId={() => {}}
+      />
+    );
+    expect(spoilerHtml).toContain("Spoiler · Click to view");
+    expect(spoilerHtml).not.toContain('aria-label="Zoom in"');
+    expect(spoilerHtml).not.toContain("cursor-grab");
+  });
+
+  it("suppresses backdrop close on drag-release turn and auto-clears so next backdrop click closes", () => {
+    vi.useFakeTimers();
+    try {
+      const guard = createBackdropClickGuard();
+      expect(guard.consume()).toBe(false);
+
+      // Same-turn click bubbling after drag release is suppressed once, then closes next click.
+      guard.arm();
+      expect(guard.consume()).toBe(true);
+      expect(guard.consume()).toBe(false);
+
+      // When <img> stops propagation, next macrotask clears guard so first backdrop click closes.
+      guard.arm();
+      vi.runAllTimers();
+      expect(guard.consume()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

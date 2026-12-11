@@ -74,6 +74,14 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, IdentityKeyPa
                 disappearing_ttl_seconds: None,
                 disappearing_updated_by: None,
                 disappearing_updated_at: None,
+                bg_id: None,
+                bg_epoch: None,
+                bg_updated_by: None,
+                bg_object_path: None,
+                bg_nonce: None,
+                bg_ciphertext: None,
+                bg_signature: None,
+                bg_updated_at: None,
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
             },
@@ -359,9 +367,94 @@ fn group_topic_aead_and_ed25519_fail_closed() {
         Err(DecryptionStatus::VerificationFailed)
     );
 
-    // >160 chars rejected
-    let long_topic = "x".repeat(161);
-    assert!(encrypt_and_sign_group_topic(cid, uid, 1, &ek, &id.ed25519_private, &long_topic).is_err());
+    // 100 Unicode characters (including multi-byte emojis) accepted; 101 rejected
+    let exact_100 = "🔐".repeat(100);
+    let ok_100 = encrypt_and_sign_group_topic(cid, uid, 1, &ek, &id.ed25519_private, &exact_100)
+        .expect("100 Unicode chars accepted");
+    let dec_100 = verify_and_decrypt_group_topic(
+        cid,
+        uid,
+        1,
+        &ek,
+        &id.ed25519_public,
+        &ok_100.nonce,
+        &ok_100.ciphertext,
+        &ok_100.signature,
+    )
+    .expect("decrypt 100 chars");
+    assert_eq!(dec_100.topic, exact_100);
+
+    let too_long_101 = "🔐".repeat(101);
+    assert!(encrypt_and_sign_group_topic(cid, uid, 1, &ek, &id.ed25519_private, &too_long_101).is_err());
+
+    // Legacy 120-character saved topic still decrypts without VerificationFailed (FR-020),
+    // while >160 characters still fails closed.
+    use chacha20poly1305::{
+        aead::{Aead, KeyInit, Payload},
+        ChaCha20Poly1305, Nonce,
+    };
+    use ed25519_dalek::{Signer, SigningKey};
+    use hkdf::Hkdf;
+    use sha2::{Digest, Sha256};
+
+    let build_legacy_topic = |topic_str: &str| {
+        let mut salt = [0u8; 32];
+        salt[..16].copy_from_slice(cid.as_bytes());
+        salt[16..].copy_from_slice(uid.as_bytes());
+        let hk = Hkdf::<Sha256>::new(Some(&salt), &*ek);
+        let mut key = [0u8; 32];
+        hk.expand(b"privatetalk-group-topic-aead-v1", &mut key).unwrap();
+        let cipher = ChaCha20Poly1305::new_from_slice(&key).unwrap();
+        let nonce = [7u8; 12];
+        let mut aad = [0u8; 36];
+        aad[..16].copy_from_slice(cid.as_bytes());
+        aad[16..32].copy_from_slice(uid.as_bytes());
+        aad[32..36].copy_from_slice(&1i32.to_be_bytes());
+        let json = serde_json::to_vec(&serde_json::json!({ "topic": topic_str })).unwrap();
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce), Payload { msg: &json, aad: &aad })
+            .unwrap();
+        let mut sig_input = Vec::new();
+        sig_input.extend_from_slice(b"privatetalk-group-topic-sig-v1");
+        sig_input.extend_from_slice(cid.as_bytes());
+        sig_input.extend_from_slice(uid.as_bytes());
+        sig_input.extend_from_slice(&1i32.to_be_bytes());
+        sig_input.extend_from_slice(&nonce);
+        sig_input.extend_from_slice(&Sha256::digest(&ct));
+        let sig = SigningKey::from_bytes(&id.ed25519_private).sign(&sig_input).to_bytes();
+        (nonce, ct, sig)
+    };
+
+    let legacy_120 = "L".repeat(120);
+    let (n120, ct120, s120) = build_legacy_topic(&legacy_120);
+    let dec_legacy = verify_and_decrypt_group_topic(
+        cid,
+        uid,
+        1,
+        &ek,
+        &id.ed25519_public,
+        &n120,
+        &ct120,
+        &s120,
+    )
+    .expect("legacy 120-char topic should decrypt");
+    assert_eq!(dec_legacy.topic, legacy_120);
+
+    let legacy_161 = "L".repeat(161);
+    let (n161, ct161, s161) = build_legacy_topic(&legacy_161);
+    assert_eq!(
+        verify_and_decrypt_group_topic(
+            cid,
+            uid,
+            1,
+            &ek,
+            &id.ed25519_public,
+            &n161,
+            &ct161,
+            &s161,
+        ),
+        Err(DecryptionStatus::VerificationFailed)
+    );
 }
 
 #[tokio::test]

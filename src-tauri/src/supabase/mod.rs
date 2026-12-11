@@ -145,6 +145,22 @@ pub struct ConversationRow {
     pub disappearing_updated_by: Option<Uuid>,
     #[serde(default)]
     pub disappearing_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub bg_id: Option<Uuid>,
+    #[serde(default)]
+    pub bg_epoch: Option<i32>,
+    #[serde(default)]
+    pub bg_updated_by: Option<Uuid>,
+    #[serde(default)]
+    pub bg_object_path: Option<String>,
+    #[serde(default)]
+    pub bg_nonce: Option<Vec<u8>>,
+    #[serde(default)]
+    pub bg_ciphertext: Option<Vec<u8>>,
+    #[serde(default)]
+    pub bg_signature: Option<Vec<u8>>,
+    #[serde(default)]
+    pub bg_updated_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

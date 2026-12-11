@@ -147,6 +147,10 @@ pub struct ConversationDto {
     pub unread_attention_message_ids: Vec<String>,
     #[serde(default)]
     pub disappearing_ttl_seconds: Option<u32>,
+    #[serde(default)]
+    pub background_url: Option<String>,
+    #[serde(default)]
+    pub background_verification_failed: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -154,6 +158,9 @@ pub struct ConversationDto {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SystemNoticeDto {
     DisappearingTimerChanged { ttl_seconds: Option<u32> },
+    ChatBackgroundChanged { is_reset: bool },
+    GroupNameChanged { new_name: String },
+    GroupAvatarChanged { is_removed: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

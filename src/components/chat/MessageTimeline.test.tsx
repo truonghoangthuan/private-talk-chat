@@ -647,4 +647,135 @@ describe("MessageTimeline poll card rendering", () => {
     );
     expect(timelineHtml).toContain("overflow-y-auto overflow-x-hidden");
   });
+
+  it("renders chat_background_changed, group_name_changed, and group_avatar_changed notices with local nicknames and blocks unverified notices", () => {
+    const cases: Array<{ notice: MessageDto["system_notice"]; expected: string }> = [
+      {
+        notice: { kind: "chat_background_changed", is_reset: false },
+        expected: "Ally changed the chat background",
+      },
+      {
+        notice: { kind: "chat_background_changed", is_reset: true },
+        expected: "Ally reset the chat background to default",
+      },
+      {
+        notice: { kind: "group_name_changed", new_name: "Release Vault" },
+        expected: "Ally changed the group name to &quot;Release Vault&quot;",
+      },
+      {
+        notice: { kind: "group_avatar_changed", is_removed: false },
+        expected: "Ally changed the group avatar",
+      },
+      {
+        notice: { kind: "group_avatar_changed", is_removed: true },
+        expected: "Ally removed the group avatar",
+      },
+    ];
+
+    for (const c of cases) {
+      const html = renderToStaticMarkup(
+        <MessageBubble
+          message={makeMessage({ text: null, system_notice: c.notice })}
+          isOwn={false}
+          contactNicknames={{ u1: "Ally" }}
+          onEdit={async () => {}}
+          onRemove={async () => {}}
+          onReply={() => {}}
+          onTogglePin={async () => {}}
+        />
+      );
+      expect(html).toContain(c.expected);
+    }
+
+    const tamperedHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          status: "verification_failed",
+          text: null,
+          system_notice: { kind: "group_name_changed", new_name: "Spoofed" },
+        })}
+        isOwn={false}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(tamperedHtml).toContain("Verification failed — content blocked");
+    expect(tamperedHtml).not.toContain("Spoofed");
+
+    // Never group system notices with adjacent messages
+    const noticeMsg = makeMessage({
+      id: "m-notice",
+      text: null,
+      system_notice: { kind: "chat_background_changed", is_reset: false },
+      created_at: "2026-12-09T10:00:00Z",
+    });
+    const textMsg = makeMessage({
+      id: "m-text",
+      text: "Hello",
+      created_at: "2026-12-09T10:00:05Z",
+    });
+    const items = buildTimelineItems([noticeMsg, textMsg]);
+    const msgItems = items.filter((i) => i.kind === "message");
+    expect(msgItems[0].isGroupedWithNext).toBe(false);
+    expect(msgItems[1].isGroupedWithPrev).toBe(false);
+  });
+
+  it("renders custom background layer with contrast scrim, hides on focus loss, and fails closed when backgroundVerificationFailed is true", () => {
+    const bgUrl = "privatetalk-media://localhost/bg/c1/b1";
+    const focusedHtml = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[makeMessage()]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        isWindowFocused={true}
+        backgroundUrl={bgUrl}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(focusedHtml).toContain('data-testid="chat-background-layer"');
+    expect(focusedHtml).toContain(bgUrl);
+    expect(focusedHtml).toContain("bg-[var(--bg-canvas)]/70");
+
+    const blurredHtml = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[makeMessage()]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        isWindowFocused={false}
+        backgroundUrl={bgUrl}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(blurredHtml).not.toContain('data-testid="chat-background-layer"');
+
+    const failedHtml = renderToStaticMarkup(
+      <MessageTimeline
+        messages={[makeMessage()]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        isWindowFocused={true}
+        backgroundUrl={bgUrl}
+        backgroundVerificationFailed={true}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(failedHtml).not.toContain('data-testid="chat-background-layer"');
+    expect(failedHtml).toContain(
+      "Custom chat background failed integrity verification and was blocked."
+    );
+  });
 });

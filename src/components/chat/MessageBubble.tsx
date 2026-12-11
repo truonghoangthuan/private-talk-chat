@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, X } from "lucide-react";
+import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Image as ImageIcon, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, Users, X } from "lucide-react";
 import { extractErrorMessage, handleExternalLinkClick, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
@@ -487,16 +487,48 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  if (message.system_notice?.kind === "disappearing_timer_changed") {
-    const ttl = message.system_notice.ttl_seconds;
-    const noticeText =
-      ttl == null
-        ? `${senderDisplay} turned off disappearing messages`
-        : `${senderDisplay} set disappearing messages to ${formatDisappearingTimerLongLabel(ttl)}`;
+  if (message.system_notice) {
+    const notice = message.system_notice;
+    let noticeText = "";
+    let NoticeIcon = Timer;
+    let iconClass = "w-3 h-3 shrink-0 text-[var(--accent-text)]";
+
+    switch (notice.kind) {
+      case "disappearing_timer_changed": {
+        const ttl = notice.ttl_seconds;
+        noticeText =
+          ttl == null
+            ? `${senderDisplay} turned off disappearing messages`
+            : `${senderDisplay} set disappearing messages to ${formatDisappearingTimerLongLabel(ttl)}`;
+        NoticeIcon = Timer;
+        iconClass = "w-3 h-3 shrink-0 text-amber-500";
+        break;
+      }
+      case "chat_background_changed": {
+        noticeText = notice.is_reset
+          ? `${senderDisplay} reset the chat background to default`
+          : `${senderDisplay} changed the chat background`;
+        NoticeIcon = ImageIcon;
+        break;
+      }
+      case "group_name_changed": {
+        noticeText = `${senderDisplay} changed the group name to "${notice.new_name}"`;
+        NoticeIcon = Pencil;
+        break;
+      }
+      case "group_avatar_changed": {
+        noticeText = notice.is_removed
+          ? `${senderDisplay} removed the group avatar`
+          : `${senderDisplay} changed the group avatar`;
+        NoticeIcon = Users;
+        break;
+      }
+    }
+
     return (
       <div id={`msg-${message.id}`} className="my-3 flex flex-col items-center text-center">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 text-[11px] text-[var(--text-muted)]">
-          <Timer className="w-3 h-3 shrink-0 text-amber-500" />
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)]/85 backdrop-blur-xs text-[11px] text-[var(--text-muted)]">
+          <NoticeIcon className={iconClass} />
           <span>{noticeText}</span>
         </div>
         <span className="mt-1 text-[10px] text-[var(--text-muted)]" title={fullTimestamp}>

@@ -36,6 +36,8 @@ interface GroupManageDrawerProps {
   }) => void;
 }
 
+const MAX_GROUP_TOPIC_CHARS = 100;
+
 export function GroupManageDrawer({
   mode,
   currentUserId,
@@ -101,6 +103,8 @@ export function GroupManageDrawer({
   const visibleContactIds = filteredContacts.map((contact) => contact.id);
   const allVisibleSelected = areAllVisibleContactsSelected(selectedContactIds, visibleContactIds);
   const filteredAddableContacts = filterContacts(addableContacts, contactQuery, contactNicknames);
+  const trimmedTopic = groupTopic.trim();
+  const topicCharCount = Array.from(trimmedTopic).length;
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,9 +115,8 @@ export function GroupManageDrawer({
       setError("Group name must be 1–80 characters.");
       return;
     }
-    const trimmedTopic = groupTopic.trim();
-    if (trimmedTopic.length > 160) {
-      setError("Group topic must be 160 characters or fewer.");
+    if (topicCharCount > MAX_GROUP_TOPIC_CHARS) {
+      setError("Group topic must be 100 characters or fewer.");
       return;
     }
     setBusy(true);
@@ -198,9 +201,8 @@ export function GroupManageDrawer({
     e.preventDefault();
     if (!conversation || !onUpdateGroupTopic || busy) return;
     setError(null);
-    const trimmedTopic = groupTopic.trim();
-    if (trimmedTopic.length > 160) {
-      setError("Group topic must be 160 characters or fewer.");
+    if (topicCharCount > MAX_GROUP_TOPIC_CHARS) {
+      setError("Group topic must be 100 characters or fewer.");
       return;
     }
     setBusy(true);
@@ -298,11 +300,20 @@ export function GroupManageDrawer({
 
             <div>
               <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                Encrypted Topic (optional, up to 160 chars)
+                Encrypted Topic (optional,{" "}
+                <span
+                  className={
+                    topicCharCount > MAX_GROUP_TOPIC_CHARS
+                      ? "text-[#EF4444] font-semibold"
+                      : undefined
+                  }
+                >
+                  {topicCharCount}/{MAX_GROUP_TOPIC_CHARS}
+                </span>
+                )
               </label>
               <input
                 type="text"
-                maxLength={160}
                 value={groupTopic}
                 onChange={(e) => setGroupTopic(e.target.value)}
                 placeholder="Weekly sync & release notes"
@@ -443,12 +454,21 @@ export function GroupManageDrawer({
               {onUpdateGroupTopic && (
                 <form onSubmit={handleSaveTopic} className="space-y-1.5">
                   <label className="block text-xs font-medium text-[var(--text-muted)]">
-                    Encrypted Group Topic ({groupTopic.trim().length}/160)
+                    Encrypted Group Topic (
+                    <span
+                      className={
+                        topicCharCount > MAX_GROUP_TOPIC_CHARS
+                          ? "text-[#EF4444] font-semibold"
+                          : undefined
+                      }
+                    >
+                      {topicCharCount}/{MAX_GROUP_TOPIC_CHARS}
+                    </span>
+                    )
                   </label>
                   <div className="flex gap-2">
                     <input
                       type="text"
-                      maxLength={160}
                       value={groupTopic}
                       onChange={(e) => setGroupTopic(e.target.value)}
                       placeholder="Add an encrypted topic..."
