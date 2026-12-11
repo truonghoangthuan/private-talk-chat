@@ -56,14 +56,14 @@ function MessageToastCard({
   }, [toast.id]);
 
   return (
-    <div className="animate-slide-up-fade pointer-events-auto flex items-start gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-xl hover:border-[var(--accent-primary)]/50 transition-colors">
+    <div className="animate-slide-up-fade pointer-events-auto flex items-start gap-1 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] shadow-[var(--shadow-elevated)] hover:border-[var(--accent-primary)]/50 transition-colors">
       <button
         type="button"
         onClick={() => {
           onOpenConversation(toast.conversationId);
           onDismiss(toast.id);
         }}
-        className="flex min-w-0 flex-1 items-start gap-2.5 rounded-l-xl p-3 pr-0 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
+        className="ui-focus-ring-inset flex min-w-0 flex-1 items-start gap-2.5 rounded-l-xl p-3 pr-0 text-left"
       >
         <span className="w-8 h-8 shrink-0 rounded-lg bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex items-center justify-center">
           <MessageSquare className="w-4 h-4" />
@@ -83,7 +83,7 @@ function MessageToastCard({
         onClick={() => onDismiss(toast.id)}
         aria-label="Dismiss notification"
         title="Dismiss"
-        className="m-2 shrink-0 rounded-md p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+        className="ui-icon-btn-sm m-2 shrink-0"
       >
         <X className="w-3.5 h-3.5" />
       </button>

@@ -72,11 +72,52 @@ function localCalendarDayKey(isoString: string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function canGroupMessages(a: MessageDto, b: MessageDto): boolean {
+export type BubbleClusterPosition = "single" | "top" | "middle" | "bottom";
+
+export function resolveBubbleClusterPosition(
+  isGroupedWithPrev: boolean,
+  isGroupedWithNext: boolean
+): BubbleClusterPosition {
+  if (isGroupedWithPrev && isGroupedWithNext) return "middle";
+  if (!isGroupedWithPrev && isGroupedWithNext) return "top";
+  if (isGroupedWithPrev && !isGroupedWithNext) return "bottom";
+  return "single";
+}
+
+export function getBubbleRadiusClass(
+  isOwn: boolean,
+  isGroupedWithPrev: boolean,
+  isGroupedWithNext: boolean
+): string {
+  const pos = resolveBubbleClusterPosition(isGroupedWithPrev, isGroupedWithNext);
+  if (pos === "single") return "rounded-2xl";
+  if (pos === "top") return isOwn ? "rounded-2xl rounded-br-md" : "rounded-2xl rounded-bl-md";
+  if (pos === "middle") {
+    return isOwn ? "rounded-2xl rounded-tr-md rounded-br-md" : "rounded-2xl rounded-tl-md rounded-bl-md";
+  }
+  return isOwn ? "rounded-2xl rounded-tr-md" : "rounded-2xl rounded-tl-md";
+}
+
+export function shouldAutoLoadEarlierMessages(
+  scrollTop: number,
+  prevScrollTop: number,
+  hasMoreHistory: boolean,
+  loadingEarlier: boolean
+): boolean {
+  return hasMoreHistory && !loadingEarlier && scrollTop <= 120 && scrollTop < prevScrollTop;
+}
+
+export function canGroupMessages(
+  a: MessageDto,
+  b: MessageDto,
+  unreadDividerMessageId: string | null = null
+): boolean {
   return (
     !a.system_notice &&
     !b.system_notice &&
     a.sender_id === b.sender_id &&
+    a.epoch === b.epoch &&
+    b.id !== unreadDividerMessageId &&
     a.status === "verified" &&
     !a.is_removed &&
     b.status === "verified" &&
@@ -132,8 +173,10 @@ export function buildTimelineItems(
       items.push({ kind: "unread_divider", id: `unread-${current.id}` });
     }
 
-    const isGroupedWithPrev = prev !== null && canGroupMessages(prev, current);
-    const isGroupedWithNext = next !== null && canGroupMessages(current, next);
+    const isGroupedWithPrev =
+      prev !== null && canGroupMessages(prev, current, unreadDividerMessageId);
+    const isGroupedWithNext =
+      next !== null && canGroupMessages(current, next, unreadDividerMessageId);
 
     items.push({
       kind: "message",

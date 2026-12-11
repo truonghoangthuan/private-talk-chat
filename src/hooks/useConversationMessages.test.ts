@@ -3,6 +3,7 @@ import {
   ConversationViewCache,
   MAX_CACHED_CONVERSATIONS,
   createConversationSwitchTracker,
+  createPrewarmController,
 } from "./useConversationMessages";
 import type { MessageDto, PinnedMessageDto } from "../lib/types";
 
@@ -162,5 +163,37 @@ describe("ConversationViewCache & rapid switch state machine", () => {
     const missC = tracker.beginSwitch("C");
     expect(tracker.isCurrent(missB.seq)).toBe(false);
     expect(tracker.isCurrent(missC.seq)).toBe(true);
+  });
+
+  it("enforces single-flight prewarming and discards in-flight results after lock/logout epoch invalidation", async () => {
+    const cache = new ConversationViewCache();
+    let resolveFirst!: (val: { messages: MessageDto[]; pinned_messages: PinnedMessageDto[] }) => void;
+    let loadCalls = 0;
+    const controller = createPrewarmController(cache, () => {
+      loadCalls += 1;
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+
+    const p1 = controller.prewarm("c1", () => true);
+    const p2 = controller.prewarm("c2", () => true);
+    expect(loadCalls).toBe(1);
+    expect(controller.getInFlightId()).toBe("c1");
+    expect(await p2).toBe(false);
+
+    // Lock / sign-out invalidates cacheEpoch before c1 resolves.
+    controller.invalidateAll();
+    expect(controller.getEpoch()).toBe(1);
+    resolveFirst({ messages: [makeMessage("m1", "c1")], pinned_messages: [] });
+    expect(await p1).toBe(false);
+    expect(cache.peek("c1")).toBeUndefined();
+    expect(controller.getInFlightId()).toBeNull();
+
+    // Subsequent prewarm while unlocked succeeds and populates cache.
+    const p3 = controller.prewarm("c3", () => true);
+    resolveFirst({ messages: [makeMessage("m3", "c3")], pinned_messages: [] });
+    expect(await p3).toBe(true);
+    expect(cache.peek("c3")?.messages[0]?.id).toBe("m3");
   });
 });

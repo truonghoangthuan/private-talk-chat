@@ -71,11 +71,11 @@ export function getPresenceMeta(availability: AvailabilityStatus): {
     case "available":
       return { label: "Available", dotClass: "bg-[var(--status-online)]" };
     case "busy":
-      return { label: "Busy", dotClass: "bg-[#F59E0B]" };
+      return { label: "Busy", dotClass: "bg-[var(--status-warning)]" };
     case "dnd":
-      return { label: "Do Not Disturb", dotClass: "bg-[#EF4444]" };
+      return { label: "Do Not Disturb", dotClass: "bg-[var(--status-alert)]" };
     case "away":
-      return { label: "Away", dotClass: "bg-[#EAB308]" };
+      return { label: "Away", dotClass: "bg-[var(--status-warning)]/75" };
     case "offline":
     default:
       return { label: "Offline", dotClass: "bg-slate-500" };

@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Image as ImageIcon, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, Users, X } from "lucide-react";
+import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Image as ImageIcon, MoreHorizontal, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, Users, X } from "lucide-react";
 import { extractErrorMessage, handleExternalLinkClick, tauriClient } from "../../lib/tauri-client";
 import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
@@ -17,6 +17,7 @@ import {
   formatFullMessageTimestamp,
   formatMessageTimestamp,
   getAttachmentExtensionBadge,
+  getBubbleRadiusClass,
   getMessageCopyText,
   messageMentionsUser,
   resolveMessageBubbleEscapeAction,
@@ -437,6 +438,8 @@ export const MessageBubble = memo(function MessageBubble({
   };
 
   const spacingClass = isGroupedWithPrev ? "mt-1" : "mt-4 first:mt-0";
+  const canEdit = isOwn && Boolean(message.text) && !message.poll;
+  const bubbleRadiusClass = getBubbleRadiusClass(isOwn, isGroupedWithPrev, isGroupedWithNext);
 
   const handleBubbleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
@@ -465,11 +468,11 @@ export const MessageBubble = memo(function MessageBubble({
   if (message.status === "verification_failed") {
     return (
       <div className={`${spacingClass} flex flex-col ${isOwn ? "items-end" : "items-start"}`}>
-        <div className="max-w-md rounded-2xl px-3.5 py-2.5 bg-[#EF4444]/10 border border-[#EF4444]/40 text-[#EF4444] flex items-center gap-2 text-xs font-medium">
+        <div className="max-w-md rounded-2xl px-3.5 py-2.5 bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/40 text-[var(--status-alert-text)] flex items-center gap-2 text-xs font-medium">
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>Verification failed — content blocked</span>
         </div>
-        <span className="mt-1 text-xs text-[var(--text-muted)]">
+        <span className="mt-1 text-xs tabular-nums text-[var(--text-muted)]">
           {senderDisplay} • <span title={fullTimestamp}>{timestampDisplay}</span>
         </span>
       </div>
@@ -480,10 +483,10 @@ export const MessageBubble = memo(function MessageBubble({
   if (message.is_removed || message.status === "removed") {
     return (
       <div className={`${spacingClass} flex flex-col ${isOwn ? "items-end" : "items-start"}`}>
-        <div className="px-3.5 py-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/50 text-xs italic text-[var(--text-muted)]">
+        <div className="px-3.5 py-2 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]/50 text-xs italic text-[var(--text-muted)]">
           Message removed
         </div>
-        <span className="mt-1 text-xs text-[var(--text-muted)]">
+        <span className="mt-1 text-xs tabular-nums text-[var(--text-muted)]">
           {senderDisplay} • <span title={fullTimestamp}>{timestampDisplay}</span>
         </span>
       </div>
@@ -504,7 +507,7 @@ export const MessageBubble = memo(function MessageBubble({
             ? `${senderDisplay} turned off disappearing messages`
             : `${senderDisplay} set disappearing messages to ${formatDisappearingTimerLongLabel(ttl)}`;
         NoticeIcon = Timer;
-        iconClass = "w-3 h-3 shrink-0 text-amber-500";
+        iconClass = "w-3 h-3 shrink-0 text-[var(--status-warning-text)]";
         break;
       }
       case "chat_background_changed": {
@@ -530,11 +533,11 @@ export const MessageBubble = memo(function MessageBubble({
 
     return (
       <div id={`msg-${message.id}`} className="my-3 flex flex-col items-center text-center">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)]/85 backdrop-blur-xs text-[11px] text-[var(--text-muted)]">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/85 backdrop-blur-xs text-xs text-[var(--text-muted)]">
           <NoticeIcon className={iconClass} />
           <span>{noticeText}</span>
         </div>
-        <span className="mt-1 text-[10px] text-[var(--text-muted)]" title={fullTimestamp}>
+        <span className="mt-1 text-xs tabular-nums text-[var(--text-muted)]" title={fullTimestamp}>
           {timestampDisplay}
         </span>
       </div>
@@ -632,7 +635,7 @@ export const MessageBubble = memo(function MessageBubble({
         refreshSelectionQuote();
         setMenuPos({ x: e.clientX, y: e.clientY });
       }}
-      className={`relative ${spacingClass} timeline-message-row ${isLiveArrival ? "animate-message-in " : ""}group flex flex-col focus:outline-none ${isOwn ? "items-end" : "items-start"}`}
+      className={`ui-focus-ring-inset rounded-xl relative ${spacingClass} timeline-message-row ${isLiveArrival ? "animate-message-in " : ""}group flex flex-col ${isOwn ? "items-end" : "items-start"}`}
     >
       {selectedQuote && (
         <div
@@ -650,7 +653,7 @@ export const MessageBubble = memo(function MessageBubble({
                 window.getSelection()?.removeAllRanges();
               }
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-hairline)] shadow-md text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+            className="inline-flex items-center gap-1.5 min-h-7 px-2.5 py-1 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] text-xs font-medium text-[var(--accent-text)] hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] transition-all"
           >
             <Quote className="w-3 h-3" />
             <span>Quote &amp; Reply</span>
@@ -663,14 +666,121 @@ export const MessageBubble = memo(function MessageBubble({
         </span>
       )}
 
-      <div className="flex items-end gap-1.5 max-w-[75%]">
+      <div className="relative flex items-end gap-1.5 max-w-[75%]">
+        {!editing && !message.pending && !isOutbox && !selectionMode && (
+          <div
+            data-no-dblclick-reply="true"
+            className={`absolute -top-4 ${isOwn ? "right-1" : "left-8"} z-20 flex items-center gap-0.5 rounded-full border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] px-1 py-0.5 shadow-[var(--shadow-elevated)] transition-opacity ${
+              confirmingRemove || reactionPickerOpen || menuPos !== null
+                ? "opacity-100 pointer-events-auto"
+                : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
+            }`}
+          >
+            {confirmingRemove ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleRemove}
+                  disabled={busy}
+                  className="ui-btn-danger !min-h-7 !px-2.5 !py-0.5 text-xs"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingRemove(false)}
+                  disabled={busy}
+                  className="ui-btn-ghost !min-h-7 !px-2.5 !py-0.5 text-xs"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                {onToggleReaction && (
+                  <button
+                    ref={reactionTriggerRef}
+                    type="button"
+                    onClick={() => {
+                      setShowAllReactions(false);
+                      setReactionPickerOpen((v) => !v);
+                    }}
+                    disabled={busy}
+                    aria-label="Add reaction"
+                    className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
+                    title="React"
+                  >
+                    <SmilePlus className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onReply(message)}
+                  disabled={busy}
+                  aria-label="Reply to message"
+                  className="ui-icon-btn-sm"
+                  title="Reply"
+                >
+                  <Reply className="w-3.5 h-3.5" />
+                </button>
+                {canEdit ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftText(message.text || "");
+                      setEditing(true);
+                    }}
+                    disabled={busy}
+                    aria-label="Edit message"
+                    className="ui-icon-btn-sm"
+                    title="Edit message"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  copyText && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy()}
+                      disabled={busy}
+                      aria-label="Copy message text"
+                      className="ui-icon-btn-sm"
+                      title={copied ? "Copied!" : "Copy text"}
+                    >
+                      {copied ? (
+                        <Check className="w-3.5 h-3.5 text-[var(--status-online-text)]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    refreshSelectionQuote();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setMenuPos({ x: rect.left, y: rect.bottom + 4 });
+                  }}
+                  disabled={busy}
+                  aria-label="More message actions"
+                  aria-expanded={menuPos !== null}
+                  className="ui-icon-btn-sm"
+                  title="More actions"
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {selectionMode && onToggleSelect && !isOutbox && (
           <input
             type="checkbox"
             checked={isSelected}
             onChange={() => onToggleSelect(message.id)}
             aria-label="Select message"
-            className="mb-2 w-4 h-4 accent-[var(--accent-primary)] cursor-pointer shrink-0"
+            className="ui-focus-ring mb-2 w-4 h-4 accent-[var(--accent-primary)] cursor-pointer shrink-0 rounded"
           />
         )}
         {!isOwn && (
@@ -689,7 +799,7 @@ export const MessageBubble = memo(function MessageBubble({
                   ) : (
                     <div
                       aria-hidden="true"
-                      className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center"
+                      className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[0.6875rem] font-semibold flex items-center justify-center"
                     >
                       {senderDisplay.slice(0, 2).toUpperCase()}
                     </div>
@@ -714,7 +824,7 @@ export const MessageBubble = memo(function MessageBubble({
                         e.currentTarget.getBoundingClientRect()
                       );
                     }}
-                    className="rounded-full hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] transition-opacity cursor-pointer"
+                    className="rounded-full hover:opacity-90 ui-focus-ring transition-opacity cursor-pointer"
                   >
                     {avatarVisual}
                   </button>
@@ -722,144 +832,15 @@ export const MessageBubble = memo(function MessageBubble({
               })()}
           </div>
         )}
-        {isOwn && !editing && !message.pending && !isOutbox && (
-          <div
-            className={`${
-              confirmingRemove ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-            } flex items-center gap-1 transition-opacity mb-1 shrink-0`}
-          >
-            {confirmingRemove ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleRemove}
-                  disabled={busy}
-                  className="px-2 py-0.5 rounded-md bg-[#EF4444] text-white text-xs font-medium hover:bg-[#EF4444]/90 disabled:opacity-50"
-                >
-                  Confirm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmingRemove(false)}
-                  disabled={busy}
-                  className="px-2 py-0.5 rounded-md hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <>
-                {onToggleReaction && (
-                  <button
-                    ref={reactionTriggerRef}
-                    type="button"
-                    onClick={() => {
-                      setShowAllReactions(false);
-                      setReactionPickerOpen((v) => !v);
-                    }}
-                    disabled={busy}
-                    aria-label="Add reaction"
-                    className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
-                    title="React"
-                  >
-                    <SmilePlus className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onReply(message)}
-                  disabled={busy}
-                  aria-label="Reply to message"
-                  className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  title="Reply"
-                >
-                  <Reply className="w-3.5 h-3.5" />
-                </button>
-                {onToggleBookmark && (
-                  <button
-                    type="button"
-                    onClick={() => void onToggleBookmark(message)}
-                    disabled={busy}
-                    aria-label={isBookmarked ? "Unsave message" : "Save message"}
-                    aria-pressed={isBookmarked}
-                    className={`p-1 rounded-md hover:bg-[var(--bg-hover)] ${
-                      isBookmarked
-                        ? "text-[var(--accent-text)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--accent-text)]"
-                    }`}
-                    title={isBookmarked ? "Unsave" : "Save"}
-                  >
-                    <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? "fill-current" : ""}`} />
-                  </button>
-                )}
-                {copyText && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy()}
-                    disabled={busy}
-                    aria-label="Copy message text"
-                    className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    title={copied ? "Copied!" : "Copy text"}
-                  >
-                    {copied ? (
-                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void onTogglePin(message)}
-                  disabled={busy}
-                  aria-label={message.is_pinned ? "Unpin message" : "Pin message"}
-                  className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
-                  title={message.is_pinned ? "Unpin message" : "Pin message"}
-                >
-                  {message.is_pinned ? (
-                    <PinOff className="w-3.5 h-3.5" />
-                  ) : (
-                    <Pin className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                {message.text && !message.poll && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDraftText(message.text || "");
-                      setEditing(true);
-                    }}
-                    disabled={busy}
-                    aria-label="Edit message"
-                    className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    title="Edit message"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setConfirmingRemove(true)}
-                  disabled={busy}
-                  aria-label="Remove message"
-                  className="p-1 rounded-md hover:bg-[#EF4444]/15 text-[var(--text-muted)] hover:text-[#EF4444]"
-                  title="Remove message"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-          </div>
-        )}
 
         <div
           onDoubleClick={handleBubbleDoubleClick}
-          className={`min-w-0 max-w-full rounded-2xl px-3.5 py-2.5 text-[14px] leading-[1.5] border transition-shadow ${
+          className={`min-w-0 max-w-full ${bubbleRadiusClass} px-3.5 py-2.5 text-sm leading-[1.5] border transition-shadow ${
             isOwn
-              ? "bg-[var(--bg-bubble)] text-white border-[var(--border-hairline)]"
+              ? "bg-[var(--bg-bubble)] text-white border-[var(--border-default)]"
               : mentionsMe
-              ? "bg-[#F59E0B]/10 text-[var(--text-primary)] border-[#F59E0B]/50"
-              : "bg-[var(--bg-bubble-peer)] text-[var(--text-primary)] border-[var(--border-hairline)]"
+              ? "bg-[var(--status-warning)]/10 text-[var(--text-primary)] border-[var(--status-warning)]/50"
+              : "bg-[var(--bg-bubble-peer)] text-[var(--text-primary)] border-[var(--border-default)]"
           } ${message.pending ? "opacity-75" : ""} ${
             isHighlighted
               ? "ring-2 ring-[var(--accent-primary)] ring-offset-2 ring-offset-[var(--bg-canvas)]"
@@ -879,12 +860,12 @@ export const MessageBubble = memo(function MessageBubble({
                 onKeyDown={handleEditKeyDown}
                 autoFocus
                 rows={1}
-                className="flex-1 px-2 py-1 rounded-lg bg-black/25 text-white text-xs leading-[1.4] resize-none overflow-y-hidden max-h-40 focus:outline-none"
+                className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/25 text-white text-sm leading-[1.5] resize-none overflow-y-hidden max-h-40 focus:outline-none ui-focus-ring"
               />
               <button
                 type="submit"
                 disabled={busy}
-                className="p-1 rounded-md bg-white/20 hover:bg-white/30 shrink-0"
+                className="ui-icon-btn-sm !text-white bg-white/20 hover:bg-white/30 shrink-0"
                 title="Save (Enter)"
               >
                 <Check className="w-3.5 h-3.5" />
@@ -892,7 +873,7 @@ export const MessageBubble = memo(function MessageBubble({
               <button
                 type="button"
                 onClick={() => setEditing(false)}
-                className="p-1 rounded-md hover:bg-[var(--bg-hover)] shrink-0"
+                className="ui-icon-btn-sm !text-white/90 hover:!text-white hover:bg-white/15 shrink-0"
                 title="Cancel (Esc)"
               >
                 <X className="w-3.5 h-3.5" />
@@ -902,7 +883,7 @@ export const MessageBubble = memo(function MessageBubble({
             <>
               {message.is_forwarded && (
                 <div
-                  className={`mb-1 inline-flex items-center gap-1 text-[10px] font-medium italic ${
+                  className={`mb-1 inline-flex items-center gap-1 text-xs font-medium italic ${
                     isOwn ? "text-white/80" : "text-[var(--text-muted)]"
                   }`}
                 >
@@ -914,7 +895,7 @@ export const MessageBubble = memo(function MessageBubble({
                 <button
                   type="button"
                   onClick={() => onJumpToMessage?.(message.reply_to!.message_id)}
-                  className={`mb-2 block w-full max-w-full overflow-hidden text-left px-2.5 py-1.5 rounded-lg border-l-2 text-xs transition-colors ${
+                  className={`ui-focus-ring mb-2 block w-full max-w-full overflow-hidden text-left px-2.5 py-1.5 rounded-lg border-l-2 text-xs transition-colors ${
                     isOwn
                       ? "bg-black/20 border-white/70 text-white/90 hover:bg-black/30"
                       : "bg-[var(--bg-canvas)]/70 border-[var(--accent-primary)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -978,12 +959,12 @@ export const MessageBubble = memo(function MessageBubble({
                     className={`mt-2 block rounded-xl border px-3 py-2 text-left transition-colors ${
                       isOwn
                         ? "bg-black/20 border-white/20 hover:bg-black/30 text-white"
-                        : "bg-[var(--bg-canvas)]/70 border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "bg-[var(--bg-canvas)]/70 border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                     }`}
                   >
                     {message.link_preview.site_name && (
                       <div
-                        className={`text-[10px] font-semibold uppercase tracking-wider truncate ${
+                        className={`text-xs font-semibold uppercase tracking-wider truncate ${
                           isOwn ? "text-white/75" : "text-[var(--text-muted)]"
                         }`}
                       >
@@ -995,7 +976,7 @@ export const MessageBubble = memo(function MessageBubble({
                     </div>
                     {message.link_preview.description && (
                       <div
-                        className={`mt-0.5 text-[11px] line-clamp-2 ${
+                        className={`mt-0.5 text-xs line-clamp-2 ${
                           isOwn ? "text-white/80" : "text-[var(--text-muted)]"
                         }`}
                       >
@@ -1033,7 +1014,7 @@ export const MessageBubble = memo(function MessageBubble({
                     className={`mt-1 w-72 max-w-full rounded-xl border p-3 space-y-2.5 ${
                       isOwn
                         ? "border-white/25 bg-black/20 text-white"
-                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -1041,13 +1022,13 @@ export const MessageBubble = memo(function MessageBubble({
                         <BarChart3 className="w-4 h-4 shrink-0 mt-0.5 opacity-80" />
                         <div className="min-w-0">
                           <p className="text-xs font-semibold break-words">{poll.question}</p>
-                          <p className="text-[10px] opacity-75">
+                          <p className="text-xs opacity-75">
                             {poll.allow_multiple ? "Multiple choice" : "Single choice"}
                           </p>
                         </div>
                       </div>
                       {poll.is_closed && (
-                        <span className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold bg-black/25">
+                        <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold bg-black/25">
                           Closed
                         </span>
                       )}
@@ -1072,14 +1053,14 @@ export const MessageBubble = memo(function MessageBubble({
                               type="button"
                               disabled={poll.is_closed || busy || !onVotePoll}
                               onClick={() => void handleOptionClick(opt.index, opt.voted_by_me)}
-                              className={`relative w-full overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors disabled:cursor-default ${
+                              className={`relative w-full overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ui-focus-ring disabled:cursor-default ${
                                 opt.voted_by_me
                                   ? isOwn
                                     ? "border-white/60 bg-white/15"
                                     : "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10"
                                   : isOwn
                                     ? "border-white/20 hover:bg-white/10"
-                                    : "border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]"
+                                    : "border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
                               }`}
                             >
                               <div
@@ -1093,13 +1074,13 @@ export const MessageBubble = memo(function MessageBubble({
                                   {opt.voted_by_me && <Check className="w-3.5 h-3.5 shrink-0" />}
                                   <span className="truncate">{opt.label}</span>
                                 </span>
-                                <span className="shrink-0 text-[11px] tabular-nums opacity-85">
+                                <span className="shrink-0 text-xs tabular-nums opacity-85">
                                   {opt.vote_count} ({pct}%)
                                 </span>
                               </div>
                             </button>
                             {voterNames && (
-                              <p className="px-1 text-[10px] opacity-75 truncate" title={voterNames}>
+                              <p className="px-1 text-xs opacity-75 truncate" title={voterNames}>
                                 {voterNames}
                               </p>
                             )}
@@ -1108,7 +1089,7 @@ export const MessageBubble = memo(function MessageBubble({
                       })}
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-1 text-[10px] opacity-80">
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs tabular-nums opacity-80">
                       <span>
                         {poll.total_voters} {poll.total_voters === 1 ? "voter" : "voters"}
                         {poll.is_closed && poll.closed_by_display_name
@@ -1131,7 +1112,7 @@ export const MessageBubble = memo(function MessageBubble({
                               setBusy(false);
                             }
                           }}
-                          className="font-semibold underline hover:opacity-100 disabled:opacity-50"
+                          className="min-h-7 px-1.5 rounded font-semibold underline hover:opacity-100 disabled:opacity-50 ui-focus-ring motion-safe:active:scale-[0.97]"
                         >
                           Close Poll
                         </button>
@@ -1146,13 +1127,13 @@ export const MessageBubble = memo(function MessageBubble({
                     className={`mt-1.5 rounded-xl border px-3 py-2.5 max-w-xs ${
                       isOwn
                         ? "border-white/25 bg-black/20 text-white"
-                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
                     }`}
                   >
                     <div className="flex items-center gap-2.5">
                       <div
                         className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                          isOwn ? "bg-white/15" : "bg-[var(--bg-surface)] border border-[var(--border-hairline)]"
+                          isOwn ? "bg-white/15" : "bg-[var(--bg-surface)] border border-[var(--border-default)]"
                         }`}
                       >
                         <FileText className="w-4 h-4" />
@@ -1161,13 +1142,17 @@ export const MessageBubble = memo(function MessageBubble({
                         <div className="text-xs font-medium truncate" title={message.attachment.file_name}>
                           {message.attachment.file_name}
                         </div>
-                        <div className="flex items-center gap-1.5 mt-0.5 text-[10px] opacity-80">
-                          <span className="px-1.5 py-0.2 rounded bg-black/15 font-mono uppercase">
+                        <div className="flex items-center gap-1.5 mt-0.5 text-xs tabular-nums opacity-85">
+                          <span className="px-1.5 py-0.5 rounded bg-black/15 font-mono text-[0.6875rem] uppercase">
                             {getAttachmentExtensionBadge(message.attachment.file_name)}
                           </span>
                           <span>{formatAttachmentSize(message.attachment.size_bytes)}</span>
                           {message.attachment.is_executable && (
-                            <span className="inline-flex items-center gap-0.5 text-[#F59E0B] font-semibold">
+                            <span
+                              className={`inline-flex items-center gap-0.5 font-semibold ${
+                                isOwn ? "text-[var(--status-warning-on-bubble)]" : "text-[var(--status-warning-text)]"
+                              }`}
+                            >
                               <AlertTriangle className="w-3 h-3" />
                               Executable
                             </span>
@@ -1193,10 +1178,10 @@ export const MessageBubble = memo(function MessageBubble({
                             setSavingFile(false);
                           }
                         }}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors disabled:opacity-50 ${
+                        className={`px-2.5 py-1.5 min-h-7 rounded-lg text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-all ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-50 ${
                           isOwn
                             ? "bg-white/20 hover:bg-white/30 text-white"
-                            : "bg-[var(--accent-primary)] hover:opacity-90 text-white"
+                            : "bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white"
                         }`}
                         title="Save encrypted file to disk"
                       >
@@ -1205,8 +1190,12 @@ export const MessageBubble = memo(function MessageBubble({
                       </button>
                     </div>
                     {confirmExecSave && (
-                      <div className="mt-2 pt-2 border-t border-white/15 text-[11px] flex flex-col gap-1.5">
-                        <span className="text-[#F59E0B] font-medium">
+                      <div className="mt-2 pt-2 border-t border-white/15 text-xs flex flex-col gap-1.5">
+                        <span
+                          className={`font-medium ${
+                            isOwn ? "text-[var(--status-warning-on-bubble)]" : "text-[var(--status-warning-text)]"
+                          }`}
+                        >
                           Executable file ({message.attachment.file_name}). Only save files from trusted senders.
                         </span>
                         <div className="flex items-center gap-2">
@@ -1224,14 +1213,14 @@ export const MessageBubble = memo(function MessageBubble({
                                 setSavingFile(false);
                               }
                             }}
-                            className="px-2 py-1 rounded bg-[#F59E0B] text-[#1A1A1A] font-semibold hover:opacity-90"
+                            className="px-2.5 py-1 min-h-7 rounded-lg bg-[var(--status-warning)] text-[#111322] font-semibold hover:opacity-90 ui-focus-ring motion-safe:active:scale-[0.97]"
                           >
                             Confirm Save
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmExecSave(false)}
-                            className="px-2 py-1 rounded bg-black/20 hover:bg-black/30"
+                            className="px-2.5 py-1 min-h-7 rounded-lg bg-black/20 hover:bg-black/30 ui-focus-ring motion-safe:active:scale-[0.97]"
                           >
                             Cancel
                           </button>
@@ -1239,7 +1228,13 @@ export const MessageBubble = memo(function MessageBubble({
                       </div>
                     )}
                     {fileSaveError && (
-                      <div className="mt-1.5 text-[11px] text-[#EF4444]">{fileSaveError}</div>
+                      <div
+                        className={`mt-1.5 text-xs ${
+                          isOwn ? "text-[var(--status-alert-on-bubble)]" : "text-[var(--status-alert-text)]"
+                        }`}
+                      >
+                        {fileSaveError}
+                      </div>
                     )}
                   </div>
                 ) : (
@@ -1255,67 +1250,6 @@ export const MessageBubble = memo(function MessageBubble({
             </>
           )}
         </div>
-
-        {!isOwn && (
-          <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex items-center gap-1 transition-opacity mb-1 shrink-0">
-            {onToggleReaction && (
-              <button
-                ref={reactionTriggerRef}
-                type="button"
-                onClick={() => {
-                  setShowAllReactions(false);
-                  setReactionPickerOpen((v) => !v);
-                }}
-                disabled={busy}
-                aria-label="Add reaction"
-                className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
-                title="React"
-              >
-                <SmilePlus className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onReply(message)}
-              disabled={busy}
-              aria-label="Reply to message"
-              className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              title="Reply"
-            >
-              <Reply className="w-3.5 h-3.5" />
-            </button>
-            {copyText && (
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
-                disabled={busy}
-                aria-label="Copy message text"
-                className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                title={copied ? "Copied!" : "Copy text"}
-              >
-                {copied ? (
-                  <Check className="w-3.5 h-3.5 text-[#10B981]" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void onTogglePin(message)}
-              disabled={busy}
-              aria-label={message.is_pinned ? "Unpin message" : "Pin message"}
-              className="p-1 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
-              title={message.is_pinned ? "Unpin message" : "Pin message"}
-            >
-              {message.is_pinned ? (
-                <PinOff className="w-3.5 h-3.5" />
-              ) : (
-                <Pin className="w-3.5 h-3.5" />
-              )}
-            </button>
-          </div>
-        )}
       </div>
 
       {reactionPickerOpen &&
@@ -1343,7 +1277,7 @@ export const MessageBubble = memo(function MessageBubble({
                 />
               </Suspense>
             ) : (
-              <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-lg max-w-xs">
+              <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-1.5 shadow-[var(--shadow-elevated)] max-w-xs">
                 {resolveQuickReactionEmojis(quickReactionEmojis).map((emoji) => (
                   <button
                     key={emoji}
@@ -1353,7 +1287,7 @@ export const MessageBubble = memo(function MessageBubble({
                       void onToggleReaction(message.id, emoji);
                     }}
                     aria-label={`React with ${emoji}`}
-                    className="w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] flex items-center justify-center text-sm transition-colors"
+                    className="ui-icon-btn-sm text-sm"
                   >
                     {emoji}
                   </button>
@@ -1362,7 +1296,7 @@ export const MessageBubble = memo(function MessageBubble({
                   type="button"
                   onClick={() => setShowAllReactions(true)}
                   aria-label="More reactions"
-                  className="px-2 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="px-2 min-h-7 rounded-lg text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97]"
                 >
                   More
                 </button>
@@ -1375,7 +1309,7 @@ export const MessageBubble = memo(function MessageBubble({
                     }}
                     aria-label="Customize quick reactions"
                     title="Customize quick reactions"
-                    className="px-1.5 h-7 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="px-2 min-h-7 rounded-lg text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97]"
                   >
                     Edit
                   </button>
@@ -1405,10 +1339,10 @@ export const MessageBubble = memo(function MessageBubble({
                   aria-pressed={r.reacted_by_me}
                   aria-label={reactorText ? `${r.emoji} ${r.count}: ${reactorText}` : `${r.emoji} ${r.count}`}
                   title={reactorText || undefined}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs border transition-colors ${
+                  className={`inline-flex items-center gap-1 px-2 min-h-7 rounded-full text-xs border transition-all ui-focus-ring motion-safe:active:scale-[0.97] ${
                     r.reacted_by_me
                       ? "bg-[var(--accent-primary)]/18 border-[var(--accent-primary)]/60 text-[var(--accent-text)] font-medium"
-                      : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      : "bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
                   <span>{r.emoji}</span>
@@ -1417,7 +1351,7 @@ export const MessageBubble = memo(function MessageBubble({
                 {reactorText && (
                   <div
                     role="tooltip"
-                    className="pointer-events-none hidden group-hover:block group-focus-within:block absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-30 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] shadow-lg"
+                    className="pointer-events-none hidden group-hover:block group-focus-within:block absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-30 whitespace-nowrap rounded-lg border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] px-2 py-1 text-xs text-[var(--text-primary)] shadow-[var(--shadow-elevated)]"
                   >
                     {reactorText}
                   </div>
@@ -1438,10 +1372,14 @@ export const MessageBubble = memo(function MessageBubble({
         message.pending ||
         message.outboxStatus) && (
         <div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] ${!isOwn ? "ml-9" : ""}`}>
-          {!isGroupedWithNext && <span title={fullTimestamp}>{timestampDisplay}</span>}
+          {!isGroupedWithNext && (
+            <span className="tabular-nums" title={fullTimestamp}>
+              {timestampDisplay}
+            </span>
+          )}
           {expiryLabel && (
             <span
-              className="inline-flex items-center gap-1 text-amber-500"
+              className="inline-flex items-center gap-1 text-[var(--status-warning-text)] tabular-nums"
               title={`Expires at ${message.expires_at}`}
             >
               <Timer className="w-3 h-3" />
@@ -1460,7 +1398,7 @@ export const MessageBubble = memo(function MessageBubble({
           {message.outboxStatus === "queued" && <span className="italic opacity-80">Queued (offline)</span>}
           {message.outboxStatus === "sending" && <span className="italic opacity-80">Sending...</span>}
           {message.outboxStatus === "failed" && (
-            <span className="inline-flex items-center gap-1.5 text-[#EF4444]">
+            <span className="inline-flex items-center gap-1.5 text-[var(--status-alert-text)]">
               <span className="font-medium">
                 Failed{message.outboxError ? `: ${message.outboxError}` : ""}
               </span>
@@ -1468,7 +1406,7 @@ export const MessageBubble = memo(function MessageBubble({
                 <button
                   type="button"
                   onClick={() => onRetryOutbox(message.id)}
-                  className="px-1.5 py-0.5 rounded bg-[#EF4444]/15 hover:bg-[#EF4444]/25 font-semibold"
+                  className="min-h-7 px-2 py-0.5 rounded bg-[var(--status-alert)]/15 hover:bg-[var(--status-alert)]/25 font-semibold motion-safe:active:scale-[0.97] ui-focus-ring"
                 >
                   Retry
                 </button>
@@ -1477,7 +1415,7 @@ export const MessageBubble = memo(function MessageBubble({
                 <button
                   type="button"
                   onClick={() => onCancelOutbox(message.id)}
-                  className="px-1.5 py-0.5 rounded bg-black/10 hover:bg-black/20 text-[var(--text-muted)]"
+                  className="min-h-7 px-2 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--bg-hover-strong)] text-[var(--text-muted)] hover:text-[var(--text-primary)] motion-safe:active:scale-[0.97] ui-focus-ring"
                 >
                   Cancel
                 </button>
@@ -1493,7 +1431,7 @@ export const MessageBubble = memo(function MessageBubble({
             </span>
           )}
           {mentionsMe && (
-            <span className="inline-flex items-center gap-1 text-[#F59E0B] font-medium">
+            <span className="inline-flex items-center gap-1 text-[var(--status-warning-text)] font-medium">
               <AtSign className="w-3 h-3" />
               {directlyMentioned ? "Mentioned you" : "Mentioned everyone"}
             </span>
@@ -1531,7 +1469,7 @@ export const MessageBubble = memo(function MessageBubble({
                 ) : (
                   <span
                     key={s.user_id}
-                    className="w-4 h-4 rounded-full bg-[var(--accent-primary)]/80 text-white text-[10px] font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
+                    className="w-4 h-4 rounded-full bg-[var(--accent-primary)]/80 text-white text-[0.625rem] font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
                   >
                     {seenName.slice(0, 1).toUpperCase()}
                   </span>

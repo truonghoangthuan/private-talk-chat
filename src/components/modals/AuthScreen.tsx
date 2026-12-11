@@ -31,16 +31,16 @@ const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
 // Score 0 ("Too short") is never rendered by the meter (see password.length
 // check at the call site), so these maps only need to cover 1-4.
 const PASSWORD_STRENGTH_BAR_COLOR: Record<1 | 2 | 3 | 4, string> = {
-  1: "bg-[#EF4444]",
-  2: "bg-[#F59E0B]",
+  1: "bg-[var(--status-alert)]",
+  2: "bg-[var(--status-warning)]",
   3: "bg-[var(--accent-primary)]",
-  4: "bg-[#10B981]",
+  4: "bg-[var(--status-online)]",
 };
 const PASSWORD_STRENGTH_TEXT_COLOR: Record<1 | 2 | 3 | 4, string> = {
-  1: "text-[#EF4444]",
-  2: "text-[#F59E0B]",
+  1: "text-[var(--status-alert-text)]",
+  2: "text-[var(--status-warning-text)]",
   3: "text-[var(--accent-text)]",
-  4: "text-[#10B981]",
+  4: "text-[var(--status-online-text)]",
 };
 
 export function AuthScreen({
@@ -108,7 +108,7 @@ export function AuthScreen({
 
   return (
     <div className="h-full w-full overflow-y-auto flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-4">
-      <div className="w-full max-w-sm rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-7 shadow-2xl">
+      <div className="w-full max-w-sm rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-elevated)]">
         <div className="flex items-center gap-3 mb-6">
           <img
             src={appIcon}
@@ -116,21 +116,21 @@ export function AuthScreen({
             className="w-10 h-10 rounded-xl object-cover shadow-sm"
           />
           <div>
-            <h1 className="text-[22px] font-semibold tracking-tight">Zahoo</h1>
+            <h1 className="text-[1.375rem] leading-7 font-semibold tracking-tight">Zahoo</h1>
             <p className="text-xs text-[var(--text-muted)]">
               Zero-knowledge Windows encrypted chat
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] mb-5">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-default)] mb-5">
           <button
             type="button"
             onClick={() => {
               setMode("login");
               setError(null);
             }}
-            className={`py-1.5 text-xs font-medium rounded-lg transition-colors ${
+            className={`py-1.5 min-h-8 text-xs font-medium rounded-lg transition-colors ui-focus-ring ${
               mode === "login"
                 ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -144,7 +144,7 @@ export function AuthScreen({
               setMode("register");
               setError(null);
             }}
-            className={`py-1.5 text-xs font-medium rounded-lg transition-colors ${
+            className={`py-1.5 min-h-8 text-xs font-medium rounded-lg transition-colors ui-focus-ring ${
               mode === "register"
                 ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -165,7 +165,7 @@ export function AuthScreen({
               onChange={(e) => setUsername(e.target.value)}
               placeholder="alice_vance"
               autoFocus
-              className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+              className="ui-input w-full px-3 py-2 text-sm"
             />
           </div>
 
@@ -179,7 +179,7 @@ export function AuthScreen({
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="Alice Vance"
-                className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input w-full px-3 py-2 text-sm"
               />
             </div>
           )}
@@ -194,7 +194,7 @@ export function AuthScreen({
                 value={recoveryKey}
                 onChange={(e) => setRecoveryKey(e.target.value)}
                 placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
-                className="w-full px-3 py-2 font-mono text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input w-full px-3 py-2 font-mono text-xs"
               />
             </div>
           )}
@@ -209,15 +209,14 @@ export function AuthScreen({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"
-                className="w-full px-3 py-2 pr-10 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input w-full px-3 py-2 pr-10 text-sm"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
-                className="absolute inset-y-0 right-0 flex items-center px-3 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                className="ui-icon-btn-sm absolute right-1.5 top-1/2 -translate-y-1/2"
                 title={passwordVisibilityLabel}
                 aria-label={passwordVisibilityLabel}
-                tabIndex={-1}
               >
                 {showPassword ? (
                   <EyeOff className="w-3.5 h-3.5" />
@@ -235,13 +234,13 @@ export function AuthScreen({
                       className={`h-1 flex-1 rounded-full transition-colors ${
                         segment <= passwordStrength.score
                           ? PASSWORD_STRENGTH_BAR_COLOR[passwordStrength.score as 1 | 2 | 3 | 4]
-                          : "bg-[var(--border-hairline)]"
+                          : "bg-[var(--border-default)]"
                       }`}
                     />
                   ))}
                 </div>
                 <p
-                  className={`mt-1 text-[11px] font-medium ${PASSWORD_STRENGTH_TEXT_COLOR[passwordStrength.score as 1 | 2 | 3 | 4]}`}
+                  className={`mt-1 text-xs font-medium ${PASSWORD_STRENGTH_TEXT_COLOR[passwordStrength.score as 1 | 2 | 3 | 4]}`}
                 >
                   {passwordStrength.label}
                 </p>
@@ -250,7 +249,7 @@ export function AuthScreen({
           </div>
 
           {error && (
-            <div className="p-2.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444]">
+            <div className="p-2.5 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)]">
               {error}
             </div>
           )}
@@ -258,7 +257,7 @@ export function AuthScreen({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-2.5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/90 text-white text-sm font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+            className="ui-btn-primary w-full !py-2.5 text-sm"
           >
             <Lock className="w-4 h-4" />
             {submitting
@@ -276,15 +275,15 @@ export function AuthScreen({
                 setMode((m) => (m === "recover" ? "login" : "recover"));
                 setError(null);
               }}
-              className="w-full text-center text-xs text-[var(--accent-text)] hover:underline"
+              className="w-full min-h-7 py-1 text-center text-xs text-[var(--accent-text)] hover:underline ui-focus-ring rounded-lg"
             >
               {mode === "recover" ? "Back to Sign In" : "Recover with Recovery Key"}
             </button>
           )}
         </form>
 
-        <div className="mt-5 pt-4 border-t border-[var(--border-hairline)] space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+        <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs tabular-nums text-[var(--text-muted)]">
             <span>
               v{updateStatus.current_version}
               {updateStatus.phase === "up_to_date" && " • Up to date"}
@@ -305,7 +304,7 @@ export function AuthScreen({
                   updateStatus.phase === "downloading" ||
                   updateStatus.phase === "installing"
                 }
-                className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] disabled:opacity-50"
+                className="inline-flex items-center gap-1 min-h-7 hover:text-[var(--text-primary)] disabled:opacity-50 ui-focus-ring rounded-md px-1.5 py-0.5"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${
@@ -318,7 +317,7 @@ export function AuthScreen({
                 <button
                   type="button"
                   onClick={onInstallUpdate}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--accent-primary)] text-white font-medium hover:bg-[var(--accent-primary)]/90"
+                  className="ui-btn-primary !min-h-7 !px-2.5 !py-0.5 text-xs"
                 >
                   <Download className="w-3 h-3" />
                   Update
@@ -337,7 +336,7 @@ export function AuthScreen({
           )}
 
           {updateStatus.phase === "verification_failed" && (
-            <div className="p-2 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444] flex items-start gap-1.5">
+            <div className="p-2 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)] flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
                 Update verification failed; installation blocked.
@@ -346,7 +345,7 @@ export function AuthScreen({
           )}
 
           {updateStatus.phase === "error" && updateStatus.error_message && (
-            <div className="p-2 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444]">
+            <div className="p-2 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)]">
               {updateStatus.error_message}
             </div>
           )}

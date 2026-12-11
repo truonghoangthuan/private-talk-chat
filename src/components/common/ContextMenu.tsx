@@ -102,7 +102,7 @@ export function ContextMenu({
       role="menu"
       aria-label={ariaLabel}
       style={{ left: pos.left, top: pos.top }}
-      className="fixed z-50 min-w-44 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-1 shadow-xl animate-scale-in"
+      className="fixed z-50 min-w-44 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-1 shadow-[var(--shadow-elevated)] animate-scale-in"
     >
       {items.map((item) => (
         <button
@@ -114,11 +114,11 @@ export function ContextMenu({
             onClose();
             item.onSelect();
           }}
-          className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-left transition-colors disabled:opacity-40 ${
+          className={`ui-focus-ring-inset w-full min-h-8 flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-left transition-colors disabled:opacity-40 ${
             item.danger
-              ? "text-[var(--status-alert)] hover:bg-[var(--status-alert)]/10 focus-visible:bg-[var(--status-alert)]/10"
+              ? "text-[var(--status-alert-text)] hover:bg-[var(--status-alert)]/10 focus-visible:bg-[var(--status-alert)]/10"
               : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:bg-[var(--bg-hover)]"
-          } focus:outline-none`}
+          }`}
         >
           {item.icon && <span className="shrink-0">{item.icon}</span>}
           <span className="truncate">{item.label}</span>

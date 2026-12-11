@@ -50,7 +50,7 @@ export function EmojiPickerPopover({
           onClose?.();
         }
       }}
-      className={`w-72 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-xl p-2 space-y-2 ${
+      className={`w-72 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] p-2 space-y-2 ${
         align === "right" ? "right-0" : "left-0"
       }`}
     >
@@ -63,14 +63,14 @@ export function EmojiPickerPopover({
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search emoji..."
           aria-label="Search emoji"
-          className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+          className="ui-input w-full pl-8 pr-8 py-1.5 text-xs"
         />
         {query && (
           <button
             type="button"
             onClick={() => setQuery("")}
             aria-label="Clear emoji search"
-            className="absolute right-2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            className="ui-icon-btn-sm absolute right-1"
           >
             <X className="w-3 h-3" />
           </button>
@@ -81,7 +81,7 @@ export function EmojiPickerPopover({
         <button
           type="button"
           onClick={() => setCategory("All")}
-          className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors ${
+          className={`ui-focus-ring shrink-0 min-h-7 px-2 py-0.5 rounded-md text-xs font-medium transition-colors ${
             category === "All"
               ? "bg-[var(--accent-primary)]/15 text-[var(--accent-text)]"
               : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
@@ -94,7 +94,7 @@ export function EmojiPickerPopover({
             key={cat}
             type="button"
             onClick={() => setCategory(cat)}
-            className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors ${
+            className={`ui-focus-ring shrink-0 min-h-7 px-2 py-0.5 rounded-md text-xs font-medium transition-colors ${
               category === cat
                 ? "bg-[var(--accent-primary)]/15 text-[var(--accent-text)]"
                 : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
@@ -107,7 +107,7 @@ export function EmojiPickerPopover({
 
       {!query && category === "All" && recentEmojis.length > 0 && (
         <div className="space-y-1">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] px-1">
+          <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] px-1">
             Recent
           </div>
           <div className="w-full grid grid-cols-8 gap-0.5">
@@ -116,7 +116,7 @@ export function EmojiPickerPopover({
                 key={`recent-${emoji}`}
                 type="button"
                 onClick={() => handlePick(emoji)}
-                className="w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                className="ui-focus-ring w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
                 title={emoji}
               >
                 {emoji}
@@ -138,7 +138,7 @@ export function EmojiPickerPopover({
                 key={entry.emoji}
                 type="button"
                 onClick={() => handlePick(entry.emoji)}
-                className="w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                className="ui-focus-ring w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
                 title={entry.name}
                 aria-label={entry.name}
               >

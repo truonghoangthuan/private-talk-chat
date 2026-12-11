@@ -131,7 +131,7 @@ describe("GroupManageDrawer", () => {
       />
     );
     expect(exact100Html).toContain("<span>100/100</span>");
-    expect(exact100Html).not.toContain('<span class="text-[#EF4444] font-semibold">100/100</span>');
+    expect(exact100Html).not.toContain('<span class="text-[var(--status-alert-text)] font-semibold">100/100</span>');
     expect(exact100Html).not.toContain("maxLength");
 
     const legacy120Topic = "A".repeat(120);
@@ -151,6 +151,6 @@ describe("GroupManageDrawer", () => {
       />
     );
     expect(legacyHtml).toContain(legacy120Topic);
-    expect(legacyHtml).toContain('<span class="text-[#EF4444] font-semibold">120/100</span>');
+    expect(legacyHtml).toContain('<span class="text-[var(--status-alert-text)] font-semibold">120/100</span>');
   });
 });

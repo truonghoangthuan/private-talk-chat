@@ -122,6 +122,7 @@ const COMPOSER_SEND_SHORTCUT_STORAGE_KEY = "bloop:composer-send-shortcut";
 const APP_ZOOM_STORAGE_KEY = "bloop:app-zoom-level";
 const VAULT_INSPECTOR_STORAGE_KEY = "bloop:vault-inspector-open";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "bloop:sidebar-collapsed";
+const COMPOSER_FORMATTING_OPEN_STORAGE_KEY = "bloop:composer-formatting-open";
 
 export type ClockFormatPreference = "12h" | "24h";
 export type ComposerSendShortcut = "enter" | "ctrl_enter";
@@ -285,6 +286,24 @@ export function saveSidebarCollapsed(collapsed: boolean): void {
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? "true" : "false");
+  } catch {
+    // Storage unavailable or full; preference just won't persist this session.
+  }
+}
+
+export function loadComposerFormattingOpen(): boolean {
+  if (typeof localStorage === "undefined") return false;
+  try {
+    return localStorage.getItem(COMPOSER_FORMATTING_OPEN_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveComposerFormattingOpen(open: boolean): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(COMPOSER_FORMATTING_OPEN_STORAGE_KEY, open ? "true" : "false");
   } catch {
     // Storage unavailable or full; preference just won't persist this session.
   }

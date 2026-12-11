@@ -122,7 +122,7 @@ function LeaderboardAvatar({
   return (
     <span
       aria-hidden="true"
-      className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[10px] font-semibold flex items-center justify-center shrink-0"
+      className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[0.6875rem] font-semibold flex items-center justify-center shrink-0"
     >
       {getInitials(displayName)}
     </span>
@@ -419,24 +419,24 @@ export function VaultInspector({
   const content = (
     <aside
       aria-label="Vault Inspector"
-      className="w-80 shrink-0 h-full border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-col overflow-hidden"
+      className="w-80 shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col overflow-hidden"
     >
-      <div className="h-14 shrink-0 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between">
+      <div className="h-14 shrink-0 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
         <div className="flex items-center gap-2 min-w-0">
           <ShieldCheck className="w-4 h-4 shrink-0 text-[var(--accent-text)]" />
-          <h3 className="text-sm font-semibold truncate">Vault Inspector</h3>
+          <h3 className="text-[0.9375rem] leading-5 font-semibold truncate">Vault Inspector</h3>
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close Vault Inspector"
-          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="ui-icon-btn"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+      <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
         {conversation.is_group && (conversation.avatar_url || conversation.topic) && (
           <section className="p-4 flex items-center gap-3">
             {conversation.avatar_url ? (
@@ -444,7 +444,7 @@ export function VaultInspector({
                 src={conversation.avatar_url}
                 alt={conversation.name ?? "Group avatar"}
                 decoding="async"
-                className="w-10 h-10 rounded-full object-cover shrink-0 border border-[var(--border-hairline)]"
+                className="w-10 h-10 rounded-full object-cover shrink-0 border border-[var(--border-default)]"
               />
             ) : (
               <div className="w-10 h-10 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex items-center justify-center shrink-0">
@@ -452,11 +452,11 @@ export function VaultInspector({
               </div>
             )}
             <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">
+              <div className="text-[0.84375rem] leading-5 font-semibold truncate">
                 {conversation.name || "Untitled Group"}
               </div>
               {conversation.topic && (
-                <p className="text-[11px] text-[var(--text-muted)] line-clamp-2 mt-0.5">
+                <p className="text-xs text-[var(--text-muted)] line-clamp-2 mt-0.5">
                   {conversation.topic}
                 </p>
               )}
@@ -472,7 +472,7 @@ export function VaultInspector({
                   <Timer className="w-3.5 h-3.5" />
                   Disappearing messages
                 </h4>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   Applies to newly sent messages only
                 </p>
               </div>
@@ -499,7 +499,7 @@ export function VaultInspector({
                       setTimerBusy(false);
                     }
                   }}
-                  className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)] disabled:opacity-50"
+                  className="ui-input px-2 py-1 text-xs font-medium disabled:opacity-50"
                 >
                   <option value="off">Off</option>
                   <option value="3600">1 hour</option>
@@ -513,12 +513,12 @@ export function VaultInspector({
               )}
             </div>
             {conversation.is_group && conversation.host_id !== currentUserId && (
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-xs text-[var(--text-muted)]">
                 Only the group host can change disappearing messages.
               </p>
             )}
             {timerError && (
-              <p className="text-[11px] text-[#EF4444]" role="alert">
+              <p className="text-xs text-[var(--status-alert-text)]" role="alert">
                 {timerError}
               </p>
             )}
@@ -533,7 +533,7 @@ export function VaultInspector({
                   <ImageIcon className="w-3.5 h-3.5" />
                   Chat background
                 </h4>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   End-to-end encrypted for this chat
                 </p>
               </div>
@@ -542,7 +542,7 @@ export function VaultInspector({
                   src={conversation.background_url}
                   alt="Current chat background preview"
                   decoding="async"
-                  className="w-14 h-9 rounded-lg object-cover shrink-0 border border-[var(--border-hairline)]"
+                  className="w-14 h-9 rounded-lg object-cover shrink-0 border border-[var(--border-default)]"
                 />
               )}
             </div>
@@ -563,7 +563,7 @@ export function VaultInspector({
                     setBgBusy(false);
                   }
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors"
+                className="ui-btn-secondary px-2.5 py-1.5 text-xs"
               >
                 {conversation.background_url ? "Change background" : "Set background"}
               </button>
@@ -582,14 +582,14 @@ export function VaultInspector({
                       setBgBusy(false);
                     }
                   }}
-                  className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors"
+                  className="ui-btn-secondary px-2.5 py-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   Reset
                 </button>
               )}
             </div>
             {bgError && (
-              <p className="text-[11px] text-[#EF4444]" role="alert">
+              <p className="text-xs text-[var(--status-alert-text)]" role="alert">
                 {bgError}
               </p>
             )}
@@ -603,7 +603,7 @@ export function VaultInspector({
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Quick-send emoji
                 </h4>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   Empty-composer send button for this chat
                 </p>
               </div>
@@ -613,7 +613,7 @@ export function VaultInspector({
                   disabled={quickSendBusy}
                   onClick={() => setQuickSendPickerOpen((v) => !v)}
                   aria-label={`Change quick-send emoji (${quickSendEmoji})`}
-                  className="px-2.5 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-sm hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  className="ui-btn-secondary px-2.5 py-1 text-sm"
                 >
                   {quickSendEmoji}
                 </button>
@@ -630,7 +630,7 @@ export function VaultInspector({
                         setQuickSendBusy(false);
                       }
                     }}
-                    className="px-2 py-1 rounded-lg border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                    className="ui-btn-secondary px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   >
                     Reset to 👍
                   </button>
@@ -666,7 +666,7 @@ export function VaultInspector({
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Alerts
                 </h4>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)] tabular-nums">
                   {timedMute
                     ? `Muted (${formatTimedMuteRemaining(timedMute.muted_until) ?? "expiring"} left)`
                     : "Per-chat notification policy"}
@@ -676,7 +676,7 @@ export function VaultInspector({
                 aria-label="Conversation alert mode"
                 value={alertMode}
                 onChange={(e) => onChangeAlertMode(e.target.value as ConversationAlertMode)}
-                className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input px-2 py-1 text-xs font-medium"
               >
                 <option value="all">All Messages</option>
                 <option value="mentions_only">Mentions Only</option>
@@ -690,7 +690,7 @@ export function VaultInspector({
                     key={hrs}
                     type="button"
                     onClick={() => onSetTimedMute(hrs)}
-                    className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="ui-btn-secondary !min-h-7 px-2 py-0.5 text-xs tabular-nums text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   >
                     Mute {hrs}h
                   </button>
@@ -702,7 +702,7 @@ export function VaultInspector({
         {/* Shared Media / Files / Links */}
         <section className="p-4 space-y-2.5">
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5 tabular-nums">
               {sharedTab === "media" ? (
                 <>
                   <ImageIcon className="w-3.5 h-3.5" />
@@ -724,7 +724,7 @@ export function VaultInspector({
               <button
                 type="button"
                 onClick={() => setShowAllMedia((v) => !v)}
-                className="text-xs font-medium text-[var(--accent-text)] hover:underline"
+                className="ui-focus-ring inline-flex items-center min-h-7 px-1.5 rounded text-xs font-medium text-[var(--accent-text)] hover:underline tabular-nums"
               >
                 {showAllMedia ? "Show less" : `Show all (${mergedMediaItems.length})`}
               </button>
@@ -734,7 +734,7 @@ export function VaultInspector({
           <div
             role="tablist"
             aria-label="Shared items"
-            className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-canvas)] p-1 border border-[var(--border-hairline)]"
+            className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-canvas)] p-1 border border-[var(--border-default)]"
           >
             {(
               [
@@ -752,7 +752,7 @@ export function VaultInspector({
                   setSharedTab(tab.id);
                   setSharedActionError(null);
                 }}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                className={`ui-focus-ring min-h-7 px-2 py-1 rounded-md text-xs font-medium tabular-nums transition-colors ${
                   sharedTab === tab.id
                     ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -764,7 +764,7 @@ export function VaultInspector({
           </div>
 
           {sharedActionError && (
-            <p className="text-[11px] text-[#EF4444]" role="alert">
+            <p className="text-xs text-[var(--status-alert-text)]" role="alert">
               {sharedActionError}
             </p>
           )}
@@ -791,7 +791,7 @@ export function VaultInspector({
                         }
                       }}
                       title={isSpoiler ? formatSpoilerMediaLabel(item.kind) : item.file_name}
-                      className="relative aspect-square rounded-lg overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] hover:border-[var(--accent-primary)] transition-colors group"
+                      className="ui-focus-ring relative aspect-square rounded-lg overflow-hidden border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] hover:border-[var(--accent-primary)] transition-colors group"
                     >
                       {isVideo ? (
                         <div
@@ -800,7 +800,7 @@ export function VaultInspector({
                           }`}
                         >
                           <Film className="w-5 h-5 text-[var(--accent-text)]" />
-                          <span className="text-[10px] px-1 truncate max-w-full">
+                          <span className="text-xs px-1 truncate max-w-full">
                             {isSpoiler ? formatSpoilerMediaLabel(item.kind) : item.file_name}
                           </span>
                         </div>
@@ -818,7 +818,7 @@ export function VaultInspector({
                         />
                       )}
                       {isSpoiler && (
-                        <span className="absolute inset-0 flex items-center justify-center text-[10px] font-semibold text-white bg-black/30">
+                        <span className="absolute inset-0 flex items-center justify-center text-xs font-semibold text-white bg-black/30">
                           Spoiler
                         </span>
                       )}
@@ -843,18 +843,18 @@ export function VaultInspector({
                   return (
                     <li
                       key={item.message_id}
-                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2 text-xs space-y-1.5"
+                      className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-2 text-xs space-y-1.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[10px] font-bold text-[var(--accent-text)] shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[0.6875rem] font-bold text-[var(--accent-text)] shrink-0">
                             {ext.slice(0, 4)}
                           </span>
                           <div className="min-w-0">
                             <p className="truncate font-medium text-[var(--text-primary)]">
                               {item.file_name}
                             </p>
-                            <p className="text-[10px] text-[var(--text-muted)]">
+                            <p className="text-xs text-[var(--text-muted)] tabular-nums">
                               {formatFileSize(item.size_bytes)} ·{" "}
                               {resolveUserDisplayName(
                                 item.sender_id,
@@ -876,14 +876,14 @@ export function VaultInspector({
                             }
                           }}
                           aria-label={`Save ${item.file_name}`}
-                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-hairline)] hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-hover)] text-[11px] font-medium"
+                          className="ui-btn-secondary !min-h-7 shrink-0 gap-1 px-2 py-1 text-xs hover:border-[var(--accent-primary)]/50"
                         >
                           <Download className="w-3 h-3" />
                           Save
                         </button>
                       </div>
                       {confirmingExec && (
-                        <div className="flex items-center justify-between gap-2 rounded-md bg-[#F59E0B]/10 border border-[#F59E0B]/30 px-2 py-1 text-[11px] text-[#F59E0B]">
+                        <div className="flex items-center justify-between gap-2 rounded-md bg-[var(--status-warning)]/10 border border-[var(--status-warning)]/30 px-2 py-1 text-xs text-[var(--status-warning-text)]">
                           <span className="flex items-center gap-1">
                             <AlertTriangle className="w-3 h-3 shrink-0" />
                             Executable file. Save anyway?
@@ -892,14 +892,14 @@ export function VaultInspector({
                             <button
                               type="button"
                               onClick={() => void handleSaveSharedFile(item)}
-                              className="px-1.5 py-0.5 rounded bg-[#F59E0B] text-white font-medium"
+                              className="ui-focus-ring min-h-7 px-2 py-0.5 rounded bg-[var(--status-warning)] text-[#111322] font-semibold"
                             >
                               Confirm Save
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmExecFileId(null)}
-                              className="px-1.5 py-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              className="ui-btn-ghost !min-h-7 px-1.5 py-0.5 text-xs"
                             >
                               Cancel
                             </button>
@@ -922,19 +922,19 @@ export function VaultInspector({
                 {mergedLinkItems.map((item) => (
                   <li
                     key={`${item.message_id}:${item.url}`}
-                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2 text-xs space-y-1"
+                    className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-2 text-xs space-y-1"
                   >
                     <a
                       href={item.url}
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => handleExternalLinkClick(e, item.url)}
-                      className="flex items-center gap-1.5 font-medium text-[var(--accent-text)] hover:underline break-all"
+                      className="ui-focus-ring flex items-center gap-1.5 font-medium text-[var(--accent-text)] hover:underline break-all rounded"
                     >
                       <ExternalLink className="w-3 h-3 shrink-0" />
                       <span className="truncate">{item.url}</span>
                     </a>
-                    <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                    <div className="flex items-center justify-between text-xs text-[var(--text-muted)] tabular-nums">
                       <span>
                         {resolveUserDisplayName(
                           item.sender_id,
@@ -946,7 +946,7 @@ export function VaultInspector({
                       <button
                         type="button"
                         onClick={() => onJumpToMessage(item.message_id)}
-                        className="font-medium text-[var(--accent-text)] hover:underline"
+                        className="ui-focus-ring inline-flex items-center min-h-7 px-1.5 rounded font-medium text-[var(--accent-text)] hover:underline"
                       >
                         Jump to message
                       </button>
@@ -960,7 +960,7 @@ export function VaultInspector({
         {/* Pinned Messages */}
         <section className="p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5 tabular-nums">
               <Pin className="w-3.5 h-3.5" />
               Pinned Messages ({pinnedMessages.length})
             </h4>
@@ -983,17 +983,17 @@ export function VaultInspector({
         <section className="p-4 space-y-2.5" aria-label="Conversation Leaderboard">
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
-              <Trophy className="w-3.5 h-3.5 text-[#F59E0B]" />
+              <Trophy className="w-3.5 h-3.5 text-[var(--status-warning-text)]" />
               Leaderboard
             </h4>
             {leaderboard && (
-              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              <span className="text-xs text-[var(--text-muted)] tabular-nums">
                 {leaderboard.total_messages} total
               </span>
             )}
           </div>
           {leaderboardError ? (
-            <p className="text-xs text-[#EF4444]" role="alert">
+            <p className="text-xs text-[var(--status-alert-text)]" role="alert">
               {leaderboardError}
             </p>
           ) : leaderboardLoading && !leaderboard ? (
@@ -1012,7 +1012,7 @@ export function VaultInspector({
                     className="flex items-center justify-between gap-2 text-xs py-1 rounded-lg px-1.5 hover:bg-[var(--bg-hover)]/60 transition-colors"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-6 shrink-0 text-[11px] font-semibold tabular-nums text-[var(--text-muted)]">
+                      <span className="w-6 shrink-0 text-xs font-semibold tabular-nums text-[var(--text-muted)]">
                         #{entry.rank}
                       </span>
                       {entry.user_id !== currentUserId && onAvatarClick ? (
@@ -1031,7 +1031,7 @@ export function VaultInspector({
                               e.currentTarget.getBoundingClientRect()
                             )
                           }
-                          className="rounded-full shrink-0 hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] cursor-pointer"
+                          className="ui-focus-ring rounded-full shrink-0 hover:opacity-90 cursor-pointer"
                         >
                           <LeaderboardAvatar
                             avatarUrl={entry.avatar_url}
@@ -1058,7 +1058,7 @@ export function VaultInspector({
                     </div>
                     <span className="shrink-0 tabular-nums font-semibold text-[var(--text-primary)]">
                       {entry.message_count}{" "}
-                      <span className="font-normal text-[10px] text-[var(--text-muted)]">
+                      <span className="font-normal text-xs text-[var(--text-muted)]">
                         {entry.message_count === 1 ? "msg" : "msgs"}
                       </span>
                     </span>
@@ -1074,7 +1074,7 @@ export function VaultInspector({
         {/* Members & Group Controls */}
         <section className="p-4 space-y-2.5">
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5 tabular-nums">
               <Users className="w-3.5 h-3.5" />
               Members ({conversation.members.length})
             </h4>
@@ -1082,7 +1082,7 @@ export function VaultInspector({
               <button
                 type="button"
                 onClick={onOpenGroupDrawer}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                className="ui-btn-secondary !min-h-7 gap-1 px-2 py-1 text-xs hover:border-[var(--accent-primary)]/50"
               >
                 <Settings2 className="w-3 h-3" />
                 Manage
@@ -1132,7 +1132,7 @@ export function VaultInspector({
                             e.currentTarget.getBoundingClientRect()
                           )
                         }
-                        className="rounded-full shrink-0 hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] cursor-pointer"
+                        className="ui-focus-ring rounded-full shrink-0 hover:opacity-90 cursor-pointer"
                       >
                         <LeaderboardAvatar
                           avatarUrl={member.avatar_url}
@@ -1158,7 +1158,7 @@ export function VaultInspector({
                         {member.user_id === currentUserId ? " (You)" : ""}
                       </span>
                       {memberPresence.status_note ? (
-                        <span className="truncate text-[10px] text-[var(--text-muted)] block">
+                        <span className="truncate text-xs text-[var(--text-muted)] block">
                           {memberPresence.status_note}
                         </span>
                       ) : (
@@ -1166,7 +1166,7 @@ export function VaultInspector({
                         (() => {
                           const lastActive = formatLastActiveLabel(member.last_active_at);
                           return lastActive ? (
-                            <span className="truncate text-[10px] text-[var(--text-muted)] block">
+                            <span className="truncate text-xs text-[var(--text-muted)] block">
                               {lastActive}
                             </span>
                           ) : null;
@@ -1187,13 +1187,13 @@ export function VaultInspector({
                         }
                         aria-label={`Set local nickname for ${member.username}`}
                         title="Set local nickname"
-                        className="px-1.5 py-0.5 rounded text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                        className="ui-btn-ghost !min-h-7 px-2 py-0.5 text-xs hover:!text-[var(--accent-text)]"
                       >
                         {contactNicknames?.[member.user_id] ? "Edit" : "Nickname"}
                       </button>
                     )}
                     {member.is_host && (
-                      <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--accent-primary)]/15 text-[var(--accent-text)]">
+                      <span className="shrink-0 px-1.5 py-0.5 rounded text-xs font-medium bg-[var(--accent-primary)]/15 text-[var(--accent-text)]">
                         Host
                       </span>
                     )}
@@ -1210,10 +1210,10 @@ export function VaultInspector({
             type="button"
             onClick={() => setSafetyExpanded((v) => !v)}
             aria-expanded={safetyExpanded}
-            className="w-full flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            className="ui-focus-ring min-h-7 w-full flex items-center justify-between rounded text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
           >
             <span className="flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-[var(--status-online)]" />
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--status-online-text)]" />
               Channel Safety Seal
             </span>
             {safetyExpanded ? (
@@ -1223,18 +1223,18 @@ export function VaultInspector({
             )}
           </button>
           {safetyExpanded && (
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-3 space-y-1.5 text-xs">
-              <p className="text-[var(--text-muted)]">
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] p-3 space-y-1.5 text-xs">
+              <p className="text-[var(--text-muted)] tabular-nums">
                 ChaCha20-Poly1305 AEAD + Ed25519 signatures (Epoch{" "}
                 {conversation.current_epoch}).
               </p>
               {conversation.is_group && conversation.needs_rekey && (
-                <p className="text-[#F59E0B] font-medium">
+                <p className="text-[var(--status-warning-text)] font-medium">
                   Pending key rotation (rotates automatically on next message).
                 </p>
               )}
               {conversation.channel_fingerprint && (
-                <div className="font-mono text-[11px] break-all text-[var(--text-primary)] select-text pt-1">
+                <div className="font-mono text-xs break-all text-[var(--text-primary)] select-text pt-1">
                   {conversation.channel_fingerprint}
                 </div>
               )}

@@ -109,7 +109,7 @@ export function UserProfileCard({
       role="dialog"
       aria-label={`Profile preview for ${effectiveDisplayName}`}
       style={{ top, left, width: CARD_WIDTH }}
-      className="fixed z-40 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] p-3 shadow-2xl flex items-center gap-3"
+      className="fixed z-40 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] flex items-center gap-3"
     >
       {user.avatarUrl && !avatarFailed ? (
         <img
@@ -117,7 +117,7 @@ export function UserProfileCard({
           alt={effectiveDisplayName}
           decoding="async"
           onError={() => setAvatarFailed(true)}
-          className="w-12 h-12 rounded-full object-cover shrink-0 border border-[var(--border-hairline)]"
+          className="w-12 h-12 rounded-full object-cover shrink-0 border border-[var(--border-default)]"
         />
       ) : (
         <div

@@ -1,4 +1,4 @@
-import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -60,6 +60,7 @@ import {
 
 export type SidebarTab = "conversations" | "contacts" | "saved";
 
+export const PREWARM_DWELL_MS = 150;
 const EMPTY_TYPING_USERS: TypingUserDto[] = [];
 
 interface SidebarRowProps {
@@ -83,6 +84,7 @@ interface SidebarRowProps {
   onTogglePinned: (e: React.MouseEvent, conversationId: string) => void;
   onOpenContextMenu: (x: number, y: number, conv: ConversationDto) => void;
   onAvatarError: (url: string) => void;
+  onPrewarmConversation?: (conversationId: string) => void;
 }
 
 export const SidebarRow = memo(function SidebarRow({
@@ -106,7 +108,26 @@ export const SidebarRow = memo(function SidebarRow({
   onTogglePinned,
   onOpenContextMenu,
   onAvatarError,
+  onPrewarmConversation,
 }: SidebarRowProps) {
+  const prewarmTimerRef = useRef<number | null>(null);
+
+  const cancelPrewarm = useCallback(() => {
+    if (prewarmTimerRef.current !== null) {
+      window.clearTimeout(prewarmTimerRef.current);
+      prewarmTimerRef.current = null;
+    }
+  }, []);
+
+  const armPrewarm = useCallback(() => {
+    if (active || !onPrewarmConversation || prewarmTimerRef.current !== null) return;
+    prewarmTimerRef.current = window.setTimeout(() => {
+      prewarmTimerRef.current = null;
+      onPrewarmConversation(conv.id);
+    }, PREWARM_DWELL_MS);
+  }, [active, conv.id, onPrewarmConversation]);
+
+  useEffect(() => cancelPrewarm, [cancelPrewarm]);
   const typing = typingUsers.filter((t) => t.user_id !== currentUserId);
   const title = getConversationTitle(conv, currentUserId, contactNicknames);
   const peer = !conv.is_group
@@ -123,6 +144,8 @@ export const SidebarRow = memo(function SidebarRow({
 
   return (
     <div
+      onMouseEnter={armPrewarm}
+      onMouseLeave={cancelPrewarm}
       onContextMenu={(e) => {
         e.preventDefault();
         onOpenContextMenu(e.clientX, e.clientY, conv);
@@ -135,7 +158,12 @@ export const SidebarRow = memo(function SidebarRow({
     >
       <button
         type="button"
-        onClick={() => onSelectConversation(conv.id)}
+        onFocus={armPrewarm}
+        onBlur={cancelPrewarm}
+        onClick={() => {
+          cancelPrewarm();
+          onSelectConversation(conv.id);
+        }}
         onKeyDown={(e) => {
           if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
             e.preventDefault();
@@ -144,7 +172,7 @@ export const SidebarRow = memo(function SidebarRow({
           }
         }}
         aria-current={active || undefined}
-        className="flex-1 flex items-center gap-3 min-w-0 px-2 py-2 text-left"
+        className="ui-focus-ring-inset flex-1 flex items-center gap-3 min-w-0 px-2 py-2 rounded-xl text-left"
       >
         <div className="relative shrink-0">
           {conv.is_group && conv.avatar_url && !groupAvatarFailed ? (
@@ -196,10 +224,10 @@ export const SidebarRow = memo(function SidebarRow({
                   aria-label="Pinned"
                 />
               )}
-              <span className="text-xs font-semibold truncate">{title}</span>
+              <span className="text-[0.84375rem] leading-5 font-semibold truncate">{title}</span>
               {formatDisappearingTimerLabel(conv.disappearing_ttl_seconds) && (
                 <Timer
-                  className="w-3 h-3 shrink-0 text-amber-500"
+                  className="w-3 h-3 shrink-0 text-[var(--status-warning-text)]"
                   aria-label={`Disappearing messages ${formatDisappearingTimerLabel(conv.disappearing_ttl_seconds)}`}
                 />
               )}
@@ -212,13 +240,13 @@ export const SidebarRow = memo(function SidebarRow({
             </span>
             <span className="flex items-center gap-1.5 shrink-0">
               {rowTimestamp && (
-                <span className="text-[11px] text-[var(--text-muted)]">
+                <span className="text-xs tabular-nums text-[var(--text-muted)]">
                   {rowTimestamp}
                 </span>
               )}
               {conv.unread_attention_message_ids.length > 0 && (
                 <span
-                  className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[11px] font-bold flex items-center justify-center"
+                  className="shrink-0 min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-bold flex items-center justify-center tabular-nums"
                   aria-label={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
                   title={`${conv.unread_attention_message_ids.length} unread mentions or replies`}
                 >
@@ -227,7 +255,7 @@ export const SidebarRow = memo(function SidebarRow({
               )}
               {conv.unread_count > 0 && (
                 <span
-                  className={`shrink-0 min-w-4 h-4 px-1 rounded-full text-xs font-bold flex items-center justify-center ${
+                  className={`shrink-0 min-w-4 h-4 px-1 rounded-full text-xs font-bold flex items-center justify-center tabular-nums ${
                     isMuted
                       ? "bg-[var(--bg-hover)] text-[var(--text-muted)]"
                       : "bg-[var(--accent-primary)] text-white"
@@ -249,7 +277,7 @@ export const SidebarRow = memo(function SidebarRow({
           </div>
 
           {typing.length > 0 ? (
-            <p className="text-xs italic text-[var(--status-online)] truncate">
+            <p className="text-xs italic text-[var(--status-online-text)] truncate">
               {typing
                 .map((t) => resolveUserDisplayName(t.user_id, t.display_name, contactNicknames))
                 .join(", ")}{" "}
@@ -259,7 +287,7 @@ export const SidebarRow = memo(function SidebarRow({
             <p
               className={`text-xs truncate ${
                 previewLabel.isDraft
-                  ? "text-[#F59E0B]"
+                  ? "text-[var(--status-warning-text)] font-medium"
                   : "text-[var(--text-muted)]"
               }`}
             >
@@ -268,17 +296,17 @@ export const SidebarRow = memo(function SidebarRow({
           )}
         </div>
       </button>
-      <div className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-[var(--bg-surface-elevated)]/95 border border-[var(--border-hairline)] shadow-sm px-1 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
+      <div className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center gap-0.5 rounded-lg bg-[var(--bg-surface-elevated)]/95 border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] px-1 py-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
         {!conv.is_self && (
           <button
             type="button"
             onClick={(e) => onToggleMuted(e, conv.id)}
             title={isMuted ? "Unmute conversation" : "Mute conversation"}
             aria-pressed={isMuted}
-            className={`p-1 rounded-md transition-colors ${
+            className={`ui-icon-btn-sm ${
               isMuted
-                ? "text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                ? "!text-[var(--text-primary)]"
+                : "hover:!text-[var(--accent-text)]"
             }`}
           >
             {isMuted ? (
@@ -294,10 +322,10 @@ export const SidebarRow = memo(function SidebarRow({
             onClick={(e) => onToggleManuallyUnread(e, conv.id)}
             title={isManuallyUnread ? "Mark as read" : "Mark as unread"}
             aria-pressed={isManuallyUnread}
-            className={`p-1 rounded-md transition-colors ${
+            className={`ui-icon-btn-sm ${
               isManuallyUnread
-                ? "text-[var(--accent-text)]"
-                : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                ? "!text-[var(--accent-text)]"
+                : "hover:!text-[var(--accent-text)]"
             }`}
           >
             <Circle className={`w-3.5 h-3.5 ${isManuallyUnread ? "fill-current" : ""}`} />
@@ -308,10 +336,10 @@ export const SidebarRow = memo(function SidebarRow({
           onClick={(e) => onTogglePinned(e, conv.id)}
           title={isPinned ? "Unpin conversation" : "Pin conversation to top"}
           aria-pressed={isPinned}
-          className={`p-1 rounded-md transition-colors ${
+          className={`ui-icon-btn-sm ${
             isPinned
-              ? "text-[var(--accent-text)]"
-              : "text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+              ? "!text-[var(--accent-text)]"
+              : "hover:!text-[var(--accent-text)]"
           }`}
         >
           <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-current" : ""}`} />
@@ -374,6 +402,7 @@ interface SidebarProps {
     username: string;
   }) => void;
   onCollapseSidebar?: () => void;
+  onPrewarmConversation?: (conversationId: string) => void;
 }
 
 export interface BuildConversationContextMenuOptions {
@@ -567,6 +596,7 @@ export const Sidebar = memo(function Sidebar({
   defaultBlockedExpanded = false,
   onEditNickname,
   onCollapseSidebar,
+  onPrewarmConversation,
 }: SidebarProps) {
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -764,9 +794,9 @@ export const Sidebar = memo(function Sidebar({
 
   return (
     <div className="flex flex-col h-full min-w-0">
-      <div className="p-4 border-b border-[var(--border-hairline)] shrink-0">
+      <div className="p-4 border-b border-[var(--border-subtle)] shrink-0">
         <div className="flex items-center justify-between mb-3">
-          <h1 className="text-sm font-semibold tracking-tight">Zahoo</h1>
+          <h1 className="text-[0.9375rem] leading-5 font-semibold tracking-tight">Zahoo</h1>
           <div className="flex items-center gap-1">
             {onCollapseSidebar && (
               <button
@@ -774,7 +804,7 @@ export const Sidebar = memo(function Sidebar({
                 onClick={onCollapseSidebar}
                 aria-label="Collapse sidebar"
                 title="Collapse sidebar (Ctrl+\)"
-                className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+                className="ui-icon-btn"
               >
                 <PanelLeftClose className="w-4 h-4" />
               </button>
@@ -782,7 +812,7 @@ export const Sidebar = memo(function Sidebar({
             <button
               type="button"
               onClick={onOpenCreateGroup}
-              className="p-1.5 rounded-lg hover:bg-[var(--accent-primary)]/10 text-[var(--text-muted)] hover:text-[var(--accent-text)] transition-colors"
+              className="ui-icon-btn hover:bg-[var(--accent-primary)]/10 hover:text-[var(--accent-text)]"
               title="Create group chat"
             >
               <MessageSquarePlus className="w-4 h-4" />
@@ -793,7 +823,7 @@ export const Sidebar = memo(function Sidebar({
         <div
           role="tablist"
           aria-label="Sidebar view"
-          className="grid grid-cols-3 p-0.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
+          className="grid grid-cols-3 p-0.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-default)] text-xs"
         >
           <button
             ref={conversationsTabRef}
@@ -805,7 +835,7 @@ export const Sidebar = memo(function Sidebar({
             tabIndex={activeTab === "conversations" ? 0 : -1}
             onClick={() => onTabChange("conversations")}
             onKeyDown={handleTabKeyDown}
-            className={`inline-flex items-center justify-center gap-1.5 min-w-0 px-2 py-1 rounded-md font-medium transition-colors ${
+            className={`ui-focus-ring-inset inline-flex items-center justify-center gap-1.5 min-w-0 min-h-8 px-2 py-1 rounded-md font-medium transition-colors ${
               activeTab === "conversations"
                 ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -814,7 +844,7 @@ export const Sidebar = memo(function Sidebar({
             <span className="truncate">Conversations</span>
             {unreadConversationCount > 0 && (
               <span
-                className={`shrink-0 px-1.5 rounded-full text-[11px] font-semibold ${
+                className={`shrink-0 px-1.5 rounded-full text-xs font-semibold tabular-nums ${
                   activeTab === "conversations"
                     ? "bg-white/20 text-white"
                     : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -834,7 +864,7 @@ export const Sidebar = memo(function Sidebar({
             tabIndex={activeTab === "contacts" ? 0 : -1}
             onClick={() => onTabChange("contacts")}
             onKeyDown={handleTabKeyDown}
-            className={`inline-flex items-center justify-center min-w-0 px-2 py-1 rounded-md font-medium transition-colors ${
+            className={`ui-focus-ring-inset inline-flex items-center justify-center min-w-0 min-h-8 px-2 py-1 rounded-md font-medium tabular-nums transition-colors ${
               activeTab === "contacts"
                 ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -843,7 +873,7 @@ export const Sidebar = memo(function Sidebar({
             <span className="truncate">Contacts ({contacts.length})</span>
             {contactRequests.incoming.length > 0 && (
               <span
-                className={`ml-1.5 shrink-0 px-1.5 rounded-full text-[11px] font-semibold ${
+                className={`ml-1.5 shrink-0 px-1.5 rounded-full text-xs font-semibold tabular-nums ${
                   activeTab === "contacts"
                     ? "bg-white/20 text-white"
                     : "bg-[var(--accent-primary)] text-white"
@@ -863,7 +893,7 @@ export const Sidebar = memo(function Sidebar({
             tabIndex={activeTab === "saved" ? 0 : -1}
             onClick={() => onTabChange("saved")}
             onKeyDown={handleTabKeyDown}
-            className={`inline-flex items-center justify-center gap-1 min-w-0 px-2 py-1 rounded-md font-medium transition-colors ${
+            className={`ui-focus-ring-inset inline-flex items-center justify-center gap-1 min-w-0 min-h-8 px-2 py-1 rounded-md font-medium transition-colors ${
               activeTab === "saved"
                 ? "bg-[var(--accent-primary)] text-white"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -872,7 +902,7 @@ export const Sidebar = memo(function Sidebar({
             <span className="truncate">Saved</span>
             {savedBookmarks.length > 0 && (
               <span
-                className={`shrink-0 px-1.5 rounded-full text-[11px] font-semibold ${
+                className={`shrink-0 px-1.5 rounded-full text-xs font-semibold tabular-nums ${
                   activeTab === "saved"
                     ? "bg-white/20 text-white"
                     : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -892,7 +922,7 @@ export const Sidebar = memo(function Sidebar({
           aria-labelledby="sidebar-tab-contacts"
           className="flex-1 flex flex-col min-h-0 overflow-hidden"
         >
-          <div className="p-3 border-b border-[var(--border-hairline)] shrink-0">
+          <div className="p-3 border-b border-[var(--border-subtle)] shrink-0">
             <form onSubmit={handleAddContact} className="flex gap-1.5">
               <div className="relative flex-1 min-w-0">
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -902,13 +932,13 @@ export const Sidebar = memo(function Sidebar({
                   onChange={(e) => setUsernameInput(e.target.value)}
                   placeholder="Exact username..."
                   aria-label="Add contact by exact username"
-                  className="w-full min-w-0 pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+                  className="ui-input w-full min-w-0 pl-8 pr-2.5 py-1.5 text-xs"
                 />
               </div>
               <button
                 type="submit"
                 disabled={searching || !usernameInput.trim()}
-                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium hover:bg-[var(--accent-primary)]/90 disabled:opacity-40 flex items-center gap-1 transition-colors"
+                className="ui-btn-primary !min-h-8 shrink-0 px-2.5 py-1.5 text-xs gap-1"
                 title="Send Request"
                 aria-label="Send Request"
               >
@@ -919,10 +949,10 @@ export const Sidebar = memo(function Sidebar({
               <p className="mt-1.5 text-xs text-[var(--accent-text)]">{searchNotice}</p>
             )}
             {searchError && (
-              <p className="mt-1.5 text-xs text-[#EF4444]">{searchError}</p>
+              <p className="mt-1.5 text-xs text-[var(--status-alert-text)]">{searchError}</p>
             )}
             {contactError && (
-              <p className="mt-1.5 text-xs text-[#EF4444]">{contactError}</p>
+              <p className="mt-1.5 text-xs text-[var(--status-alert-text)]">{contactError}</p>
             )}
           </div>
           {onOpenNoteToSelf && (
@@ -930,14 +960,14 @@ export const Sidebar = memo(function Sidebar({
               <button
                 type="button"
                 onClick={() => void onOpenNoteToSelf()}
-                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[var(--bg-hover)] text-left transition-colors"
+                className="ui-focus-ring-inset w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[var(--bg-hover)] text-left transition-colors"
               >
                 <span className="w-8 h-8 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex items-center justify-center shrink-0">
                   <NotebookPen className="w-4 h-4" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-medium truncate">Note to Self</span>
-                  <span className="block text-[11px] text-[var(--text-muted)] truncate">
+                  <span className="block text-[0.84375rem] leading-5 font-semibold truncate">Note to Self</span>
+                  <span className="block text-xs text-[var(--text-muted)] truncate">
                     Personal encrypted space
                   </span>
                 </span>
@@ -948,17 +978,17 @@ export const Sidebar = memo(function Sidebar({
           <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-3">
             {contactRequests.incoming.length > 0 && (
               <div>
-                <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <div className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] tabular-nums">
                   Pending Requests ({contactRequests.incoming.length})
                 </div>
                 <div className="space-y-1">
                   {contactRequests.incoming.map((req) => (
                     <div
                       key={`in-${req.user_id}`}
-                      className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)]/60 border border-[var(--border-hairline)]"
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-canvas)]/60 border border-[var(--border-default)]"
                     >
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs font-semibold truncate">
+                        <div className="text-[0.84375rem] leading-5 font-semibold truncate">
                           {resolveUserDisplayName(req.user_id, req.display_name, contactNicknames)}
                         </div>
                         <div className="text-xs text-[var(--text-muted)] truncate">@{req.username}</div>
@@ -976,7 +1006,7 @@ export const Sidebar = memo(function Sidebar({
                               }
                               title="Accept request"
                               aria-label={`Accept ${req.username}`}
-                              className="p-1.5 rounded-lg bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary)]/90 disabled:opacity-40"
+                              className="ui-btn-primary !min-h-7 !min-w-7 p-1.5"
                             >
                               <Check className="w-3.5 h-3.5" />
                             </button>
@@ -990,7 +1020,7 @@ export const Sidebar = memo(function Sidebar({
                               }
                               title="Decline request"
                               aria-label={`Decline ${req.username}`}
-                              className="p-1.5 rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                              className="ui-btn-secondary !min-h-7 !min-w-7 p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -1005,7 +1035,7 @@ export const Sidebar = memo(function Sidebar({
                             }
                             title="Block user"
                             aria-label={`Block ${req.username}`}
-                            className="p-1.5 rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 disabled:opacity-40"
+                            className="ui-icon-btn-sm !text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
                           >
                             <Ban className="w-3.5 h-3.5" />
                           </button>
@@ -1019,23 +1049,23 @@ export const Sidebar = memo(function Sidebar({
 
             {contactRequests.outgoing.length > 0 && (
               <div>
-                <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <div className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] tabular-nums">
                   Sent Requests ({contactRequests.outgoing.length})
                 </div>
                 <div className="space-y-1">
                   {contactRequests.outgoing.map((req) => (
                     <div
                       key={`out-${req.user_id}`}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40 border border-[var(--border-default)]"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-medium truncate">
+                        <div className="text-[0.84375rem] leading-5 font-semibold truncate">
                           {resolveUserDisplayName(req.user_id, req.display_name, contactNicknames)}
                         </div>
                         <div className="text-xs text-[var(--text-muted)] truncate">@{req.username}</div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[11px] text-[var(--text-muted)]">Pending</span>
+                        <span className="text-xs text-[var(--text-muted)]">Pending</span>
                         {onCancelContactRequest && (
                           <button
                             type="button"
@@ -1047,7 +1077,7 @@ export const Sidebar = memo(function Sidebar({
                             }
                             title="Cancel request"
                             aria-label={`Cancel request to ${req.username}`}
-                            className="px-2 py-0.5 rounded-md border border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                            className="ui-btn-secondary !min-h-7 px-2 py-0.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                           >
                             Cancel
                           </button>
@@ -1078,7 +1108,7 @@ export const Sidebar = memo(function Sidebar({
                         type="button"
                         disabled={startingContactId !== null}
                         onClick={() => handleStartDirectChat(c.id)}
-                        className="flex-1 flex items-center gap-3 min-w-0 px-2.5 py-2 disabled:opacity-50 text-left"
+                        className="ui-focus-ring-inset flex-1 flex items-center gap-3 min-w-0 px-2.5 py-2 rounded-xl disabled:opacity-50 text-left"
                         title={`Chat with ${resolvedName} (@${c.username})`}
                       >
                         <div className="relative shrink-0">
@@ -1097,12 +1127,12 @@ export const Sidebar = memo(function Sidebar({
                           )}
                           <span
                             className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
-                              online ? "bg-[#10B981]" : "bg-slate-500"
+                              online ? "bg-[var(--status-online)]" : "bg-slate-500"
                             }`}
                           />
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="text-xs font-semibold truncate">{resolvedName}</div>
+                          <div className="text-[0.84375rem] leading-5 font-semibold truncate">{resolvedName}</div>
                           <div className="text-xs text-[var(--text-muted)] truncate">
                             {(() => {
                               const lastActive = !online ? formatLastActiveLabel(c.last_active_at) : null;
@@ -1125,7 +1155,7 @@ export const Sidebar = memo(function Sidebar({
                               }
                               title="Set local nickname"
                               aria-label={`Set local nickname for ${c.username}`}
-                              className="px-1.5 py-1 rounded-lg text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-surface-elevated)]"
+                              className="ui-icon-btn-sm px-2 text-xs font-medium hover:!text-[var(--accent-text)] hover:!bg-[var(--bg-surface-elevated)]"
                             >
                               {contactNicknames?.[c.id] ? "Edit" : "Nick"}
                             </button>
@@ -1139,7 +1169,7 @@ export const Sidebar = memo(function Sidebar({
                               }
                               title="Remove contact"
                               aria-label={`Remove ${c.username}`}
-                              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-elevated)] disabled:opacity-40"
+                              className="ui-icon-btn-sm hover:!bg-[var(--bg-surface-elevated)]"
                             >
                               <UserMinus className="w-3.5 h-3.5" />
                             </button>
@@ -1153,7 +1183,7 @@ export const Sidebar = memo(function Sidebar({
                               }
                               title="Block user"
                               aria-label={`Block ${c.username}`}
-                              className="p-1.5 rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 disabled:opacity-40"
+                              className="ui-icon-btn-sm !text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
                             >
                               <Ban className="w-3.5 h-3.5" />
                             </button>
@@ -1167,12 +1197,12 @@ export const Sidebar = memo(function Sidebar({
             </div>
 
             {contactRequests.blocked.length > 0 && (
-              <div className="pt-2 border-t border-[var(--border-hairline)]">
+              <div className="pt-2 border-t border-[var(--border-subtle)]">
                 <button
                   type="button"
                   onClick={() => setBlockedExpanded((v) => !v)}
                   aria-expanded={blockedExpanded}
-                  className="w-full flex items-center justify-between px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="ui-focus-ring w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] tabular-nums"
                 >
                   <span>Blocked Users ({contactRequests.blocked.length})</span>
                   {blockedExpanded ? (
@@ -1186,10 +1216,10 @@ export const Sidebar = memo(function Sidebar({
                     {contactRequests.blocked.map((b) => (
                       <div
                         key={`blk-${b.user_id}`}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)]/40 border border-[var(--border-default)]"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-medium truncate">
+                          <div className="text-[0.84375rem] leading-5 font-semibold truncate">
                             {resolveUserDisplayName(b.user_id, b.display_name, contactNicknames)}
                           </div>
                           <div className="text-xs text-[var(--text-muted)] truncate">@{b.username}</div>
@@ -1201,7 +1231,7 @@ export const Sidebar = memo(function Sidebar({
                             onClick={() =>
                               void runContactAction(b.user_id, () => onUnblockUser(b.user_id))
                             }
-                            className="shrink-0 px-2 py-1 rounded-lg border border-[var(--border-hairline)] text-xs hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                            className="ui-btn-secondary !min-h-7 shrink-0 px-2.5 py-1 text-xs"
                           >
                             Unblock
                           </button>
@@ -1227,7 +1257,7 @@ export const Sidebar = memo(function Sidebar({
               <p className="text-xs font-medium text-[var(--text-muted)]">
                 No saved messages yet.
               </p>
-              <p className="text-[11px] text-[var(--text-muted)] opacity-80">
+              <p className="text-xs text-[var(--text-muted)]">
                 Save any verified message to access it quickly from here.
               </p>
             </div>
@@ -1240,15 +1270,15 @@ export const Sidebar = memo(function Sidebar({
               return (
               <div
                 key={b.message_id}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 p-2.5 space-y-1.5"
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 p-2.5 space-y-1.5"
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
                   <span className="truncate font-semibold text-[var(--text-primary)]">
                     {bookmarkConvTitle}
                   </span>
-                  <span className="shrink-0">{formatSidebarTimestamp(b.saved_at)}</span>
+                  <span className="shrink-0 tabular-nums">{formatSidebarTimestamp(b.saved_at)}</span>
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)] truncate">
+                <p className="text-xs text-[var(--text-muted)] truncate">
                   {resolveUserDisplayName(b.sender_id, b.sender_display_name, contactNicknames)}
                 </p>
                 <p className="text-xs text-[var(--text-primary)] line-clamp-2 break-words">
@@ -1264,7 +1294,7 @@ export const Sidebar = memo(function Sidebar({
                     <button
                       type="button"
                       onClick={() => onJumpToBookmark(b.conversation_id, b.message_id)}
-                      className="px-2 py-0.5 rounded-md text-[11px] font-medium text-[var(--accent-text)] hover:bg-[var(--accent-primary)]/10"
+                      className="ui-btn-ghost !min-h-7 px-2 py-0.5 text-xs !text-[var(--accent-text)] hover:!bg-[var(--accent-primary)]/10"
                     >
                       Jump
                     </button>
@@ -1273,7 +1303,7 @@ export const Sidebar = memo(function Sidebar({
                     <button
                       type="button"
                       onClick={() => onRemoveBookmark(b.conversation_id, b.message_id)}
-                      className="px-2 py-0.5 rounded-md text-[11px] font-medium text-[var(--text-muted)] hover:text-[#EF4444] hover:bg-[#EF4444]/10"
+                      className="ui-btn-ghost !min-h-7 px-2 py-0.5 text-xs hover:!text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
                     >
                       Unsave
                     </button>
@@ -1301,7 +1331,7 @@ export const Sidebar = memo(function Sidebar({
                 onChange={(e) => setConversationQuery(e.target.value)}
                 placeholder="Filter conversations..."
                 aria-label="Filter conversations"
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input w-full pl-8 pr-2.5 py-1.5 text-xs"
               />
             </div>
             <button
@@ -1309,7 +1339,7 @@ export const Sidebar = memo(function Sidebar({
               onClick={() => void handleMarkAllRead()}
               disabled={unreadConversationCount === 0 || markingAllRead}
               title="Mark all conversations as read"
-              className="shrink-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--text-muted)] transition-colors"
+              className="ui-icon-btn shrink-0 hover:text-[var(--accent-text)]"
             >
               <CheckCheck className="w-3.5 h-3.5" />
             </button>
@@ -1330,10 +1360,10 @@ export const Sidebar = memo(function Sidebar({
                 aria-label={pill.id === "unread" ? "Unread conversations only" : undefined}
                 aria-describedby={pill.id === "unread" ? unreadCountId : undefined}
                 onClick={() => setConvFilter(pill.id)}
-                className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
+                className={`ui-focus-ring min-h-7 px-2.5 py-0.5 rounded-full text-xs font-medium tabular-nums transition-colors ${
                   convFilter === pill.id
                     ? "bg-[var(--accent-primary)] text-white"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {pill.label}
@@ -1349,7 +1379,7 @@ export const Sidebar = memo(function Sidebar({
               <button
                 type="button"
                 onClick={() => void onOpenNoteToSelf()}
-                className="inline-flex items-center gap-1 normal-case tracking-normal font-medium text-[11px] text-[var(--accent-text)] hover:underline"
+                className="ui-focus-ring inline-flex items-center gap-1 min-h-7 px-1.5 normal-case tracking-normal font-medium text-xs text-[var(--accent-text)] hover:underline rounded"
                 title="Open Note to Self"
               >
                 <NotebookPen className="w-3 h-3" />
@@ -1414,6 +1444,7 @@ export const Sidebar = memo(function Sidebar({
                 onTogglePinned={handleTogglePinned}
                 onOpenContextMenu={handleOpenRowMenu}
                 onAvatarError={markAvatarFailed}
+                onPrewarmConversation={onPrewarmConversation}
               />
             );
           })

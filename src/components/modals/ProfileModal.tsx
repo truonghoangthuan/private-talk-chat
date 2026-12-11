@@ -204,7 +204,7 @@ export function ProfileModal({
         aria-modal="true"
         aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
-        className="animate-scale-in w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 shadow-2xl"
+        className="animate-scale-in w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-elevated)]"
       >
         <div className="flex items-center justify-between mb-5">
           <h2 id={titleId} className="text-base font-semibold">Profile &amp; Settings</h2>
@@ -215,7 +215,7 @@ export function ProfileModal({
               if (!recoverySavePending) onClose();
             }}
             aria-label="Close settings"
-            className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] disabled:opacity-40"
+            className="ui-icon-btn"
           >
             <X className="w-4 h-4" />
           </button>
@@ -239,7 +239,7 @@ export function ProfileModal({
               <button
                 type="button"
                 onClick={() => void handlePickAvatar()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium hover:border-[var(--accent-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                className="ui-btn-secondary text-xs"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {avatarFilePath
@@ -249,8 +249,8 @@ export function ProfileModal({
               <p className="text-xs text-[var(--text-muted)]">
                 @{user.username} • PNG, JPEG, or WEBP
               </p>
-              <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#10B981]" />
+              <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-default)] text-xs text-[var(--text-muted)]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--status-online)]" />
                 <span>Identity</span>
                 <span className="font-mono font-medium text-[var(--text-primary)]">
                   {user.identity_fingerprint}
@@ -267,12 +267,12 @@ export function ProfileModal({
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+              className="ui-input w-full px-3 py-2 text-sm"
             />
           </div>
 
           {error && (
-            <div className="p-2.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444]">
+            <div className="p-2.5 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)]">
               {error}
             </div>
           )}
@@ -282,7 +282,7 @@ export function ProfileModal({
               <button
                 type="button"
                 onClick={handleDiscardProfile}
-                className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                className="ui-btn-ghost text-xs"
               >
                 Discard
               </button>
@@ -290,22 +290,22 @@ export function ProfileModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              className="ui-btn-ghost text-xs"
             >
               Close
             </button>
             <button
               type="submit"
               disabled={saving || !isProfileDirty}
-              className="px-4 py-2 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+              className="ui-btn-primary text-xs"
             >
               {saving ? "Saving..." : "Save Profile"}
             </button>
           </div>
         </form>
 
-        <div className="mt-5 pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] space-y-2.5">
+          <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
             Instant Preferences
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -324,8 +324,8 @@ export function ProfileModal({
               aria-checked={use24Hour}
               onClick={onToggleClockFormat}
               title={use24Hour ? "Switch to 12-hour clock" : "Switch to 24-hour clock"}
-              className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
-                use24Hour ? "bg-[var(--accent-primary)]" : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+              className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
+                use24Hour ? "bg-[var(--accent-primary)]" : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
               }`}
             >
               <span
@@ -337,7 +337,7 @@ export function ProfileModal({
           </div>
         </div>
 
-        <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
+        <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Type className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -354,7 +354,7 @@ export function ProfileModal({
                 onClick={onZoomOut}
                 disabled={appZoom <= MIN_APP_ZOOM}
                 title="Decrease text size (Ctrl/Cmd + -)"
-                className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+                className="ui-icon-btn"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
@@ -362,7 +362,7 @@ export function ProfileModal({
                 type="button"
                 onClick={onResetZoom}
                 title="Reset text size to 100% (Ctrl/Cmd + 0)"
-                className="px-2 py-1 rounded-lg text-xs font-mono font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors tabular-nums"
+                className="ui-btn-ghost !min-h-8 !px-2 text-xs font-mono font-medium !text-[var(--text-primary)] tabular-nums"
               >
                 {appZoom}%
               </button>
@@ -371,7 +371,7 @@ export function ProfileModal({
                 onClick={onZoomIn}
                 disabled={appZoom >= MAX_APP_ZOOM}
                 title="Increase text size (Ctrl/Cmd + =)"
-                className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+                className="ui-icon-btn"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
@@ -379,7 +379,7 @@ export function ProfileModal({
           </div>
 
           {onSetQuickReactions && (
-            <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2 relative">
+            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2 relative">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-xs font-semibold">Quick Reactions</h3>
@@ -402,7 +402,7 @@ export function ProfileModal({
                       setReactionPrefsBusy(false);
                     }
                   }}
-                  className="px-2 py-1 rounded-lg text-[11px] font-medium border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  className="ui-btn-secondary !min-h-7 !px-2.5 !py-1 text-xs shrink-0"
                 >
                   Reset to defaults
                 </button>
@@ -418,10 +418,10 @@ export function ProfileModal({
                     }
                     aria-label={`Quick reaction slot ${slotIdx + 1}: ${emoji}`}
                     aria-pressed={editingReactionSlot === slotIdx}
-                    className={`w-9 h-9 rounded-xl border text-base flex items-center justify-center transition-colors ${
+                    className={`w-9 h-9 rounded-xl border text-base flex items-center justify-center transition-colors ui-focus-ring ${
                       editingReactionSlot === slotIdx
                         ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/15"
-                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]"
+                        : "border-[var(--border-control)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     {emoji}
@@ -456,7 +456,7 @@ export function ProfileModal({
                 </div>
               )}
               {reactionPrefsError && (
-                <p className="text-[11px] text-[#EF4444]" role="alert">
+                <p className="text-xs text-[var(--status-alert-text)]" role="alert">
                   {reactionPrefsError}
                 </p>
               )}
@@ -465,7 +465,7 @@ export function ProfileModal({
         </div>
 
         {desktopPreferences && onUpdateDesktopPreferences && (
-          <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-3">
+          <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-semibold">Notification Privacy</h3>
@@ -481,7 +481,7 @@ export function ProfileModal({
                     notificationPrivacy: e.target.value as NotificationPrivacyMode,
                   })
                 }
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input px-2.5 py-1.5 text-xs font-medium"
               >
                 <option value="sealed">Sealed</option>
                 <option value="sender_only">Sender Only</option>
@@ -504,7 +504,7 @@ export function ProfileModal({
                     taskbarBadgeStyle: e.target.value as TaskbarBadgeStyle,
                   })
                 }
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input px-2.5 py-1.5 text-xs font-medium"
               >
                 <option value="count">Unread count (1–99+)</option>
                 <option value="dot">Simple red dot</option>
@@ -528,10 +528,10 @@ export function ProfileModal({
                     closeToTray: !desktopPreferences.close_to_tray,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   desktopPreferences.close_to_tray
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -559,10 +559,10 @@ export function ProfileModal({
                     lockOnWindowsLock: !desktopPreferences.lock_on_windows_lock,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   desktopPreferences.lock_on_windows_lock
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -588,7 +588,7 @@ export function ProfileModal({
                     idleLockMinutes: Number(e.target.value) as IdleLockMinutes,
                   })
                 }
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input px-2.5 py-1.5 text-xs font-medium"
               >
                 <option value={0}>Off</option>
                 <option value={5}>5 min</option>
@@ -614,10 +614,10 @@ export function ProfileModal({
                     notificationSoundEnabled: !desktopPreferences.notification_sound_enabled,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   desktopPreferences.notification_sound_enabled
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -631,7 +631,7 @@ export function ProfileModal({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-medium">Start Zahoo when Windows signs in</div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-xs text-[var(--text-muted)]">
                   Launch minimized to the system tray at Windows sign-in
                 </div>
               </div>
@@ -645,10 +645,10 @@ export function ProfileModal({
                     launchAtStartup: !desktopPreferences.launch_at_startup,
                   }).catch((err) => setError(extractErrorMessage(err)))
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   desktopPreferences.launch_at_startup
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -663,7 +663,7 @@ export function ProfileModal({
                 <p className="text-xs font-medium text-[var(--text-primary)]">
                   Send read receipts
                 </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   Let others see when you have read their messages
                 </p>
               </div>
@@ -677,10 +677,10 @@ export function ProfileModal({
                     sendReadReceipts: !desktopPreferences.send_read_receipts,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   desktopPreferences.send_read_receipts
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-hover)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -695,7 +695,7 @@ export function ProfileModal({
                 <p className="text-xs font-medium text-[var(--text-primary)]">
                   Show typing indicators
                 </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   Broadcast when you are typing in the active conversation
                 </p>
               </div>
@@ -709,10 +709,10 @@ export function ProfileModal({
                     showTypingIndicators: !desktopPreferences.show_typing_indicators,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   desktopPreferences.show_typing_indicators
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-hover)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -728,7 +728,7 @@ export function ProfileModal({
                 <p className="text-xs font-medium text-[var(--text-primary)]">
                   Generate link previews when composing
                 </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   Fetch text-only webpage titles on your device before encrypting
                 </p>
               </div>
@@ -742,10 +742,10 @@ export function ProfileModal({
                     generateLinkPreviews: !(desktopPreferences.generate_link_previews ?? true),
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   (desktopPreferences.generate_link_previews ?? true)
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-hover)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -763,7 +763,7 @@ export function ProfileModal({
                 <p className="text-xs font-medium text-[var(--text-primary)]">
                   Share last active time
                 </p>
-                <p className="text-[11px] text-[var(--text-muted)]">
+                <p className="text-xs text-[var(--text-muted)]">
                   Let mutual contacts and group peers see when you were last active
                 </p>
               </div>
@@ -777,10 +777,10 @@ export function ProfileModal({
                     shareLastActive: !(desktopPreferences.share_last_active ?? true),
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ${
+                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
                   (desktopPreferences.share_last_active ?? true)
                     ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-hover)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
                 }`}
               >
                 <span
@@ -796,21 +796,21 @@ export function ProfileModal({
         )}
 
         {blockedUsers.length > 0 && onUnblockUser && (
-          <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-2">
+            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               Blocked Users ({blockedUsers.length})
             </div>
             <div className="max-h-32 overflow-y-auto space-y-1.5">
               {blockedUsers.map((b) => (
                 <div
                   key={b.user_id}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)]"
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-default)]"
                 >
                   <div className="min-w-0">
                     <div className="text-xs font-medium truncate">
                       {resolveUserDisplayName(b.user_id, b.display_name, contactNicknames)}
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] truncate">@{b.username}</div>
+                    <div className="text-xs text-[var(--text-muted)] truncate">@{b.username}</div>
                   </div>
                   <button
                     type="button"
@@ -820,7 +820,7 @@ export function ProfileModal({
                         setError(extractErrorMessage(err))
                       );
                     }}
-                    className="px-2 py-1 rounded-md border border-[var(--border-hairline)] text-[11px] font-medium hover:bg-[var(--bg-hover)] shrink-0"
+                    className="ui-btn-secondary !min-h-7 !px-2.5 !py-0.5 text-xs shrink-0"
                   >
                     Unblock
                   </button>
@@ -830,12 +830,12 @@ export function ProfileModal({
           </div>
         )}
 
-        <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-3">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
             Password &amp; Offline Recovery
           </div>
 
-          <div className="space-y-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
+          <div className="space-y-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-default)] p-3">
             <div className="text-xs font-semibold">Change Password</div>
             <div className="grid grid-cols-2 gap-2">
               <input
@@ -843,18 +843,18 @@ export function ProfileModal({
                 value={curPw}
                 onChange={(e) => setCurPw(e.target.value)}
                 placeholder="Current password"
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input px-2.5 py-1.5 text-xs"
               />
               <input
                 type="password"
                 value={newPw}
                 onChange={(e) => setNewPw(e.target.value)}
                 placeholder="New password (8+ chars)"
-                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input px-2.5 py-1.5 text-xs"
               />
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-muted)]">
+              <span className="text-xs text-[var(--text-muted)]">
                 {pwMsg ?? "Re-wraps your identity keys locally."}
               </span>
               <button
@@ -874,30 +874,31 @@ export function ProfileModal({
                     setPwBusy(false);
                   }
                 }}
-                className="px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium disabled:opacity-40"
+                className="ui-btn-primary !min-h-7 !px-3 !py-1 text-xs"
               >
                 {pwBusy ? "Updating..." : "Update"}
               </button>
             </div>
           </div>
 
-          <div className="space-y-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-3">
+          <div className="space-y-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-default)] p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold">Offline Recovery Key</span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+              <span className="text-xs px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-default)]">
                 {recStatus?.has_recovery_key ? "Configured" : "Not configured"}
               </span>
             </div>
             {generatedRecKey ? (
               <div className="space-y-2">
-                <div className="p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-mono text-xs select-all break-all">
+                <div className="p-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] font-mono text-xs select-all break-all">
                   {generatedRecKey}
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
                     <input
                       type="checkbox"
                       checked={recSavedChecked}
+                      className="ui-focus-ring w-4 h-4 accent-[var(--accent-primary)] rounded"
                       onChange={(e) => setRecSavedChecked(e.target.checked)}
                     />
                     I have saved this key offline
@@ -906,14 +907,14 @@ export function ProfileModal({
                     <button
                       type="button"
                       onClick={() => void navigator.clipboard.writeText(generatedRecKey)}
-                      className="px-2 py-1 rounded border border-[var(--border-hairline)] text-[11px] hover:bg-[var(--bg-hover)]"
+                      className="ui-btn-secondary !min-h-7 !px-2 !py-0.5 text-xs"
                     >
                       Copy
                     </button>
                     <button
                       type="button"
                       onClick={() => window.print()}
-                      className="px-2 py-1 rounded border border-[var(--border-hairline)] text-[11px] hover:bg-[var(--bg-hover)]"
+                      className="ui-btn-secondary !min-h-7 !px-2 !py-0.5 text-xs"
                     >
                       Print
                     </button>
@@ -924,7 +925,7 @@ export function ProfileModal({
                         setGeneratedRecKey(null);
                         setRecSavedChecked(false);
                       }}
-                      className="px-2 py-1 rounded bg-[var(--accent-primary)] text-white text-[11px] disabled:opacity-40"
+                      className="ui-btn-primary !min-h-7 !px-2.5 !py-0.5 text-xs"
                     >
                       Done
                     </button>
@@ -939,7 +940,7 @@ export function ProfileModal({
                     value={recPw}
                     onChange={(e) => setRecPw(e.target.value)}
                     placeholder="Current password to generate"
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+                    className="ui-input flex-1 px-2.5 py-1.5 text-xs"
                   />
                   <button
                     type="button"
@@ -964,7 +965,7 @@ export function ProfileModal({
                         setRecBusy(false);
                       }
                     }}
-                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-40 shrink-0"
+                    className="ui-btn-secondary !min-h-8 !px-2.5 !py-1 text-xs shrink-0"
                   >
                     {recBusy
                       ? "Generating..."
@@ -978,28 +979,28 @@ export function ProfileModal({
                     <button
                       type="button"
                       onClick={() => setConfirmRegenerate(false)}
-                      className="px-2 py-1.5 rounded-lg border border-[var(--border-hairline)] text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] shrink-0"
+                      className="ui-btn-secondary !min-h-8 !px-2.5 !py-1 text-xs shrink-0"
                     >
                       Cancel
                     </button>
                   )}
                 </div>
                 {confirmRegenerate && (
-                  <p className="text-[11px] text-[#F59E0B]">
+                  <p className="text-xs text-[var(--status-warning-text)]">
                     Generating a new recovery key will permanently invalidate your previous key.
                   </p>
                 )}
-                {recMsg && <p className="text-[11px] text-[#EF4444]">{recMsg}</p>}
+                {recMsg && <p className="text-xs text-[var(--status-alert-text)]">{recMsg}</p>}
               </div>
             )}
           </div>
         </div>
 
-        <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
+        <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-semibold">Application Update</h3>
-              <p className="text-xs text-[var(--text-muted)]">
+              <p className="text-xs tabular-nums text-[var(--text-muted)]">
                 Installed v{updateStatus.current_version}
                 {updateStatus.phase === "up_to_date" && " • Up to date"}
                 {updateStatus.phase === "checking" && " • Checking..."}
@@ -1020,7 +1021,7 @@ export function ProfileModal({
                   updateStatus.phase === "downloading" ||
                   updateStatus.phase === "installing"
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-medium hover:border-[var(--accent-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                className="ui-btn-secondary text-xs"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${
@@ -1033,7 +1034,7 @@ export function ProfileModal({
                 <button
                   type="button"
                   onClick={onInstallUpdate}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-medium hover:bg-[var(--accent-primary)]/90"
+                  className="ui-btn-primary text-xs"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Update
@@ -1046,7 +1047,7 @@ export function ProfileModal({
             (updateStatus.phase === "available" ||
               updateStatus.phase === "downloading" ||
               updateStatus.phase === "installing") && (
-              <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-xl p-2.5 whitespace-pre-wrap max-h-24 overflow-y-auto">
+              <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-canvas)] border border-[var(--border-default)] rounded-xl p-2.5 whitespace-pre-wrap max-h-24 overflow-y-auto">
                 {updateStatus.release_notes}
               </p>
             )}
@@ -1061,7 +1062,7 @@ export function ProfileModal({
           )}
 
           {updateStatus.phase === "verification_failed" && (
-            <div className="p-2.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444] flex items-start gap-2">
+            <div className="p-2.5 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 Security Warning: Update signature or integrity check failed and
@@ -1074,18 +1075,18 @@ export function ProfileModal({
           )}
 
           {updateStatus.phase === "error" && updateStatus.error_message && (
-            <div className="p-2.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444]">
+            <div className="p-2.5 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)]">
               {updateStatus.error_message}
             </div>
           )}
         </div>
 
         {onLogout && (
-          <div className="mt-4 pt-4 border-t border-[var(--border-hairline)] flex justify-end">
+          <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] flex justify-end">
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--status-alert)]/35 text-xs font-medium text-[var(--status-alert)] hover:bg-[var(--status-alert)]/10 transition-colors"
+              className="ui-btn-ghost text-xs border border-[var(--status-alert)]/35 !text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
             >
               <LogOut className="w-3.5 h-3.5" />
               Sign Out

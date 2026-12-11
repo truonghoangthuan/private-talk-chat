@@ -126,6 +126,61 @@ export class ConversationViewCache {
   }
 }
 
+export function createPrewarmController(
+  cache: ConversationViewCache,
+  loadInitial: (conversationId: string, limit: number) => Promise<{
+    messages: MessageDto[];
+    pinned_messages: PinnedMessageDto[];
+  }>
+) {
+  let cacheEpoch = 0;
+  let inFlightId: string | null = null;
+
+  return {
+    invalidateAll() {
+      cacheEpoch += 1;
+      inFlightId = null;
+      cache.clear();
+    },
+    getInFlightId() {
+      return inFlightId;
+    },
+    getEpoch() {
+      return cacheEpoch;
+    },
+    async prewarm(
+      conversationId: string,
+      canCommit: () => boolean
+    ): Promise<boolean> {
+      if (!conversationId || !canCommit()) return false;
+      if (inFlightId !== null) return false;
+      if (cache.peek(conversationId)) return false;
+
+      const epochAtStart = cacheEpoch;
+      inFlightId = conversationId;
+      try {
+        const { messages: list, pinned_messages: pins } = await loadInitial(conversationId, 50);
+        if (cacheEpoch !== epochAtStart || !canCommit()) {
+          return false;
+        }
+        cache.set(conversationId, {
+          messages: list,
+          pinnedMessages: pins,
+          hasMoreHistory: hasMoreOlderMessages(list.length, 50),
+          syncedAt: Date.now(),
+        });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (inFlightId === conversationId) {
+          inFlightId = null;
+        }
+      }
+    },
+  };
+}
+
 export function createConversationSwitchTracker(cache: ConversationViewCache) {
   let currentSeq = 0;
   return {
@@ -193,7 +248,16 @@ export function useConversationMessages({
   const [historicalNewCount, setHistoricalNewCount] = useState(0);
 
   const viewCacheRef = useRef<ConversationViewCache>(new ConversationViewCache());
+  const prewarmControllerRef = useRef<ReturnType<typeof createPrewarmController> | null>(null);
+  if (!prewarmControllerRef.current) {
+    prewarmControllerRef.current = createPrewarmController(
+      viewCacheRef.current,
+      (cid, limit) => tauriClient.messageLoadInitial(cid, limit)
+    );
+  }
   const loadSeqRef = useRef(0);
+  const userRef = useRef(user);
+  userRef.current = user;
   const selectedConvRef = useRef<string | null>(selectedConversationId);
   const prevSelectedConvRef = useRef<string | null>(null);
   selectedConvRef.current = selectedConversationId;
@@ -221,8 +285,21 @@ export function useConversationMessages({
   }, []);
 
   const clearConversationCache = useCallback(() => {
-    viewCacheRef.current.clear();
+    prewarmControllerRef.current?.invalidateAll();
   }, []);
+
+  const prewarmConversation = useCallback(
+    (conversationId: string) => {
+      void prewarmControllerRef.current?.prewarm(conversationId, () => {
+        return (
+          Boolean(userRef.current) &&
+          selectedConvRef.current !== conversationId &&
+          conversationsRef.current.some((c) => c.id === conversationId)
+        );
+      });
+    },
+    [conversationsRef]
+  );
 
   const evictConversationCache = useCallback((conversationId: string) => {
     viewCacheRef.current.evict(conversationId);
@@ -535,6 +612,10 @@ export function useConversationMessages({
       const convId = selectedConversationId;
       const replyTarget = replyingToRef.current;
       const replyQuote = replyTarget ? replyQuoteTextRef.current : null;
+      if (replyTarget) {
+        setReplyingTo(null);
+        setReplyQuoteText(null);
+      }
 
       const firstItem = attachments?.[0];
       const firstSpoiler = Boolean(firstItem?.isSpoiler);
@@ -559,8 +640,6 @@ export function useConversationMessages({
           })
         );
         const queued = await tauriClient.outboxEnqueueBatch(convId, batchItems);
-        setReplyingTo(null);
-        setReplyQuoteText(null);
         setOutboxItems((prev) => {
           const next = [...prev];
           for (const q of queued) {
@@ -587,8 +666,6 @@ export function useConversationMessages({
           firstWidth,
           firstHeight
         );
-        setReplyingTo(null);
-        setReplyQuoteText(null);
         setOutboxItems((prev) =>
           prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
         );
@@ -610,8 +687,6 @@ export function useConversationMessages({
             quoted_text: replyQuote,
           };
         }
-        setReplyingTo(null);
-        setReplyQuoteText(null);
         markLiveMessage(optimistic.id);
         setMessages((prev) => [...prev, optimistic]);
         try {
@@ -674,8 +749,6 @@ export function useConversationMessages({
           firstWidth,
           firstHeight
         );
-        setReplyingTo(null);
-        setReplyQuoteText(null);
         if (selectedConvRef.current === convId) {
           markLiveMessage(sent.id);
           setMessages((prev) => upsertMessageWithReplySync(prev, sent));
@@ -696,12 +769,14 @@ export function useConversationMessages({
             firstWidth,
             firstHeight
           );
-          setReplyingTo(null);
-          setReplyQuoteText(null);
           setOutboxItems((prev) =>
             prev.some((i) => i.client_id === queued.client_id) ? prev : [...prev, queued]
           );
           return;
+        }
+        if (selectedConvRef.current === convId && replyTarget) {
+          setReplyingTo((cur) => cur ?? replyTarget);
+          setReplyQuoteText((cur) => cur ?? replyQuote);
         }
         throw err;
       }
@@ -956,8 +1031,8 @@ export function useConversationMessages({
 
   const resetOnLogout = useCallback(() => {
     loadSeqRef.current += 1;
+    prewarmControllerRef.current?.invalidateAll();
     prevSelectedConvRef.current = null;
-    viewCacheRef.current.clear();
     cancelPendingScroll();
     setMessages([]);
     setOutboxItems([]);
@@ -1057,6 +1132,7 @@ export function useConversationMessages({
     liveMessageIds,
     markLiveMessage,
     clearConversationCache,
+    prewarmConversation,
     evictConversationCache,
     evictExpiredFromConversationCache,
     isViewingHistorical,

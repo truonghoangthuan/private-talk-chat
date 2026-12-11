@@ -334,18 +334,71 @@ it("applies and toggles all 6 composer formatting styles", async () => {
   expect(applyComposerFormatting("> line 1\n> line 2", 0, 17, "quote").text).toBe("line 1\nline 2");
 });
 
-it("renders visible formatting toolbar with all 6 actions and toggle button", () => {
-  const markup = renderToStaticMarkup(
-    <MessageComposer
-      replyingTo={null}
-      onCancelReply={() => {}}
-      onSend={async () => {}}
-      onTypingChange={() => {}}
-    />,
-  );
-  expect(markup).toContain('aria-label="Toggle formatting toolbar"');
-  for (const label of ["Bold", "Italic", "Strikethrough", "Inline Code", "Code Block", "Quote"]) {
-    expect(markup).toContain(`aria-label="${label}"`);
+it("collapses formatting toolbar by default behind Aa toggle, expands when persisted open, and keeps keyboard shortcuts active", async () => {
+  const store = new Map<string, string>();
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  });
+
+  try {
+    const collapsedMarkup = renderToStaticMarkup(
+      <MessageComposer
+        replyingTo={null}
+        onCancelReply={() => {}}
+        onSend={async () => {}}
+        onTypingChange={() => {}}
+      />
+    );
+    expect(collapsedMarkup).toContain('aria-label="Toggle formatting toolbar"');
+    expect(collapsedMarkup).toContain('aria-expanded="false"');
+    expect(collapsedMarkup).not.toContain('role="toolbar"');
+    expect(collapsedMarkup).not.toContain('aria-label="Bold"');
+
+    preferences.saveComposerFormattingOpen(true);
+    expect(preferences.loadComposerFormattingOpen()).toBe(true);
+
+    const expandedMarkup = renderToStaticMarkup(
+      <MessageComposer
+        replyingTo={null}
+        onCancelReply={() => {}}
+        onSend={async () => {}}
+        onTypingChange={() => {}}
+      />
+    );
+    expect(expandedMarkup).toContain('aria-expanded="true"');
+    expect(expandedMarkup).toContain('role="toolbar"');
+    for (const label of [
+      "Bold",
+      "Italic",
+      "Strikethrough",
+      "Spoiler",
+      "Inline Code",
+      "Code Block",
+      "Quote",
+    ]) {
+      expect(expandedMarkup).toContain(`aria-label="${label}"`);
+    }
+
+    const { resolveComposerFormatShortcut } = await import("../../lib/composer");
+    expect(resolveComposerFormatShortcut("b", true, false)).toBe("bold");
+    expect(resolveComposerFormatShortcut("i", true, false)).toBe("italic");
+    expect(resolveComposerFormatShortcut("e", true, false)).toBe("inline_code");
+    expect(resolveComposerFormatShortcut("x", true, true)).toBe("strikethrough");
+  } finally {
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: prevStorage,
+    });
   }
 });
 
@@ -496,4 +549,110 @@ it("skips duplicate textarea height writes in scheduleTextareaResize helper", as
   expect(lastHeightRef.current).toBe(88);
   expect(heightSetCount).toBeGreaterThan(0);
   cancel();
+});
+
+it("resolves non-destructive failed-send recovery without clobbering newer drafts and checks auto-focus boundaries", async () => {
+  const { resolveFailedSendRecovery, shouldAutoFocusComposer } = await import("../../lib/composer");
+
+  expect(resolveFailedSendRecovery("hello", "", "Forbidden")).toEqual({
+    restoreDirect: true,
+    text: "hello",
+    recovery: null,
+    errorMessage: "Forbidden",
+  });
+  expect(resolveFailedSendRecovery("hello", "newer draft", "Forbidden")).toEqual({
+    restoreDirect: false,
+    text: null,
+    recovery: { rejectedText: "hello", errorMessage: "Forbidden" },
+    errorMessage: "Forbidden",
+  });
+
+  expect(
+    shouldAutoFocusComposer({
+      selectedConversationId: "c1",
+      unlocked: true,
+      hasOpenModal: false,
+      searchOpen: false,
+      activeElement: null,
+    })
+  ).toBe(true);
+  expect(
+    shouldAutoFocusComposer({
+      selectedConversationId: "c1",
+      unlocked: false,
+      hasOpenModal: false,
+      searchOpen: false,
+      activeElement: null,
+    })
+  ).toBe(false);
+  expect(
+    shouldAutoFocusComposer({
+      selectedConversationId: "c1",
+      unlocked: true,
+      hasOpenModal: true,
+      searchOpen: false,
+      activeElement: null,
+    })
+  ).toBe(false);
+  expect(
+    shouldAutoFocusComposer({
+      selectedConversationId: "c1",
+      unlocked: true,
+      hasOpenModal: false,
+      searchOpen: true,
+      activeElement: null,
+    })
+  ).toBe(false);
+  expect(
+    shouldAutoFocusComposer({
+      selectedConversationId: "c1",
+      unlocked: true,
+      hasOpenModal: false,
+      searchOpen: false,
+      activeElement: {
+        tagName: "INPUT",
+        type: "text",
+        placeholder: "Filter conversations...",
+        getAttribute: () => "Filter conversations",
+        closest: () => null,
+      } as unknown as Element,
+    })
+  ).toBe(false);
+  expect(
+    shouldAutoFocusComposer({
+      selectedConversationId: "c1",
+      unlocked: true,
+      hasOpenModal: false,
+      searchOpen: false,
+      activeElement: {
+        tagName: "BUTTON",
+        getAttribute: (attr: string) => (attr === "role" ? "menuitem" : null),
+        closest: () => null,
+      } as unknown as Element,
+    })
+  ).toBe(false);
+});
+
+it("renders non-destructive FailedSendRecoveryState banner with Restore, Copy, and Dismiss actions", () => {
+  for (let i = 0; i < 6; i++) {
+    initialState.mockImplementationOnce((v) => v);
+  }
+  initialState.mockReturnValueOnce({
+    rejectedText: "Failed message text",
+    errorMessage: "Forbidden",
+  });
+
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+      initialText="New draft in progress"
+    />
+  );
+  expect(markup).toContain("Failed message text");
+  expect(markup).toContain(">Restore<");
+  expect(markup).toContain(">Copy<");
+  expect(markup).toContain('aria-label="Dismiss failed message notice"');
 });
