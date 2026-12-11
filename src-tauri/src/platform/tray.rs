@@ -9,9 +9,9 @@ use crate::commands::AppState;
 use crate::platform::taskbar::{reapply_taskbar_unread_badge, update_taskbar_unread_badge};
 
 pub fn setup_system_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let open_item = MenuItemBuilder::with_id("tray_open", "Open Bloop").build(app)?;
+    let open_item = MenuItemBuilder::with_id("tray_open", "Open Zahoo").build(app)?;
     let lock_item = MenuItemBuilder::with_id("tray_lock", "Lock Session").build(app)?;
-    let quit_item = MenuItemBuilder::with_id("tray_quit", "Quit Bloop").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("tray_quit", "Quit Zahoo").build(app)?;
 
     let menu = MenuBuilder::new(app)
         .item(&open_item)
@@ -20,9 +20,9 @@ pub fn setup_system_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .item(&quit_item)
         .build()?;
 
-    let mut builder = TrayIconBuilder::with_id("bloop_tray")
+    let mut builder = TrayIconBuilder::with_id("zahoo_tray")
         .menu(&menu)
-        .tooltip("Bloop — Encrypted Desktop Chat")
+        .tooltip("Zahoo — Encrypted Desktop Chat")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray_open" => {

@@ -1,8 +1,8 @@
 [package]
 name = "private-talk"
 version = "1.0.0"
-description = "Bloop Windows End-to-End Encrypted Desktop Chat"
-authors = ["Bloop"]
+description = "Zahoo Windows End-to-End Encrypted Desktop Chat"
+authors = ["Zahoo"]
 edition = "2021"
 
 [lib]

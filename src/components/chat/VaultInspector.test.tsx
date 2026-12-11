@@ -355,4 +355,152 @@ describe("VaultInspector", () => {
     expect(setDmHtml).toContain("Reset");
     expect(setDmHtml).toContain("privatetalk-media://localhost/bg/c1/b1");
   });
+
+  it("renders Leaderboard ranked rows, 0-message member, local nickname, and empty/error states", () => {
+    const lbHtml = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={baseConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        contactNicknames={{ u2: "Bobby Nick" }}
+        initialLeaderboard={{
+          conversation_id: "c1",
+          total_messages: 5,
+          entries: [
+            {
+              rank: 1,
+              user_id: "u1",
+              username: "alice",
+              display_name: "Alice",
+              avatar_url: null,
+              message_count: 5,
+            },
+            {
+              rank: 2,
+              user_id: "u2",
+              username: "bob",
+              display_name: "Bob",
+              avatar_url: null,
+              message_count: 0,
+            },
+          ],
+        }}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(lbHtml).toContain("Leaderboard");
+    expect(lbHtml).toContain("#1");
+    expect(lbHtml).toContain("Alice (You)");
+    expect(lbHtml).toContain("#2");
+    expect(lbHtml).toContain("Bobby Nick");
+    expect(lbHtml).toContain(">0 <");
+
+    const emptyHtml = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={baseConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        initialLeaderboard={{ conversation_id: "c1", total_messages: 0, entries: [] }}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(emptyHtml).toContain("No members to rank yet.");
+
+    const errHtml = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={baseConv}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        initialLeaderboardError="Not a conversation member."
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(errHtml).toContain("Not a conversation member.");
+  });
+
+  it("exposes clickable avatar trigger only for other participants in Leaderboard and Members", () => {
+    const html = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={{
+          ...baseConv,
+          members: [
+            {
+              user_id: "u1",
+              username: "alice",
+              display_name: "Alice",
+              avatar_url: null,
+              is_online: true,
+              availability: "available",
+              status_note: null,
+              is_host: true,
+              joined_at: "2026-11-26T10:00:00Z",
+            },
+            {
+              user_id: "u2",
+              username: "bob",
+              display_name: "Bob",
+              avatar_url: null,
+              is_online: true,
+              availability: "available",
+              status_note: null,
+              is_host: false,
+              joined_at: "2026-11-26T10:00:00Z",
+            },
+          ],
+        }}
+        currentUserId="u1"
+        onlineUserIds={new Set(["u1", "u2"])}
+        messages={[]}
+        pinnedMessages={[]}
+        initialLeaderboard={{
+          conversation_id: "c1",
+          total_messages: 3,
+          entries: [
+            {
+              rank: 1,
+              user_id: "u1",
+              username: "alice",
+              display_name: "Alice",
+              avatar_url: null,
+              message_count: 2,
+            },
+            {
+              rank: 2,
+              user_id: "u2",
+              username: "bob",
+              display_name: "Bob",
+              avatar_url: null,
+              message_count: 1,
+            },
+          ],
+        }}
+        onAvatarClick={() => {}}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+      />
+    );
+    expect(html).toContain('aria-label="View profile for Bob"');
+    expect(html).not.toContain('aria-label="View profile for Alice"');
+  });
 });

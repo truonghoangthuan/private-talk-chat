@@ -23,6 +23,7 @@ import type {
   DesktopPreferencesDto,
   IdleLockMinutes,
   NotificationPrivacyMode,
+  TaskbarBadgeStyle,
   UpdateStatusDto,
   UserProfileDto,
 } from "../../lib/types";
@@ -57,6 +58,7 @@ interface ProfileModalProps {
     showTypingIndicators?: boolean;
     generateLinkPreviews?: boolean;
     shareLastActive?: boolean;
+    taskbarBadgeStyle?: TaskbarBadgeStyle;
   }) => Promise<void>;
   blockedUsers?: BlockedUserDto[];
   onUnblockUser?: (targetUserId: string) => Promise<void>;
@@ -489,6 +491,28 @@ export function ProfileModal({
 
             <div className="flex items-center justify-between gap-2">
               <div>
+                <h3 className="text-xs font-semibold">Taskbar notification badge</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Choose unread count or a minimal red dot on Windows taskbar
+                </p>
+              </div>
+              <select
+                aria-label="Taskbar notification badge"
+                value={desktopPreferences.taskbar_badge_style ?? "count"}
+                onChange={(e) =>
+                  void onUpdateDesktopPreferences({
+                    taskbarBadgeStyle: e.target.value as TaskbarBadgeStyle,
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              >
+                <option value="count">Unread count (1–99+)</option>
+                <option value="dot">Simple red dot</option>
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div>
                 <h3 className="text-xs font-semibold">Minimize to system tray on close</h3>
                 <p className="text-xs text-[var(--text-muted)]">
                   Keep encrypted notifications active when closing the window
@@ -606,7 +630,7 @@ export function ProfileModal({
 
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="text-xs font-medium">Start Bloop when Windows signs in</div>
+                <div className="text-xs font-medium">Start Zahoo when Windows signs in</div>
                 <div className="text-[11px] text-[var(--text-muted)]">
                   Launch minimized to the system tray at Windows sign-in
                 </div>
@@ -614,7 +638,7 @@ export function ProfileModal({
               <button
                 type="button"
                 role="switch"
-                aria-label="Start Bloop when Windows signs in"
+                aria-label="Start Zahoo when Windows signs in"
                 aria-checked={desktopPreferences.launch_at_startup}
                 onClick={() =>
                   void onUpdateDesktopPreferences({

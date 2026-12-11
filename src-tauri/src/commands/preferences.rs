@@ -8,8 +8,9 @@ use uuid::Uuid;
 use crate::platform::dpapi::{ConversationAlertMode, DpapiProtectedSession, TimedMuteEntry};
 use crate::platform::preferences::{
     is_valid_idle_lock_minutes, save_preferences_to_path, NotificationPrivacyMode,
+    TaskbarBadgeStyle,
 };
-use crate::platform::taskbar::update_taskbar_unread_badge;
+use crate::platform::taskbar::update_taskbar_unread_badge_with_style;
 
 use super::{compute_total_unread, AppError, AppState, DesktopPreferencesDto, TimedMuteDto};
 
@@ -26,6 +27,7 @@ pub fn preferences_get_core(state: &AppState) -> DesktopPreferencesDto {
         show_typing_indicators: prefs.show_typing_indicators,
         generate_link_previews: prefs.generate_link_previews,
         share_last_active: prefs.share_last_active,
+        taskbar_badge_style: prefs.taskbar_badge_style,
     }
 }
 
@@ -46,6 +48,7 @@ pub struct PreferencesUpdatePatch {
     pub show_typing_indicators: Option<bool>,
     pub generate_link_previews: Option<bool>,
     pub share_last_active: Option<bool>,
+    pub taskbar_badge_style: Option<TaskbarBadgeStyle>,
     pub muted_conversation_ids: Option<Vec<String>>,
     pub conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
     pub archived_conversation_ids: Option<Vec<String>>,
@@ -281,6 +284,9 @@ pub async fn preferences_update_extended_core(
         if let Some(sla) = patch.share_last_active {
             prefs.share_last_active = sla;
         }
+        if let Some(tbs) = patch.taskbar_badge_style {
+            prefs.taskbar_badge_style = tbs;
+        }
         save_preferences_to_path(&state.preferences_path, &prefs)
             .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
         prefs.clone()
@@ -433,6 +439,7 @@ pub async fn preferences_update_extended_core(
         show_typing_indicators: updated_prefs.show_typing_indicators,
         generate_link_previews: updated_prefs.generate_link_previews,
         share_last_active: updated_prefs.share_last_active,
+        taskbar_badge_style: updated_prefs.taskbar_badge_style,
     })
 }
 
@@ -476,6 +483,7 @@ pub async fn preferences_update<R: Runtime>(
     show_typing_indicators: Option<bool>,
     generate_link_previews: Option<bool>,
     share_last_active: Option<bool>,
+    taskbar_badge_style: Option<TaskbarBadgeStyle>,
     muted_conversation_ids: Option<Vec<String>>,
     conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
     archived_conversation_ids: Option<Vec<String>>,
@@ -494,6 +502,7 @@ pub async fn preferences_update<R: Runtime>(
             show_typing_indicators,
             generate_link_previews,
             share_last_active,
+            taskbar_badge_style,
             muted_conversation_ids,
             conversation_alert_modes,
             archived_conversation_ids,
@@ -568,12 +577,17 @@ pub fn should_notify_for_message(
 }
 
 pub async fn refresh_taskbar_badge<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
+    let style = state
+        .preferences
+        .lock()
+        .expect("preferences mutex")
+        .taskbar_badge_style;
     if let Ok(sess) = state.ensure_active_session().await {
         if let Ok(total) = compute_total_unread(state, &sess).await {
-            update_taskbar_unread_badge(app, total);
+            update_taskbar_unread_badge_with_style(app, total, style);
         }
     } else {
-        update_taskbar_unread_badge(app, 0);
+        update_taskbar_unread_badge_with_style(app, 0, style);
     }
 }
 

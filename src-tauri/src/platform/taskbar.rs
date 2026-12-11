@@ -1,5 +1,7 @@
 use tauri::{AppHandle, Runtime};
 
+use super::preferences::TaskbarBadgeStyle;
+
 /// Formats the taskbar unread count (`1`..`99+`). Returns `None` when count is 0.
 pub fn format_badge_label(unread_count: u32) -> Option<String> {
     if unread_count == 0 {
@@ -11,8 +13,57 @@ pub fn format_badge_label(unread_count: u32) -> Option<String> {
     }
 }
 
+pub fn format_badge_accessibility_description(
+    unread_count: u32,
+    style: TaskbarBadgeStyle,
+) -> Option<String> {
+    if unread_count == 0 {
+        return None;
+    }
+    match style {
+        TaskbarBadgeStyle::Dot => Some("Unread messages".to_string()),
+        TaskbarBadgeStyle::Count => {
+            format_badge_label(unread_count).map(|label| format!("{label} unread messages"))
+        }
+    }
+}
+
 /// Renders a 32x32 BGRA bitmap badge for Windows `ITaskbarList3::SetOverlayIcon`.
 pub fn render_unread_badge_bgra(unread_count: u32) -> Option<[u8; 32 * 32 * 4]> {
+    render_unread_badge_bgra_with_style(unread_count, TaskbarBadgeStyle::Count)
+}
+
+pub fn render_unread_badge_bgra_with_style(
+    unread_count: u32,
+    style: TaskbarBadgeStyle,
+) -> Option<[u8; 32 * 32 * 4]> {
+    if unread_count == 0 {
+        return None;
+    }
+    if style == TaskbarBadgeStyle::Dot {
+        let mut pixels = [0u8; 32 * 32 * 4];
+        for y in 0..32i32 {
+            for x in 0..32i32 {
+                let dx = (x as f32) - 15.5;
+                let dy = (y as f32) - 15.5;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let idx = ((y * 32 + x) * 4) as usize;
+                if dist <= 11.0 {
+                    // BGRA for #EF4444 (R=239, G=68, B=68)
+                    pixels[idx] = 68;
+                    pixels[idx + 1] = 68;
+                    pixels[idx + 2] = 239;
+                    pixels[idx + 3] = 255;
+                } else if dist <= 12.5 {
+                    pixels[idx] = 220;
+                    pixels[idx + 1] = 220;
+                    pixels[idx + 2] = 220;
+                    pixels[idx + 3] = 220;
+                }
+            }
+        }
+        return Some(pixels);
+    }
     let label = format_badge_label(unread_count)?;
     let mut pixels = [0u8; 32 * 32 * 4];
 
@@ -151,6 +202,30 @@ static APPLIED_BADGE_COUNT: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(u32::MAX);
 
 #[cfg(windows)]
+static DESIRED_BADGE_STYLE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(windows)]
+static APPLIED_BADGE_STYLE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(u8::MAX);
+
+#[cfg(windows)]
+fn style_to_u8(style: TaskbarBadgeStyle) -> u8 {
+    match style {
+        TaskbarBadgeStyle::Count => 0,
+        TaskbarBadgeStyle::Dot => 1,
+    }
+}
+
+#[cfg(windows)]
+fn u8_to_style(val: u8) -> TaskbarBadgeStyle {
+    match val {
+        1 => TaskbarBadgeStyle::Dot,
+        _ => TaskbarBadgeStyle::Count,
+    }
+}
+
+#[cfg(windows)]
 pub struct OwnedHicon(pub windows::Win32::UI::WindowsAndMessaging::HICON);
 
 #[cfg(windows)]
@@ -235,7 +310,12 @@ pub fn create_badge_hicon(bgra: &[u8; 32 * 32 * 4]) -> windows::core::Result<Own
 }
 
 #[cfg(windows)]
-fn apply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32, force: bool) {
+fn apply_taskbar_unread_badge<R: Runtime>(
+    app: &AppHandle<R>,
+    unread_count: u32,
+    style: TaskbarBadgeStyle,
+    force: bool,
+) {
     use std::sync::atomic::Ordering;
     use tauri::Manager;
     use windows::core::PCWSTR;
@@ -247,7 +327,11 @@ fn apply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32,
     use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
     use windows::Win32::UI::WindowsAndMessaging::HICON;
 
-    if !force && APPLIED_BADGE_COUNT.load(Ordering::SeqCst) == unread_count {
+    let style_u8 = style_to_u8(style);
+    if !force
+        && APPLIED_BADGE_COUNT.load(Ordering::SeqCst) == unread_count
+        && APPLIED_BADGE_STYLE.load(Ordering::SeqCst) == style_u8
+    {
         return;
     }
 
@@ -262,11 +346,13 @@ fn apply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32,
     };
     let hwnd_raw = hwnd.0 as isize;
 
-    let badge = render_unread_badge_bgra(unread_count);
-    let label = format_badge_label(unread_count);
+    let badge = render_unread_badge_bgra_with_style(unread_count, style);
+    let desc_text = format_badge_accessibility_description(unread_count, style);
 
     let _ = window.run_on_main_thread(move || unsafe {
-        if DESIRED_BADGE_COUNT.load(Ordering::SeqCst) != unread_count {
+        if DESIRED_BADGE_COUNT.load(Ordering::SeqCst) != unread_count
+            || DESIRED_BADGE_STYLE.load(Ordering::SeqCst) != style_u8
+        {
             return;
         }
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
@@ -276,11 +362,11 @@ fn apply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32,
                 if let Err(err) = taskbar.HrInit() {
                     tracing::warn!("ITaskbarList3::HrInit failed: {:?}", err);
                 } else {
-                    let result = match (badge, label) {
+                    let result = match (badge, desc_text) {
                         (Some(bgra), Some(text)) => match create_badge_hicon(&bgra) {
                             Ok(owned_hicon) => {
                                 let desc: Vec<u16> =
-                                    format!("{text} unread messages\0").encode_utf16().collect();
+                                    format!("{text}\0").encode_utf16().collect();
                                 taskbar.SetOverlayIcon(hwnd, owned_hicon.0, PCWSTR(desc.as_ptr()))
                             }
                             Err(err) => Err(err),
@@ -290,6 +376,7 @@ fn apply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32,
                     match result {
                         Ok(()) => {
                             APPLIED_BADGE_COUNT.store(unread_count, Ordering::SeqCst);
+                            APPLIED_BADGE_STYLE.store(style_u8, Ordering::SeqCst);
                         }
                         Err(err) => {
                             tracing::warn!("ITaskbarList3::SetOverlayIcon failed: {:?}", err);
@@ -308,11 +395,25 @@ fn apply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32,
 }
 
 #[cfg(windows)]
-pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32) {
+pub fn update_taskbar_unread_badge_with_style<R: Runtime>(
+    app: &AppHandle<R>,
+    unread_count: u32,
+    style: TaskbarBadgeStyle,
+) {
     use std::sync::atomic::Ordering;
 
     DESIRED_BADGE_COUNT.store(unread_count, Ordering::SeqCst);
-    apply_taskbar_unread_badge(app, unread_count, false);
+    DESIRED_BADGE_STYLE.store(style_to_u8(style), Ordering::SeqCst);
+    apply_taskbar_unread_badge(app, unread_count, style, false);
+}
+
+#[cfg(windows)]
+pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32) {
+    use std::sync::atomic::Ordering;
+
+    let style = u8_to_style(DESIRED_BADGE_STYLE.load(Ordering::SeqCst));
+    DESIRED_BADGE_COUNT.store(unread_count, Ordering::SeqCst);
+    apply_taskbar_unread_badge(app, unread_count, style, false);
 }
 
 #[cfg(windows)]
@@ -320,7 +421,16 @@ pub fn reapply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>) {
     use std::sync::atomic::Ordering;
 
     let unread_count = DESIRED_BADGE_COUNT.load(Ordering::SeqCst);
-    apply_taskbar_unread_badge(app, unread_count, true);
+    let style = u8_to_style(DESIRED_BADGE_STYLE.load(Ordering::SeqCst));
+    apply_taskbar_unread_badge(app, unread_count, style, true);
+}
+
+#[cfg(not(windows))]
+pub fn update_taskbar_unread_badge_with_style<R: Runtime>(
+    _app: &AppHandle<R>,
+    _unread_count: u32,
+    _style: TaskbarBadgeStyle,
+) {
 }
 
 #[cfg(not(windows))]

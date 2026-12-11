@@ -17,7 +17,7 @@ pub fn format_notification_content(
     preview: &str,
 ) -> (String, String) {
     if is_locked || privacy == NotificationPrivacyMode::Sealed {
-        return ("Bloop".to_string(), "New encrypted message".to_string());
+        return ("Zahoo".to_string(), "New encrypted message".to_string());
     }
     if privacy == NotificationPrivacyMode::SenderOnly {
         return (sender_display.to_string(), "New encrypted message".to_string());

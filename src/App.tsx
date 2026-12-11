@@ -81,6 +81,7 @@ const ContactNicknameModal = lazy(() =>
   }))
 );
 import { tauriClient } from "./lib/tauri-client";
+import { UserProfileCard, type ProfilePreviewTarget } from "./components/common/UserProfileCard";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
 import { useRealtimeEvents } from "./hooks/useRealtimeEvents";
@@ -147,6 +148,7 @@ import type {
   PresenceInfoDto,
   SavedBookmarkDto,
   SharedMediaItemDto,
+  TaskbarBadgeStyle,
   TimedMuteDto,
   TypingUserDto,
   UpdateStatusDto,
@@ -251,6 +253,7 @@ export function App() {
     launch_at_startup: false,
     send_read_receipts: true,
     show_typing_indicators: true,
+    taskbar_badge_style: "count",
   });
   const [manuallyUnreadConversationIds, setManuallyUnreadConversationIds] = useState<string[]>(
     []
@@ -271,6 +274,17 @@ export function App() {
     userId: string;
     originalDisplayName: string;
     username: string;
+  } | null>(null);
+  const [profilePreview, setProfilePreview] = useState<{
+    user: ProfilePreviewTarget;
+    anchorRect: {
+      top: number;
+      right: number;
+      bottom: number;
+      left: number;
+      width: number;
+      height: number;
+    };
   } | null>(null);
   const myAvailabilityRef = useRef<AvailabilityStatus>(myAvailability);
   myAvailabilityRef.current = myAvailability;
@@ -537,6 +551,9 @@ export function App() {
       launchAtStartup?: boolean;
       sendReadReceipts?: boolean;
       showTypingIndicators?: boolean;
+      generateLinkPreviews?: boolean;
+      shareLastActive?: boolean;
+      taskbarBadgeStyle?: TaskbarBadgeStyle;
     }) => {
       const updated = await tauriClient.preferencesUpdate(patch);
       setDesktopPreferences(updated);
@@ -583,7 +600,7 @@ export function App() {
   }, [mutedConversationIds]);
 
   // Mirror the total unread message count into the window/document title
-  // (e.g. "(3) Bloop") so there's a way to tell at a glance whether anything
+  // (e.g. "(3) Zahoo") so there's a way to tell at a glance whether anything
   // new has arrived while minimized, behind other windows, or just not
   // focused — matching the Slack/Discord/Gmail convention (issue #42).
   // Muted conversations (see `mutedConversationIds`) are excluded from the
@@ -591,17 +608,40 @@ export function App() {
   // never puts a number back in front of the app the viewer just silenced.
   // Computed directly from `conversations` rather than reusing the
   // render-scoped `totalUnread` further down, since this effect must run
-  // unconditionally (reverting the title to plain "Bloop" once
+  // unconditionally (reverting the title to plain "Zahoo" once
   // conversations are cleared on logout, before the authenticated view's
   // early return would even compute that render-scoped value).
   useEffect(() => {
     const totalUnreadForTitle = sumUnreadExcludingMuted(conversations, mutedConversationIds);
-    document.title = computeDocumentTitle("Bloop", totalUnreadForTitle);
+    document.title = computeDocumentTitle("Zahoo", totalUnreadForTitle);
   }, [conversations, mutedConversationIds]);
 
   useEffect(() => {
     setSpoilerResetVersion((v) => v + 1);
+    setProfilePreview(null);
   }, [selectedConversationId]);
+
+  const handleAvatarClick = useCallback(
+    (target: ProfilePreviewTarget, rect: DOMRect) => {
+      if (!user || target.userId === user.id) return;
+      setProfilePreview((prev) =>
+        prev?.user.userId === target.userId
+          ? null
+          : {
+              user: target,
+              anchorRect: {
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+                left: rect.left,
+                width: rect.width,
+                height: rect.height,
+              },
+            }
+      );
+    },
+    [user]
+  );
 
   useEffect(() => {
     const applyFocus = (nextFocused: boolean) => {
@@ -1652,7 +1692,7 @@ export function App() {
     >
       <img
         src={appIcon}
-        alt="Bloop"
+        alt="Zahoo"
         className="w-14 h-14 rounded-2xl object-cover shadow-lg"
       />
       <p className="text-sm font-medium text-[var(--text-primary)]">
@@ -1872,6 +1912,7 @@ export function App() {
               spoilerResetVersion={spoilerResetVersion}
               contactNicknames={contactNicknames}
               onEditNickname={setNicknameTarget}
+              onAvatarClick={handleAvatarClick}
               onClose={handleCloseInspector}
               onJumpToMessage={scrollToMessage}
               onUnpinMessage={handleUnpinMessage}
@@ -1971,7 +2012,7 @@ export function App() {
             {updateStatus.phase === "available" && !updateBannerDismissed && (
               <div className="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--accent-primary)]/10 flex items-center justify-between gap-3 text-xs">
                 <span>
-                  Bloop v{updateStatus.latest_version} is available.
+                  Zahoo v{updateStatus.latest_version} is available.
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -2008,6 +2049,7 @@ export function App() {
                   contactNicknames={contactNicknames}
                   onEditNickname={setNicknameTarget}
                   isWindowFocused={isWindowFocused}
+                  onAvatarClick={handleAvatarClick}
                 />
                 {pinnedMessages.length > 0 && (
                   <PinnedMessageBanner
@@ -2084,6 +2126,7 @@ export function App() {
                   backgroundVerificationFailed={Boolean(
                     activeConversation.background_verification_failed
                   )}
+                  onAvatarClick={handleAvatarClick}
                 />
                 {activeTypingUsers.length > 0 && (
                   <TypingIndicator
@@ -2125,11 +2168,11 @@ export function App() {
               <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
                 <img
                   src={appIcon}
-                  alt="Bloop"
+                  alt="Zahoo"
                   className="w-14 h-14 rounded-2xl object-cover shadow-md mb-3"
                 />
                 <h2 className="text-base font-semibold mb-1">
-                  Bloop E2EE Workspace
+                  Zahoo E2EE Workspace
                 </h2>
                 <p className="text-xs text-[var(--text-muted)] max-w-xs">
                   Select a conversation or add a contact by exact username to
@@ -2312,6 +2355,14 @@ export function App() {
             }
           />
         </Suspense>
+      )}
+      {profilePreview && (
+        <UserProfileCard
+          user={profilePreview.user}
+          currentUserId={user.id}
+          anchorRect={profilePreview.anchorRect}
+          onClose={() => setProfilePreview(null)}
+        />
       )}
         </div>
         {privacyShieldOverlay}

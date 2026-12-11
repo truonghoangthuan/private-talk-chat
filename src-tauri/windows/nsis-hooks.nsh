@@ -5,6 +5,9 @@
   nsExec::ExecToStack 'taskkill /IM "${MAINBINARYNAME}.exe" /T /F'
   Pop $0
   Pop $1
+  nsExec::ExecToStack 'taskkill /IM "Bloop.exe" /T /F'
+  Pop $0
+  Pop $1
   Sleep 300
 !macroend
 
@@ -14,6 +17,7 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro _PRIVATE_TALK_STOP_RUNNING_APP
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Zahoo"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Bloop"
 !macroend
 

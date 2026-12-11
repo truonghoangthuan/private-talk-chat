@@ -143,7 +143,7 @@ async fn muted_unread_exclusion_and_locked_sealed_notification_override() {
         "Bob",
         "Top secret text",
     );
-    assert_eq!(title, "Bloop");
+    assert_eq!(title, "Zahoo");
     assert_eq!(body, "New encrypted message");
 
     let (title_unlocked, body_unlocked) = format_notification_content(

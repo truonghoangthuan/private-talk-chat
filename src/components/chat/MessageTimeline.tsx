@@ -10,6 +10,7 @@ import {
   shouldShowScrollToBottomButton,
 } from "../../lib/ui-polish";
 import { MessageBubble } from "./MessageBubble";
+import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 
 interface MessageTimelineProps {
   messages: MessageDto[];
@@ -63,6 +64,7 @@ interface MessageTimelineProps {
   isWindowFocused?: boolean;
   backgroundUrl?: string | null;
   backgroundVerificationFailed?: boolean;
+  onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
 }
 
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
@@ -125,6 +127,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   isWindowFocused = true,
   backgroundUrl = null,
   backgroundVerificationFailed = false,
+  onAvatarClick,
 }: MessageTimelineProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
@@ -473,6 +476,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   onClosePoll={onClosePoll}
                   isLiveArrival={Boolean(liveMessageIds?.has(item.message.id))}
                   expiryNowMs={item.message.expires_at ? expiryNowMs : 0}
+                  onAvatarClick={onAvatarClick}
                 />
               )
             )}

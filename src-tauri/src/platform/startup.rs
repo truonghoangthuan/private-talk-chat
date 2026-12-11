@@ -4,7 +4,7 @@ use super::PlatformError;
 
 pub const STARTUP_MINIMIZED_FLAG: &str = "--startup-minimized";
 
-pub fn startup_value_name(profile_override: Option<&str>) -> String {
+fn profile_scoped_value_name(prefix: &str, profile_override: Option<&str>) -> String {
     let env_profile = std::env::var("PRIVATE_TALK_PROFILE").ok();
     let profile = profile_override
         .or(env_profile.as_deref())
@@ -18,13 +18,21 @@ pub fn startup_value_name(profile_override: Option<&str>) -> String {
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                 .collect();
             if safe.is_empty() {
-                "Bloop".to_string()
+                prefix.to_string()
             } else {
-                format!("Bloop_{safe}")
+                format!("{prefix}_{safe}")
             }
         }
-        None => "Bloop".to_string(),
+        None => prefix.to_string(),
     }
+}
+
+pub fn startup_value_name(profile_override: Option<&str>) -> String {
+    profile_scoped_value_name("Zahoo", profile_override)
+}
+
+pub fn legacy_startup_value_name(profile_override: Option<&str>) -> String {
+    profile_scoped_value_name("Bloop", profile_override)
 }
 
 pub fn format_startup_command(exe_path: &Path) -> String {
@@ -168,13 +176,51 @@ fn run_subkey_w() -> Vec<u16> {
 }
 
 #[cfg(windows)]
+pub fn migrate_legacy_startup_entry_in_subkey(
+    subkey_w: &[u16],
+    launch_pref_enabled: bool,
+    profile_override: Option<&str>,
+    exe_path: &Path,
+) -> Result<bool, PlatformError> {
+    let legacy_name = legacy_startup_value_name(profile_override);
+    let legacy_present = is_launch_at_startup_enabled_in_subkey(subkey_w, &legacy_name)?;
+    if !launch_pref_enabled && !legacy_present {
+        return Ok(false);
+    }
+    let current_name = startup_value_name(profile_override);
+    set_launch_at_startup_in_subkey(subkey_w, &current_name, true, exe_path)?;
+    if legacy_present {
+        set_launch_at_startup_in_subkey(subkey_w, &legacy_name, false, exe_path)?;
+    }
+    Ok(true)
+}
+
+#[cfg(windows)]
+pub fn migrate_legacy_startup_entry(
+    launch_pref_enabled: bool,
+    profile_override: Option<&str>,
+) -> Result<bool, PlatformError> {
+    let exe_path = std::env::current_exe().map_err(|_| PlatformError::StartupRegistryError)?;
+    migrate_legacy_startup_entry_in_subkey(
+        &run_subkey_w(),
+        launch_pref_enabled,
+        profile_override,
+        &exe_path,
+    )
+}
+
+#[cfg(windows)]
 pub fn set_launch_at_startup(
     enabled: bool,
     profile_override: Option<&str>,
 ) -> Result<(), PlatformError> {
     let exe_path = std::env::current_exe().map_err(|_| PlatformError::StartupRegistryError)?;
+    let subkey = run_subkey_w();
     let value_name = startup_value_name(profile_override);
-    set_launch_at_startup_in_subkey(&run_subkey_w(), &value_name, enabled, &exe_path)
+    set_launch_at_startup_in_subkey(&subkey, &value_name, enabled, &exe_path)?;
+    let legacy_name = legacy_startup_value_name(profile_override);
+    let _ = set_launch_at_startup_in_subkey(&subkey, &legacy_name, false, &exe_path);
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -183,6 +229,14 @@ pub fn is_launch_at_startup_enabled(
 ) -> Result<bool, PlatformError> {
     let value_name = startup_value_name(profile_override);
     is_launch_at_startup_enabled_in_subkey(&run_subkey_w(), &value_name)
+}
+
+#[cfg(not(windows))]
+pub fn migrate_legacy_startup_entry(
+    _launch_pref_enabled: bool,
+    _profile_override: Option<&str>,
+) -> Result<bool, PlatformError> {
+    Ok(false)
 }
 
 #[cfg(not(windows))]

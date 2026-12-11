@@ -25,6 +25,7 @@ import {
   shouldTriggerDoubleClickReply,
 } from "../../lib/ui-polish";
 import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
+import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 import { FormattedMessageText } from "./FormattedMessageText";
 import { MediaViewer } from "./MediaViewer";
 
@@ -71,6 +72,7 @@ interface MessageBubbleProps {
   expiryNowMs?: number;
   spoilerResetVersion?: number;
   contactNicknames?: Record<string, string>;
+  onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
 }
 
 export interface BuildMessageContextMenuParams {
@@ -238,6 +240,7 @@ export const MessageBubble = memo(function MessageBubble({
   expiryNowMs,
   spoilerResetVersion = 0,
   contactNicknames,
+  onAvatarClick,
 }: MessageBubbleProps) {
   const renderedSeenBy = visibleSeenBy ?? message.seen_by;
   const senderDisplay = resolveUserDisplayName(
@@ -673,22 +676,50 @@ export const MessageBubble = memo(function MessageBubble({
         {!isOwn && (
           <div className="w-7 shrink-0 flex justify-center">
             {!isGroupedWithNext &&
-              (message.sender_avatar_url && !senderAvatarFailed ? (
-                  <img
-                    src={message.sender_avatar_url}
-                    alt=""
-                    decoding="async"
-                    onError={() => setSenderAvatarFailed(true)}
-                    className="w-7 h-7 rounded-full object-cover"
-                  />
-              ) : (
-                <div
-                  aria-hidden="true"
-                  className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center"
-                >
-                  {senderDisplay.slice(0, 2).toUpperCase()}
-                </div>
-              ))}
+              (() => {
+                const avatarVisual =
+                  message.sender_avatar_url && !senderAvatarFailed ? (
+                    <img
+                      src={message.sender_avatar_url}
+                      alt=""
+                      decoding="async"
+                      onError={() => setSenderAvatarFailed(true)}
+                      className="w-7 h-7 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div
+                      aria-hidden="true"
+                      className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[11px] font-semibold flex items-center justify-center"
+                    >
+                      {senderDisplay.slice(0, 2).toUpperCase()}
+                    </div>
+                  );
+                if (!onAvatarClick) {
+                  return avatarVisual;
+                }
+                return (
+                  <button
+                    type="button"
+                    data-profile-preview-trigger="true"
+                    aria-label={`View profile for ${senderDisplay}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAvatarClick(
+                        {
+                          userId: message.sender_id,
+                          username: message.sender_username,
+                          displayName: senderDisplay,
+                          avatarUrl: message.sender_avatar_url,
+                        },
+                        e.currentTarget.getBoundingClientRect()
+                      );
+                    }}
+                    className="rounded-full hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] transition-opacity cursor-pointer"
+                  >
+                    {avatarVisual}
+                  </button>
+                );
+              })()}
           </div>
         )}
         {isOwn && !editing && !message.pending && !isOutbox && (
