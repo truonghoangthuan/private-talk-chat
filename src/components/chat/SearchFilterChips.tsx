@@ -60,10 +60,10 @@ export function SearchFilterChips({
     : "";
 
   const chipCls = (active: boolean) =>
-    `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${
+    `ui-focus-ring focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus-ring)] inline-flex items-center gap-1 min-h-7 px-2.5 py-0.5 rounded-full text-xs font-medium border transition-colors ${
       active
         ? "bg-[var(--accent-primary)]/15 text-[var(--accent-text)] border-[var(--accent-primary)]/40"
-        : "text-[var(--text-muted)] border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        : "text-[var(--text-muted)] border-[var(--border-control)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
     }`;
 
   const mergedInvalid =
@@ -79,7 +79,7 @@ export function SearchFilterChips({
             aria-label="Filter by sender"
             value={activeFrom}
             onChange={(e) => onChangeQuery(setFromFilter(query, e.target.value || null))}
-            className="bg-transparent text-[11px] focus:outline-none cursor-pointer max-w-[110px]"
+            className="bg-transparent text-xs focus:outline-none cursor-pointer max-w-[110px]"
           >
             <option value="">Any</option>
             <option value="me">Me</option>
@@ -149,7 +149,7 @@ export function SearchFilterChips({
                 setCustomDateMode(true);
               }
             }}
-            className="bg-transparent text-[11px] focus:outline-none cursor-pointer"
+            className="bg-transparent text-xs focus:outline-none cursor-pointer"
           >
             <option value="">Anytime</option>
             <option value="today">Today</option>
@@ -167,13 +167,13 @@ export function SearchFilterChips({
             onChange={(e) =>
               onChangeQuery(setDateFilter(query, "on", e.target.value || null))
             }
-            className="px-1.5 py-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[11px] focus:outline-none"
+            className="ui-input px-1.5 py-0.5 text-xs"
           />
         )}
       </div>
 
       {mergedInvalid.length > 0 && (
-        <p role="note" className="text-[11px] text-amber-400">
+        <p role="note" className="text-xs text-[var(--status-warning-text)]">
           Ignored invalid filter{mergedInvalid.length > 1 ? "s" : ""}:{" "}
           {mergedInvalid.join(", ")}
         </p>

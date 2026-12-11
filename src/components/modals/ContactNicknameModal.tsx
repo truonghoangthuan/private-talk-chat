@@ -67,13 +67,13 @@ export function ContactNicknameModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-2xl overflow-hidden"
+        className="w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-[var(--border-hairline)] flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Tag className="w-4 h-4 text-[var(--accent-text)]" />
-            <h3 id="contact-nickname-modal-title" className="text-sm font-semibold">
+            <h3 id="contact-nickname-modal-title" className="text-base font-semibold">
               Local Nickname
             </h3>
           </div>
@@ -81,14 +81,14 @@ export function ContactNicknameModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="ui-icon-btn"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4">
-          <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] px-3 py-2.5 text-xs space-y-0.5">
+          <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-default)] px-3 py-2.5 text-xs space-y-0.5">
             <div className="font-medium text-[var(--text-primary)]">
               Original profile name: {originalDisplayName}
             </div>
@@ -110,20 +110,20 @@ export function ContactNicknameModal({
               onChange={(e) => setValue(e.target.value)}
               placeholder={originalDisplayName}
               maxLength={160}
-              className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+              className="ui-input w-full px-3 py-2 text-sm"
             />
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
               <span className="inline-flex items-center gap-1">
-                <Lock className="w-3 h-3" />
+                <Lock className="w-3 h-3 shrink-0" />
                 Stored only on this Windows device in your encrypted profile.
               </span>
-              <span className={isOverLimit ? "text-[#EF4444] font-medium" : undefined}>
+              <span className={`tabular-nums shrink-0 ${isOverLimit ? "text-[var(--status-alert-text)] font-medium" : ""}`}>
                 {charCount}/64
               </span>
             </div>
           </div>
 
-          {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+          {error && <p className="text-xs text-[var(--status-alert-text)]">{error}</p>}
 
           <div className="flex items-center justify-between gap-2 pt-1">
             {currentNickname ? (
@@ -131,7 +131,7 @@ export function ContactNicknameModal({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleClear()}
-                className="px-3 py-1.5 rounded-xl text-xs font-medium text-[#EF4444] hover:bg-[#EF4444]/10 disabled:opacity-50"
+                className="ui-btn-ghost text-xs !text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
               >
                 Clear nickname
               </button>
@@ -143,14 +143,14 @@ export function ContactNicknameModal({
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="px-3.5 py-1.5 rounded-xl border border-[var(--border-hairline)] text-xs font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                className="ui-btn-secondary text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy || isOverLimit}
-                className="px-4 py-1.5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold hover:bg-[var(--accent-primary)]/90 disabled:opacity-50"
+                className="ui-btn-primary text-xs"
               >
                 {busy ? "Saving..." : "Save"}
               </button>

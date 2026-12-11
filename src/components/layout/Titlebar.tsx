@@ -69,7 +69,7 @@ export function Titlebar({
     <header
       data-tauri-drag-region
       onDoubleClick={() => void handleToggleMaximize()}
-      className="h-8 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] text-[var(--text-primary)] z-50"
+      className="h-8 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] text-[var(--text-primary)] z-50"
     >
       <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
         {unlocked && onToggleSidebar && (
@@ -87,7 +87,7 @@ export function Titlebar({
                 ? "Expand sidebar (Ctrl+\\)"
                 : "Collapse sidebar (Ctrl+\\)"
             }
-            className="relative h-6 px-1.5 rounded-md inline-flex items-center justify-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            className="ui-focus-ring-inset relative h-7 min-w-7 px-1.5 rounded-md inline-flex items-center justify-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="w-3.5 h-3.5" />
@@ -97,7 +97,7 @@ export function Titlebar({
             {sidebarCollapsed && unreadConversationCount > 0 && (
               <span
                 aria-label={`${unreadConversationCount} unread conversations`}
-                className="min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums"
+                className="min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)] text-white text-xs font-bold inline-flex items-center justify-center tabular-nums"
               >
                 {unreadConversationCount > 99 ? "99+" : unreadConversationCount}
               </span>
@@ -117,11 +117,11 @@ export function Titlebar({
             onClick={onOpenSearch}
             title="Quick Switcher & Global Search (Ctrl+K)"
             aria-label="Global Search"
-            className="h-6 px-2 mr-1 rounded-md inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            className="ui-focus-ring-inset h-7 px-2 mr-1 rounded-md inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
-            <Search className="w-3 h-3" />
+            <Search className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Search</span>
-            <kbd className="text-[10px] opacity-70 font-mono">Ctrl+K</kbd>
+            <kbd className="text-[0.6875rem] opacity-75 font-mono">Ctrl+K</kbd>
           </button>
         )}
 
@@ -130,7 +130,7 @@ export function Titlebar({
           onClick={() => void loadCurrentWindow().then((win) => win.minimize()).catch(() => {})}
           aria-label="Minimize"
           title="Minimize"
-          className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="ui-focus-ring-inset w-8 h-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
         >
           <Minus className="w-3.5 h-3.5" />
         </button>
@@ -140,7 +140,7 @@ export function Titlebar({
           onClick={() => void handleToggleMaximize()}
           aria-label={maximized ? "Restore" : "Maximize"}
           title={maximized ? "Restore" : "Maximize"}
-          className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="ui-focus-ring-inset w-8 h-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
         >
           {maximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
         </button>
@@ -150,7 +150,7 @@ export function Titlebar({
           onClick={() => void loadCurrentWindow().then((win) => win.close()).catch(() => {})}
           aria-label="Close"
           title="Close"
-          className="w-8 h-6 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[#EF4444] hover:text-white transition-colors"
+          className="ui-focus-ring-inset w-8 h-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--status-alert)] hover:text-white transition-colors"
         >
           <X className="w-3.5 h-3.5" />
         </button>

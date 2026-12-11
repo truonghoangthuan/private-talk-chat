@@ -81,13 +81,13 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label="Create poll"
-        className="animate-scale-in w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-2xl"
+        className="animate-scale-in w-full max-w-md rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-elevated)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-[var(--accent-text)]" />
-            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
               Create Group Poll
             </h2>
           </div>
@@ -95,7 +95,7 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Close poll creator"
-            className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="ui-icon-btn"
           >
             <X className="w-4 h-4" />
           </button>
@@ -110,7 +110,7 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
               >
                 Question
               </label>
-              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              <span className="text-xs text-[var(--text-muted)] tabular-nums">
                 {question.trim().length}/{POLL_MAX_QUESTION_LEN}
               </span>
             </div>
@@ -125,20 +125,20 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
               }}
               placeholder="Ask the group a question..."
               autoFocus
-              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              className="ui-input w-full px-3 py-2 text-sm"
             />
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">
+              <span className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
                 Options ({options.length}/{POLL_MAX_OPTIONS})
               </span>
               {options.length < POLL_MAX_OPTIONS && (
                 <button
                   type="button"
                   onClick={() => setOptions((prev) => [...prev, ""])}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline"
+                  className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs !text-[var(--accent-text)]"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add option
@@ -159,7 +159,7 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
                   }}
                   placeholder={`Option ${idx + 1}`}
                   aria-label={`Option ${idx + 1}`}
-                  className="flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface-elevated)] px-3 py-1.5 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                  className="ui-input flex-1 px-3 py-1.5 text-sm"
                 />
                 {options.length > POLL_MIN_OPTIONS && (
                   <button
@@ -168,7 +168,7 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
                       setOptions((prev) => prev.filter((_, i) => i !== idx))
                     }
                     aria-label={`Remove option ${idx + 1}`}
-                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--status-alert)] hover:bg-[var(--bg-hover)]"
+                    className="ui-icon-btn-sm hover:!text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -182,7 +182,7 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
               <p className="text-xs font-medium text-[var(--text-primary)]">
                 Allow multiple choices
               </p>
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-xs text-[var(--text-muted)]">
                 Members can select more than one option
               </p>
             </div>
@@ -192,8 +192,8 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
               aria-checked={allowMultiple}
               aria-label="Allow multiple choices"
               onClick={() => setAllowMultiple((v) => !v)}
-              className={`relative w-9 h-5 rounded-full transition-colors ${
-                allowMultiple ? "bg-[var(--accent-primary)]" : "bg-[var(--bg-hover)]"
+              className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
+                allowMultiple ? "bg-[var(--accent-primary)]" : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
               }`}
             >
               <span
@@ -205,7 +205,7 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
           </div>
 
           {error && (
-            <p role="alert" className="text-xs text-[var(--status-alert)]">
+            <p role="alert" className="text-xs text-[var(--status-alert-text)]">
               {error}
             </p>
           )}
@@ -214,14 +214,14 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              className="ui-btn-secondary text-xs"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={!validation.ok || busy}
-              className="px-4 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary)]/90 disabled:opacity-50"
+              className="ui-btn-primary text-xs"
             >
               {busy ? "Creating..." : "Create poll"}
             </button>

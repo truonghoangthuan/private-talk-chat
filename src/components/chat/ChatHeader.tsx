@@ -118,7 +118,7 @@ export const ChatHeader = memo(function ChatHeader({
     : peerMeta?.dotClass ?? "bg-slate-500";
 
   return (
-    <header className="h-14 shrink-0 px-5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
+    <header className="h-14 shrink-0 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
       <div className="flex items-center gap-3 min-w-0">
         <div className="relative">
           {conversation.is_group && conversation.avatar_url && !avatarFailed ? (
@@ -145,7 +145,7 @@ export const ChatHeader = memo(function ChatHeader({
                   e.currentTarget.getBoundingClientRect()
                 )
               }
-              className="block rounded-full hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] transition-opacity cursor-pointer"
+              className="ui-focus-ring block rounded-full hover:opacity-90 transition-opacity cursor-pointer"
             >
               {peer.avatar_url && !avatarFailed ? (
                 <img
@@ -216,13 +216,13 @@ export const ChatHeader = memo(function ChatHeader({
                     ? `Edit local nickname (${peer.display_name} @${peer.username})`
                     : "Set local nickname"
                 }
-                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+                className="ui-icon-btn-sm hover:!text-[var(--accent-text)]"
               >
                 <Tag className="w-3.5 h-3.5" />
               </button>
             )}
             <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-online)]/10 text-[var(--status-online)] text-xs font-medium"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-online)]/10 text-[var(--status-online-text)] text-xs font-medium"
               title="End-to-End Encrypted with ChaCha20-Poly1305 & Ed25519"
             >
               <Lock className="w-3 h-3" />
@@ -230,7 +230,7 @@ export const ChatHeader = memo(function ChatHeader({
             </span>
             {formatDisappearingTimerLabel(conversation.disappearing_ttl_seconds) && (
               <span
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/12 text-amber-500 text-xs font-medium"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-warning)]/12 text-[var(--status-warning-text)] text-xs font-medium tabular-nums"
                 title="Disappearing messages timer enabled"
               >
                 <Timer className="w-3 h-3" />
@@ -249,10 +249,10 @@ export const ChatHeader = memo(function ChatHeader({
           aria-label="Search in conversation"
           aria-pressed={searchOpen}
           title="Search in conversation"
-          className={`p-1.5 rounded-lg transition-colors ${
+          className={`ui-icon-btn ${
             searchOpen
-              ? "bg-[var(--accent-primary)] text-white"
-              : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              ? "!bg-[var(--accent-primary)] !text-white"
+              : ""
           }`}
         >
           <Search className="w-3.5 h-3.5" />
@@ -262,7 +262,7 @@ export const ChatHeader = memo(function ChatHeader({
           <button
             type="button"
             onClick={onOpenGroupDrawer}
-            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-hover)] text-xs font-medium flex items-center gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+            className="ui-btn-secondary px-2.5 py-1.5 text-xs gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)]/50"
           >
             <Settings2 aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
             Group Settings
@@ -275,17 +275,17 @@ export const ChatHeader = memo(function ChatHeader({
           aria-label="Vault Inspector"
           aria-pressed={inspectorOpen}
           title={inspectorOpen ? "Close Vault Inspector" : "Open Vault Inspector"}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+          className={`ui-focus-ring min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
             inspectorOpen
               ? "bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white"
-              : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              : "border-[var(--border-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           }`}
         >
           <PanelRight aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
           <span>Inspector</span>
           {pinnedCount > 0 && (
             <span
-              className={`px-1.5 rounded-full text-[11px] font-semibold ${
+              className={`px-1.5 rounded-full text-xs font-semibold tabular-nums ${
                 inspectorOpen
                   ? "bg-white/20 text-white"
                   : "bg-[var(--bg-surface-elevated)] text-[var(--text-muted)]"

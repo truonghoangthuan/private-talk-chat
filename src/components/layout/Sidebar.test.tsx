@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { AppShell } from "./AppShell";
-import { buildConversationContextMenuItems, Sidebar } from "./Sidebar";
+import { buildConversationContextMenuItems, PREWARM_DWELL_MS, Sidebar } from "./Sidebar";
 import { Titlebar } from "./Titlebar";
 
 function renderSidebar(count: number, selectedConversationId: string | null = null) {
@@ -526,4 +526,5 @@ it("unmounts aside and resize separator when AppShell sidebarCollapsed is true a
     />
   );
   expect(sidebarWithCollapse).toContain('aria-label="Collapse sidebar"');
+  expect(PREWARM_DWELL_MS).toBe(150);
 });

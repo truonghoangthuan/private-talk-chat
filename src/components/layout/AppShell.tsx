@@ -83,7 +83,7 @@ export function AppShell({
           <aside
             id={sidebarId}
             style={{ width: sidebarWidth }}
-            className="shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-col"
+            className="shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col"
           >
             {sidebar}
           </aside>
@@ -118,7 +118,7 @@ export function AppShell({
               e.preventDefault();
               setIsResizing(true);
             }}
-            className="w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/40 active:bg-[var(--accent-primary)]/60 focus-visible:bg-[var(--accent-primary)] transition-colors"
+            className="ui-focus-ring-inset w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/40 active:bg-[var(--accent-primary)]/60 focus-visible:bg-[var(--accent-primary)] transition-colors"
           />
         </>
       )}

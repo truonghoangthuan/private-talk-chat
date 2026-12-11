@@ -44,7 +44,7 @@ export function ForwardMessageModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+        className="w-full max-w-md rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)] overflow-hidden flex flex-col max-h-[80vh]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
@@ -56,9 +56,9 @@ export function ForwardMessageModal({
         aria-modal="true"
         aria-label="Forward messages"
       >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)]">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Forward className="w-4 h-4 text-[var(--accent-primary)]" />
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-subtle)]">
+          <div className="flex items-center gap-2 text-base font-semibold">
+            <Forward className="w-4 h-4 text-[var(--accent-text)]" />
             <span>
               Forward {messageCount} {messageCount === 1 ? "message" : "messages"}
             </span>
@@ -67,13 +67,13 @@ export function ForwardMessageModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+            className="ui-icon-btn"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="relative border-b border-[var(--border-hairline)]">
+        <div className="relative border-b border-[var(--border-default)]">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             type="text"
@@ -81,12 +81,12 @@ export function ForwardMessageModal({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search destination conversation..."
-            className="w-full pl-10 pr-4 py-2.5 text-sm bg-transparent focus:outline-none"
+            className="w-full pl-10 pr-4 py-2.5 text-sm bg-transparent focus:outline-none ui-focus-ring-inset"
           />
         </div>
 
         {error && (
-          <div className="px-4 py-2 text-xs text-[#EF4444] bg-[#EF4444]/10 border-b border-[#EF4444]/30">
+          <div className="px-4 py-2 text-xs text-[var(--status-alert-text)] bg-[var(--status-alert)]/10 border-b border-[var(--status-alert)]/30">
             {error}
           </div>
         )}
@@ -116,7 +116,7 @@ export function ForwardMessageModal({
                       setForwardingTo(null);
                     }
                   }}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50"
+                  className="ui-focus-ring-inset w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50"
                 >
                   <span className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0">
                     {conv.is_self ? (

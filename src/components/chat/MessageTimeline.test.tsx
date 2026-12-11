@@ -4,7 +4,14 @@ import { MessageBubble } from "./MessageBubble";
 import { MessageTimeline } from "./MessageTimeline";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { formatClockTime } from "../../lib/formatting";
-import { buildTimelineItems, upsertMessageWithReplySync } from "../../lib/timeline";
+import {
+  buildTimelineItems,
+  canGroupMessages,
+  getBubbleRadiusClass,
+  resolveBubbleClusterPosition,
+  shouldAutoLoadEarlierMessages,
+  upsertMessageWithReplySync,
+} from "../../lib/timeline";
 import type { MessageDto, PinnedMessageDto } from "../../lib/types";
 
 function makeMessage(overrides: Partial<MessageDto> = {}): MessageDto {
@@ -777,5 +784,113 @@ describe("MessageTimeline poll card rendering", () => {
     expect(failedHtml).toContain(
       "Custom chat background failed integrity verification and was blocked."
     );
+  });
+
+  it("renders a calm 5-bubble skeleton on cold loads, #unread-id anchor, and gates top-scroll auto-pagination", () => {
+    const skeletonHtml = renderToStaticMarkup(
+      <MessageTimeline
+        conversationId="c-cold"
+        messages={[]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        loadingMessages={true}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(skeletonHtml).toContain('role="status"');
+    expect(skeletonHtml).toContain('aria-label="Loading messages"');
+
+    const unreadHtml = renderToStaticMarkup(
+      <MessageTimeline
+        conversationId="c-unread"
+        messages={[makeMessage({ id: "m1" }), makeMessage({ id: "m2", sender_id: "u2" })]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        unreadDividerMessageId="m2"
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(unreadHtml).toContain('id="unread-m2"');
+    expect(unreadHtml).toContain("New messages");
+
+    expect(shouldAutoLoadEarlierMessages(80, 150, true, false)).toBe(true);
+    expect(shouldAutoLoadEarlierMessages(80, 50, true, false)).toBe(false);
+    expect(shouldAutoLoadEarlierMessages(80, 150, false, false)).toBe(false);
+    expect(shouldAutoLoadEarlierMessages(80, 150, true, true)).toBe(false);
+    expect(shouldAutoLoadEarlierMessages(140, 200, true, false)).toBe(false);
+  });
+
+  it("applies asymmetric cluster radii, breaks across unread/epoch/system/verification boundaries, and renders top-corner floating pill", () => {
+    expect(resolveBubbleClusterPosition(false, false)).toBe("single");
+    expect(resolveBubbleClusterPosition(false, true)).toBe("top");
+    expect(resolveBubbleClusterPosition(true, true)).toBe("middle");
+    expect(resolveBubbleClusterPosition(true, false)).toBe("bottom");
+
+    expect(getBubbleRadiusClass(true, false, true)).toContain("rounded-br-md");
+    expect(getBubbleRadiusClass(true, true, true)).toContain("rounded-tr-md rounded-br-md");
+    expect(getBubbleRadiusClass(false, true, false)).toContain("rounded-tl-md");
+
+    const m1 = makeMessage({ id: "m1", sender_id: "u1", epoch: 1, created_at: "2026-11-26T15:05:00.000Z" });
+    const m2 = makeMessage({ id: "m2", sender_id: "u1", epoch: 1, created_at: "2026-11-26T15:05:10.000Z" });
+    const mEpochBreak = makeMessage({ id: "m3", sender_id: "u1", epoch: 2, created_at: "2026-11-26T15:05:20.000Z" });
+    const mSystem = makeMessage({
+      id: "m4",
+      sender_id: "u1",
+      epoch: 2,
+      created_at: "2026-11-26T15:05:30.000Z",
+      system_notice: { kind: "disappearing_timer_changed", ttl_seconds: 60 },
+    });
+    const mAfterSystem = makeMessage({ id: "m5", sender_id: "u1", epoch: 2, created_at: "2026-11-26T15:05:40.000Z" });
+
+    expect(canGroupMessages(m1, m2, "m2")).toBe(false);
+    expect(canGroupMessages(m1, m2, null)).toBe(true);
+    expect(canGroupMessages(m2, mEpochBreak, null)).toBe(false);
+    expect(canGroupMessages(mEpochBreak, mSystem, null)).toBe(false);
+    expect(canGroupMessages(mSystem, mAfterSystem, null)).toBe(false);
+
+    const groupedHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={m1}
+        isOwn={true}
+        isGroupedWithPrev={false}
+        isGroupedWithNext={true}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+        onToggleReaction={async () => {}}
+      />
+    );
+    expect(groupedHtml).toContain("rounded-br-md");
+    expect(groupedHtml).toContain('aria-label="Add reaction"');
+    expect(groupedHtml).toContain('aria-label="Reply to message"');
+    expect(groupedHtml).toContain('aria-label="Edit message"');
+    expect(groupedHtml).toContain('aria-label="More message actions"');
+    expect(groupedHtml).not.toContain('aria-label="Remove message"');
+    expect(groupedHtml).not.toContain('aria-label="Pin message"');
+
+    const peerHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={m2}
+        isOwn={false}
+        isGroupedWithPrev={true}
+        isGroupedWithNext={true}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(peerHtml).toContain("rounded-tl-md rounded-bl-md");
+    expect(peerHtml).toContain('aria-label="Copy message text"');
+    expect(peerHtml).toContain('aria-label="More message actions"');
   });
 });

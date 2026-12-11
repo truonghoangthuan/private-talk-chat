@@ -99,13 +99,13 @@ export function UserStatusDock({
   };
 
   return (
-    <div className="relative shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-2.5 py-2.5 flex items-center justify-between gap-2">
+    <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2.5 flex items-center justify-between gap-2">
       {statusOpen && onChangePresence && (
         <div
           ref={popoverRef}
           role="dialog"
           aria-label="Availability status"
-          className="absolute bottom-full left-2.5 right-2.5 mb-2 z-30 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 shadow-xl space-y-2.5"
+          className="absolute bottom-full left-2.5 right-2.5 mb-2 z-30 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] space-y-2.5"
         >
           <div className="space-y-1">
             {SELECTABLE_STATUSES.map((st) => {
@@ -117,7 +117,7 @@ export function UserStatusDock({
                   type="button"
                   disabled={savingStatus}
                   onClick={() => void applyPresence(st, draftNote.trim() || null)}
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                  className={`ui-focus-ring w-full min-h-8 flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
                     active
                       ? "bg-[var(--accent-primary)]/12 text-[var(--accent-text)] font-semibold"
                       : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
@@ -132,7 +132,7 @@ export function UserStatusDock({
               );
             })}
           </div>
-          <div className="space-y-1 pt-1 border-t border-[var(--border-hairline)]">
+          <div className="space-y-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
             <div className="flex items-center gap-1.5">
               <input
                 type="text"
@@ -147,13 +147,13 @@ export function UserStatusDock({
                 }}
                 placeholder="Set a status note (0–60 chars)..."
                 aria-label="Status note"
-                className="flex-1 px-2 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input flex-1 min-w-0 px-2.5 py-1.5 text-xs"
               />
               <button
                 type="button"
                 disabled={savingStatus}
                 onClick={() => void applyPresence(myAvailability, draftNote.trim() || null)}
-                className="px-2 py-1 rounded-lg bg-[var(--accent-primary)] text-white text-[11px] font-medium"
+                className="ui-btn-primary !min-h-8 px-2.5 py-1 text-xs"
               >
                 Save
               </button>
@@ -165,7 +165,7 @@ export function UserStatusDock({
                     setDraftNote("");
                     void applyPresence(myAvailability, null);
                   }}
-                  className="px-2 py-1 rounded-lg border border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="ui-btn-secondary px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   Clear
                 </button>
@@ -174,7 +174,7 @@ export function UserStatusDock({
             <div className="flex items-center justify-between gap-2 pt-0.5">
               <label
                 htmlFor="status-expiry-select"
-                className="text-[10px] text-[var(--text-muted)]"
+                className="text-xs text-[var(--text-muted)]"
               >
                 Clear after
               </label>
@@ -190,7 +190,7 @@ export function UserStatusDock({
                     void applyPresence(myAvailability, draftNote.trim() || null, preset);
                   }
                 }}
-                className="px-1.5 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input px-2 py-1 text-xs"
               >
                 {EXPIRY_PRESETS.map((p) => (
                   <option key={p.value} value={p.value}>
@@ -200,15 +200,15 @@ export function UserStatusDock({
               </select>
             </div>
             {remainingExpiry && (
-              <p className="text-[10px] text-[var(--accent-text)] font-medium">
+              <p className="text-xs text-[var(--accent-text)] font-medium tabular-nums">
                 Clears in {remainingExpiry}
               </p>
             )}
-            <p className="text-[10px] text-[var(--text-muted)]">
+            <p className="text-xs text-[var(--text-muted)]">
               Visible to contacts &amp; group members
             </p>
             {statusError && (
-              <p className="text-[11px] text-[#EF4444]" role="alert">
+              <p className="text-xs text-[var(--status-alert-text)]" role="alert">
                 {statusError}
               </p>
             )}
@@ -222,7 +222,7 @@ export function UserStatusDock({
           onClick={() => (onChangePresence ? setStatusOpen((v) => !v) : onOpenProfile())}
           aria-label="Availability status"
           title={`${presenceMeta.label}${myStatusNote ? ` — ${myStatusNote}` : ""}`}
-          className="relative shrink-0 p-1 rounded-full hover:bg-[var(--bg-hover)] transition-colors"
+          className="ui-focus-ring relative shrink-0 p-1 rounded-full hover:bg-[var(--bg-hover)] transition-colors"
         >
           {user.avatar_url && !avatarFailed ? (
             <img
@@ -250,12 +250,12 @@ export function UserStatusDock({
           onClick={onOpenProfile}
           aria-label="Profile and settings"
           title={`${user.display_name} (@${user.username})`}
-          className="min-w-0 flex-1 rounded-xl px-1.5 py-1 hover:bg-[var(--bg-hover)] transition-colors text-left"
+          className="ui-focus-ring min-w-0 flex-1 rounded-xl px-1.5 py-1 hover:bg-[var(--bg-hover)] transition-colors text-left"
         >
           <div className="text-xs font-semibold truncate text-[var(--text-primary)]">
             {user.display_name}
           </div>
-          <div className="text-[11px] truncate text-[var(--text-muted)]">
+          <div className="text-xs truncate text-[var(--text-muted)]">
             {myStatusNote ? `${presenceMeta.label} · ${myStatusNote}` : `@${user.username}`}
           </div>
         </button>
@@ -267,7 +267,7 @@ export function UserStatusDock({
           onClick={onLockSession}
           aria-label="Lock session"
           title="Quick Lock (Ctrl+L)"
-          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="ui-icon-btn hover:text-[var(--accent-text)]"
         >
           <Lock className="w-4 h-4" />
         </button>
@@ -277,8 +277,8 @@ export function UserStatusDock({
           onClick={onToggleDarkMode}
           aria-label="Dark mode"
           aria-pressed={darkMode}
-          title={darkMode ? "Switch to Cerulean Daylight (Light)" : "Switch to Sealed Vault Mica (Dark)"}
-          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+          title={darkMode ? "Switch to Zahoo Daylight (Light)" : "Switch to Zahoo Vault Night (Dark)"}
+          className="ui-icon-btn hover:text-[var(--accent-text)]"
         >
           {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </button>
@@ -288,7 +288,7 @@ export function UserStatusDock({
           onClick={onOpenShortcuts}
           aria-label="Keyboard shortcuts"
           title="Keyboard shortcuts (?)"
-          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="ui-icon-btn hover:text-[var(--accent-text)]"
         >
           <Keyboard className="w-4 h-4" />
         </button>
@@ -298,7 +298,7 @@ export function UserStatusDock({
           onClick={onOpenProfile}
           aria-label="Open settings"
           title="Profile & Settings"
-          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-text)] hover:bg-[var(--bg-hover)] transition-colors"
+          className="ui-icon-btn hover:text-[var(--accent-text)]"
         >
           <Settings className="w-4 h-4" />
         </button>

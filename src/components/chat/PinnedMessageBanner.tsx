@@ -65,14 +65,14 @@ export function PinnedMessageBanner({
 
   return (
     <div
-      className="flex items-center justify-between gap-2 px-4 py-1.5 bg-[var(--bg-surface)]/85 border-b border-[var(--border-hairline)] text-xs"
+      className="flex items-center justify-between gap-2 px-4 py-1.5 bg-[var(--bg-surface)]/85 border-b border-[var(--border-subtle)] text-xs"
       role="region"
       aria-label="Pinned message"
     >
       <button
         type="button"
         onClick={handleBannerClick}
-        className="flex-1 min-w-0 flex items-center gap-2 text-left rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] transition-colors"
+        className="ui-focus-ring flex-1 min-w-0 min-h-7 flex items-center gap-2 text-left rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-hover)] transition-colors"
         title="Jump to pinned message"
       >
         <Pin className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
@@ -85,7 +85,7 @@ export function PinnedMessageBanner({
         </span>
         <span className="truncate text-[var(--text-primary)]">{preview}</span>
         {validPins.length > 1 && (
-          <span className="shrink-0 ml-1 px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-medium tabular-nums">
+          <span className="shrink-0 ml-1 px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-medium tabular-nums">
             {safeIndex + 1} of {validPins.length}
           </span>
         )}
@@ -94,7 +94,7 @@ export function PinnedMessageBanner({
       <button
         type="button"
         onClick={onOpenAllPins}
-        className="shrink-0 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+        className="ui-btn-ghost !min-h-7 shrink-0 gap-0.5 px-2 py-0.5 text-xs"
         aria-label="View all pinned messages"
         title="View all pinned messages"
       >

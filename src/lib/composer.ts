@@ -200,6 +200,7 @@ export const INLINE_FORMAT_MARKERS = {
   italic: "*",
   strikethrough: "~~",
   spoiler: "||",
+  inline_code: "`",
 } as const;
 
 export type ComposerFormatShortcut = keyof typeof INLINE_FORMAT_MARKERS;
@@ -544,6 +545,7 @@ export function resolveComposerFormatShortcut(
   const lowerKey = key.toLowerCase();
   if (!shiftKey && lowerKey === "b") return "bold";
   if (!shiftKey && lowerKey === "i") return "italic";
+  if (!shiftKey && lowerKey === "e") return "inline_code";
   if (shiftKey && lowerKey === "x") return "strikethrough";
   return null;
 }
@@ -939,4 +941,73 @@ export function extractSelectedMessageQuote(
     return sanitizeReplyQuoteText(extracted);
   }
   return sanitizeReplyQuoteText(selection.toString());
+}
+
+export interface FailedSendRecoveryState {
+  rejectedText: string;
+  errorMessage: string;
+}
+
+export type FailedSendRecoveryResolution =
+  | { restoreDirect: true; text: string; recovery: null; errorMessage: string }
+  | { restoreDirect: false; text: null; recovery: FailedSendRecoveryState; errorMessage: string };
+
+export function resolveFailedSendRecovery(
+  submittedText: string,
+  currentDraftText: string,
+  errorMessage: string
+): FailedSendRecoveryResolution {
+  if (currentDraftText.trim().length === 0) {
+    return {
+      restoreDirect: true,
+      text: submittedText,
+      recovery: null,
+      errorMessage,
+    };
+  }
+  return {
+    restoreDirect: false,
+    text: null,
+    recovery: {
+      rejectedText: submittedText,
+      errorMessage,
+    },
+    errorMessage,
+  };
+}
+
+export function shouldAutoFocusComposer(params: {
+  selectedConversationId: string | null;
+  unlocked: boolean;
+  hasOpenModal: boolean;
+  searchOpen: boolean;
+  activeElement?: Element | null;
+}): boolean {
+  const { selectedConversationId, unlocked, hasOpenModal, searchOpen } = params;
+  if (!selectedConversationId || !unlocked || hasOpenModal || searchOpen) {
+    return false;
+  }
+  const active =
+    params.activeElement !== undefined
+      ? params.activeElement
+      : typeof document !== "undefined"
+        ? document.activeElement
+        : null;
+  if (!active) return true;
+  if (active.getAttribute?.("role") === "menuitem" || active.closest?.('[role="menuitem"]')) {
+    return false;
+  }
+  if (active.tagName === "INPUT") {
+    const input = active as HTMLInputElement;
+    const label = `${input.type} ${input.placeholder} ${input.getAttribute("aria-label") ?? ""}`.toLowerCase();
+    if (
+      input.type === "search" ||
+      label.includes("search") ||
+      label.includes("filter") ||
+      Boolean(active.closest?.('[role="search"]'))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

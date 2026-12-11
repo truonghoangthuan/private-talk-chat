@@ -18,8 +18,7 @@ interface MessageSearchBarProps {
   onQueryChange?: (query: string) => void;
 }
 
-const buttonClassName =
-  "p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current";
+const buttonClassName = "ui-icon-btn-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]";
 
 /**
  * Inline search bar for the currently-open conversation's loaded message
@@ -156,7 +155,7 @@ export function MessageSearchBar({
     <div
       role="search"
       aria-label="Conversation messages"
-      className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/70 flex flex-wrap items-center gap-x-2 gap-y-1"
+      className="animate-slide-up-fade px-5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 flex flex-wrap items-center gap-x-2 gap-y-1"
       onKeyDown={(e) => {
         if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
         e.preventDefault();
@@ -175,7 +174,7 @@ export function MessageSearchBar({
         placeholder="Search in conversation..."
         aria-label="Search in conversation"
         aria-describedby={scopeId}
-        className="flex-1 min-w-0 rounded-sm bg-transparent px-1 text-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current placeholder:text-[var(--text-muted)]"
+        className="ui-focus-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] flex-1 min-w-0 rounded-sm bg-transparent px-1 text-sm placeholder:text-[var(--text-muted)]"
       />
       {query !== "" && (
         <button

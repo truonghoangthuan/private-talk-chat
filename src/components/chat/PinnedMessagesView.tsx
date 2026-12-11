@@ -59,7 +59,7 @@ export function PinnedMessagesView({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter pinned messages..."
             aria-label="Filter pinned messages"
-            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+            className="ui-input w-full pl-8 pr-2.5 py-1.5 text-xs"
           />
           <span role="status" className="sr-only">
             {`${filteredMessages.length} pinned ${filteredMessages.length === 1 ? "message" : "messages"}`}
@@ -78,7 +78,7 @@ export function PinnedMessagesView({
         return (
           <div
             key={entry.message_id}
-            className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 p-3.5 space-y-2"
+            className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]/80 p-3.5 space-y-2"
           >
             <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -89,7 +89,7 @@ export function PinnedMessagesView({
                     contactNicknames
                   )}
                 </span>
-                <span className="text-[var(--text-muted)]">{sentAt}</span>
+                <span className="text-[var(--text-muted)] tabular-nums">{sentAt}</span>
                 {message.is_edited && (
                   <span className="italic text-[var(--text-muted)]">Edited</span>
                 )}
@@ -110,7 +110,7 @@ export function PinnedMessagesView({
                 <button
                   type="button"
                   onClick={() => onJumpToMessage(entry.message_id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-hairline)] hover:border-[var(--accent-primary)]/50 hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)]"
+                  className="ui-btn-secondary !min-h-7 gap-1 px-2.5 py-1 text-xs hover:border-[var(--accent-primary)]/50"
                 >
                   Jump to message
                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -118,7 +118,7 @@ export function PinnedMessagesView({
                 <button
                   type="button"
                   onClick={() => void onUnpinMessage(entry.message_id)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[#EF4444]/10 text-xs font-medium text-[var(--text-muted)] hover:text-[#EF4444]"
+                  className="ui-btn-ghost !min-h-7 gap-1 px-2 py-1 text-xs hover:!bg-[var(--status-alert)]/10 hover:!text-[var(--status-alert-text)]"
                   title="Unpin message"
                 >
                   <PinOff className="w-3.5 h-3.5" />

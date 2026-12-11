@@ -43,10 +43,12 @@ import {
   type EmojiShortcodeTriggerState,
   extractFirstHttpUrl,
   extractPastedImageFiles,
+  type FailedSendRecoveryState,
   filterMentionCandidates,
   formatFileSize,
   INLINE_FORMAT_MARKERS,
   insertTextAtCursor,
+  loadComposerFormattingOpen,
   loadComposerSendShortcutPreference,
   loadRecentEmojis,
   MAX_STAGED_ATTACHMENTS,
@@ -54,9 +56,12 @@ import {
   recordRecentEmoji,
   resolveComposerEscapeAction,
   resolveComposerFormatShortcut,
+  resolveFailedSendRecovery,
+  saveComposerFormattingOpen,
   saveComposerSendShortcutPreference,
   saveRecentEmojis,
   scheduleTextareaResize,
+  shouldAutoFocusComposer,
   shouldSubmitComposerOnEnterKeyPress,
   shouldTriggerEditLastMessage,
   stageAttachmentBatch,
@@ -92,6 +97,10 @@ interface MessageComposerProps {
   contactNicknames?: Record<string, string>;
   quickSendEmoji?: string;
   onChangeQuickSendEmoji?: (emoji: string | null) => Promise<void>;
+  conversationId?: string | null;
+  unlocked?: boolean;
+  hasOpenModal?: boolean;
+  searchOpen?: boolean;
 }
 
 export async function stagePastedImageViaIpc(
@@ -131,6 +140,10 @@ export function MessageComposer({
   contactNicknames,
   quickSendEmoji = "👍",
   onChangeQuickSendEmoji,
+  conversationId,
+  unlocked = true,
+  hasOpenModal = false,
+  searchOpen = false,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
@@ -139,7 +152,10 @@ export function MessageComposer({
   const [sending, setSending] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [showFormattingToolbar, setShowFormattingToolbar] = useState(true);
+  const [failedSendRecovery, setFailedSendRecovery] = useState<FailedSendRecoveryState | null>(null);
+  const [showFormattingToolbar, setShowFormattingToolbar] = useState(() =>
+    loadComposerFormattingOpen()
+  );
   const [linkPreview, setLinkPreview] = useState<LinkPreviewDto | null>(null);
   const [dismissedPreviewUrl, setDismissedPreviewUrl] = useState<string | null>(null);
   const previewSeqRef = useRef(0);
@@ -221,6 +237,24 @@ export function MessageComposer({
     if (!replyingTo?.id) return;
     textareaRef.current?.focus();
   }, [replyingTo?.id, replyQuoteText]);
+
+  useEffect(() => {
+    setFailedSendRecovery(null);
+    if (!conversationId) return;
+    if (
+      shouldAutoFocusComposer({
+        selectedConversationId: conversationId,
+        unlocked,
+        hasOpenModal,
+        searchOpen,
+      })
+    ) {
+      const raf = requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [conversationId]);
 
   useEffect(() => {
     const firstUrl = generateLinkPreviews ? extractFirstHttpUrl(text) : null;
@@ -620,78 +654,71 @@ export function MessageComposer({
 
   const submitMessage = async () => {
     setError(null);
+    setFailedSendRecovery(null);
     const trimmed = text.trim();
     if (!trimmed && !hasAttachment) return;
 
-    if (!hasAttachment) {
-      // Optimistic text-only send: clear and unlock composer immediately.
-      latestTextRef.current = "";
-      setText("");
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-        textareaRef.current.style.overflowY = "hidden";
-        lastTextareaHeightRef.current = 0;
-      }
-      if (isTypingSentRef.current) {
-        isTypingSentRef.current = false;
-        onTypingChange(false);
-      }
-      flushDraftNow("");
-      setMentionState(null);
-      setEmojiShortcodeState(null);
-      try {
-        await onSend(trimmed, undefined);
-      } catch (err) {
-        if (mountedRef.current) {
-          if (latestTextRef.current.trim() === "") {
-            latestTextRef.current = trimmed;
-            setText(trimmed);
-          }
-          setError(extractErrorMessage(err));
-        }
-      }
-      return;
-    }
+    const attachmentsSnapshot = stagedAttachmentsRef.current;
+    const first = attachmentsSnapshot[0];
+    const activePreview =
+      generateLinkPreviews &&
+      linkPreview &&
+      trimmed &&
+      trimmed.includes(linkPreview.url)
+        ? linkPreview
+        : null;
 
-    setSending(true);
-    try {
-      const first = stagedAttachments[0];
-      const activePreview =
-        generateLinkPreviews &&
-        linkPreview &&
-        trimmed &&
-        trimmed.includes(linkPreview.url)
-          ? linkPreview
-          : null;
-      await onSend(
-        trimmed || undefined,
-        first?.source === "path" ? first.filePath : undefined,
-        first?.source === "pasted" ? first.pasted : undefined,
-        stagedAttachments,
-        activePreview
-      );
-      latestTextRef.current = "";
-      setText("");
-      setLinkPreview(null);
-      setDismissedPreviewUrl(null);
-      previewSeqRef.current += 1;
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-        textareaRef.current.style.overflowY = "hidden";
-        lastTextareaHeightRef.current = 0;
-      }
+    // Clear composer synchronously (< 30 ms) before awaiting network/outbox IPC.
+    latestTextRef.current = "";
+    setText("");
+    setLinkPreview(null);
+    setDismissedPreviewUrl(null);
+    previewSeqRef.current += 1;
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.overflowY = "hidden";
+      lastTextareaHeightRef.current = 0;
+    }
+    if (attachmentsSnapshot.length > 0) {
       clearAttachment(false);
-      if (isTypingSentRef.current) {
-        isTypingSentRef.current = false;
-        onTypingChange(false);
+    }
+    if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
+      onTypingChange(false);
+    }
+    flushDraftNow("");
+    setMentionState(null);
+    setEmojiShortcodeState(null);
+
+    try {
+      if (attachmentsSnapshot.length > 0) {
+        await onSend(
+          trimmed || undefined,
+          first?.source === "path" ? first.filePath : undefined,
+          first?.source === "pasted" ? first.pasted : undefined,
+          attachmentsSnapshot,
+          activePreview
+        );
+      } else {
+        await onSend(trimmed, undefined, undefined, undefined, activePreview);
       }
-      flushDraftNow("");
-      setMentionState(null);
-      setEmojiShortcodeState(null);
     } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setSending(false);
+      if (!mountedRef.current) return;
+      const errMsg = extractErrorMessage(err);
+      if (trimmed) {
+        const recovery = resolveFailedSendRecovery(trimmed, latestTextRef.current, errMsg);
+        if (recovery.restoreDirect) {
+          latestTextRef.current = recovery.text;
+          setText(recovery.text);
+          flushDraftNow(recovery.text);
+          setFailedSendRecovery(null);
+          setError(recovery.errorMessage);
+        } else {
+          setFailedSendRecovery(recovery.recovery);
+        }
+      } else {
+        setError(errMsg);
+      }
     }
   };
 
@@ -776,7 +803,7 @@ export function MessageComposer({
       );
       if (shouldSubmit) {
         e.preventDefault();
-        if (!sending && (text.trim().length > 0 || hasAttachment)) {
+        if (text.trim().length > 0 || hasAttachment) {
           void submitMessage();
         }
         return;
@@ -875,12 +902,12 @@ export function MessageComposer({
       )}
       {linkPreview && (
         <div
-          className="animate-slide-up-fade mb-2 flex items-start justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
+          className="animate-slide-up-fade mb-2 flex items-start justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-default)] text-xs"
           aria-label="Link preview"
         >
           <div className="min-w-0">
             {linkPreview.site_name && (
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
+              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
                 {linkPreview.site_name}
               </div>
             )}
@@ -888,7 +915,7 @@ export function MessageComposer({
               {linkPreview.title}
             </div>
             {linkPreview.description && (
-              <div className="text-[11px] text-[var(--text-muted)] line-clamp-1">
+              <div className="text-xs text-[var(--text-muted)] line-clamp-1">
                 {linkPreview.description}
               </div>
             )}
@@ -899,7 +926,7 @@ export function MessageComposer({
               setDismissedPreviewUrl(linkPreview.url);
               setLinkPreview(null);
             }}
-            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+            className="ui-icon-btn-sm shrink-0"
             aria-label="Dismiss link preview"
             title="Dismiss link preview"
           >
@@ -936,7 +963,7 @@ export function MessageComposer({
           <button
             type="button"
             onClick={onCancelReply}
-            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+            className="ui-icon-btn-sm shrink-0"
             aria-label="Cancel reply"
             title="Cancel reply"
           >
@@ -946,21 +973,65 @@ export function MessageComposer({
       )}
 
       {error && (
-        <div className="animate-slide-up-fade mb-2 px-3 py-1.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444]">
+        <div className="animate-slide-up-fade mb-2 px-3 py-1.5 rounded-lg bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)]">
           {error}
         </div>
       )}
 
+      {failedSendRecovery && (
+        <div
+          role="alert"
+          className="animate-slide-up-fade mb-2 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)]"
+        >
+          <span className="min-w-0 truncate font-medium">
+            Send failed ({failedSendRecovery.errorMessage}): &ldquo;{failedSendRecovery.rejectedText}&rdquo;
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const combined = latestTextRef.current
+                  ? `${latestTextRef.current}\n${failedSendRecovery.rejectedText}`
+                  : failedSendRecovery.rejectedText;
+                handleTextChange(combined, combined.length);
+                setFailedSendRecovery(null);
+                requestAnimationFrame(() => textareaRef.current?.focus());
+              }}
+              className="ui-btn-secondary !min-h-7 !px-2.5 !py-0.5 text-xs"
+            >
+              Restore
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(failedSendRecovery.rejectedText).catch(() => {});
+              }}
+              className="ui-btn-secondary !min-h-7 !px-2.5 !py-0.5 text-xs"
+            >
+              Copy
+            </button>
+            <button
+              type="button"
+              onClick={() => setFailedSendRecovery(null)}
+              className="ui-icon-btn-sm"
+              aria-label="Dismiss failed message notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {stagedAttachments.length > 0 && (
-        <div className="animate-slide-up-fade mb-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2">
-          <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span className="font-medium">
+        <div className="animate-slide-up-fade mb-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-2">
+          <div className="mb-1.5 flex items-center justify-between text-xs text-[var(--text-muted)]">
+            <span className="font-medium tabular-nums">
               Staged attachments ({stagedAttachments.length} / {MAX_STAGED_ATTACHMENTS})
             </span>
             <button
               type="button"
               onClick={() => clearAttachment(true)}
-              className="hover:text-[var(--text-primary)] transition-colors"
+              className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
             >
               Clear all
             </button>
@@ -973,7 +1044,7 @@ export function MessageComposer({
               return (
                 <div
                   key={item.id}
-                  className="group relative flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] pl-1.5 pr-2 py-1 text-xs"
+                  className="group relative flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-1.5 pr-2 py-1 text-xs"
                 >
                   {item.kind === "image" && item.previewUrl ? (
                     <img
@@ -988,13 +1059,13 @@ export function MessageComposer({
                       ) : item.kind === "image" ? (
                         <ImageIcon className="w-4 h-4" />
                       ) : (
-                        <span className="text-[9px] font-bold tracking-tight">{ext.slice(0, 4)}</span>
+                        <span className="text-[0.625rem] font-bold tracking-tight">{ext.slice(0, 4)}</span>
                       )}
                     </span>
                   )}
                   <div className="min-w-0 max-w-[160px]">
                     <p className="truncate font-medium text-[var(--text-primary)]">{item.fileName}</p>
-                    <p className="text-[10px] text-[var(--text-muted)]">
+                    <p className="text-xs tabular-nums text-[var(--text-muted)]">
                       {item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ext}
                     </p>
                   </div>
@@ -1009,7 +1080,7 @@ export function MessageComposer({
                           : `Mark ${item.fileName} as spoiler`
                       }
                       title={item.isSpoiler ? "Spoiler enabled" : "Mark as spoiler"}
-                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-colors ${
+                      className={`px-2 py-0.5 min-h-7 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-all ui-focus-ring motion-safe:active:scale-[0.97] ${
                         item.isSpoiler
                           ? "bg-[var(--accent-primary)] text-white"
                           : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -1022,7 +1093,7 @@ export function MessageComposer({
                   <button
                     type="button"
                     onClick={() => removeStagedAttachment(item.id)}
-                    className="p-0.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                    className="ui-icon-btn-sm"
                     aria-label={`Remove ${item.fileName}`}
                     title={`Remove ${item.fileName}`}
                   >
@@ -1074,7 +1145,7 @@ export function MessageComposer({
               onClick={() => handleApplyFormat(style)}
               aria-label={label}
               title={title}
-              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+              className="ui-icon-btn-sm"
             >
               <Icon className="w-3.5 h-3.5" />
             </button>
@@ -1086,7 +1157,7 @@ export function MessageComposer({
         {mentionState && mentionCandidates.length > 0 && (
           <div
             ref={mentionListRef}
-            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-64 max-h-56 overflow-y-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-lg py-1"
+            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-64 max-h-56 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
           >
             {mentionCandidates.map((member, index) => {
               const resolvedName =
@@ -1102,13 +1173,13 @@ export function MessageComposer({
                   selectMention(member);
                 }}
                 onMouseEnter={() => setMentionActiveIndex(index)}
-                className={`w-full flex items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
+                className={`ui-focus-ring-inset w-full flex items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
                   index === mentionActiveIndex
                     ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
                     : "hover:bg-[var(--bg-hover)]"
                 }`}
               >
-                <span className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/20 flex items-center justify-center text-[10px] font-semibold text-[var(--accent-text)] shrink-0">
+                <span className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/20 flex items-center justify-center text-[0.6875rem] font-semibold text-[var(--accent-text)] shrink-0">
                   {resolvedName.charAt(0).toUpperCase()}
                 </span>
                 <span className="truncate font-medium">{resolvedName}</span>
@@ -1125,7 +1196,7 @@ export function MessageComposer({
             ref={emojiShortcodeListRef}
             role="listbox"
             aria-label="Emoji shortcode suggestions"
-            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-lg py-1"
+            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
           >
             {emojiShortcodeCandidates.map((entry, index) => (
               <button
@@ -1138,7 +1209,7 @@ export function MessageComposer({
                   selectEmojiShortcode(entry);
                 }}
                 onMouseEnter={() => setEmojiShortcodeActiveIndex(index)}
-                className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-sm transition-colors ${
+                className={`ui-focus-ring-inset w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-sm transition-colors ${
                   index === emojiShortcodeActiveIndex
                     ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
                     : "hover:bg-[var(--bg-hover)]"
@@ -1159,10 +1230,10 @@ export function MessageComposer({
             ref={emojiButtonRef}
             type="button"
             onClick={() => setShowEmojiPicker((v) => !v)}
-            className={`p-2.5 rounded-xl hover:bg-[var(--bg-hover)] transition-colors ${
+            className={`ui-icon-btn ${
               showEmojiPicker
-                ? "text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
-                : "text-[var(--text-muted)] hover:text-[var(--accent-text)]"
+                ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
+                : "hover:text-[var(--accent-text)]"
             }`}
             aria-label="Insert emoji"
             aria-expanded={showEmojiPicker}
@@ -1185,14 +1256,20 @@ export function MessageComposer({
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => setShowFormattingToolbar((v) => !v)}
-          className={`px-2 py-2.5 rounded-xl text-xs font-semibold hover:bg-[var(--bg-hover)] transition-colors ${
+          onClick={() =>
+            setShowFormattingToolbar((v) => {
+              const next = !v;
+              saveComposerFormattingOpen(next);
+              return next;
+            })
+          }
+          className={`ui-icon-btn !w-auto px-2.5 text-xs font-semibold ${
             showFormattingToolbar
-              ? "text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
-              : "text-[var(--text-muted)] hover:text-[var(--accent-text)]"
+              ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
+              : "hover:text-[var(--accent-text)]"
           }`}
           aria-label="Toggle formatting toolbar"
-          aria-pressed={showFormattingToolbar}
+          aria-expanded={showFormattingToolbar}
           title="Toggle formatting toolbar"
         >
           Aa
@@ -1201,7 +1278,7 @@ export function MessageComposer({
         <button
           type="button"
           onClick={() => void handlePickAttachment()}
-          className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)] active:scale-95 transition-all duration-150"
+          className="ui-icon-btn hover:text-[var(--accent-text)]"
           aria-label="Attach file (up to 50 MB)"
           title="Attach file (up to 50 MB)"
         >
@@ -1212,7 +1289,7 @@ export function MessageComposer({
           <button
             type="button"
             onClick={onOpenPollCreator}
-            className="p-2.5 rounded-xl hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--accent-text)] active:scale-95 transition-all duration-150"
+            className="ui-icon-btn hover:text-[var(--accent-text)]"
             aria-label="Create poll"
             title="Create group poll"
           >
@@ -1223,10 +1300,10 @@ export function MessageComposer({
         <button
           type="button"
           onClick={toggleSendShortcut}
-          className={`p-2.5 rounded-xl hover:bg-[var(--bg-hover)] transition-colors ${
+          className={`ui-icon-btn ${
             sendShortcut === "ctrl_enter"
-              ? "text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
-              : "text-[var(--text-muted)] hover:text-[var(--accent-text)]"
+              ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
+              : "hover:text-[var(--accent-text)]"
           }`}
           aria-label="Require Ctrl or Command plus Enter to send"
           aria-pressed={sendShortcut === "ctrl_enter"}
@@ -1251,7 +1328,7 @@ export function MessageComposer({
           onKeyDown={handleKeyDown}
           aria-label="Write an encrypted message"
           placeholder="Write an encrypted message..."
-          className="flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+          className="ui-input flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden"
         />
 
         {!text.trim() && !hasAttachment ? (
@@ -1264,7 +1341,7 @@ export function MessageComposer({
                     setShowQuickSendCustomizer(false);
                     void onChangeQuickSendEmoji(null);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface-elevated)] border border-[var(--border-hairline)] shadow-md text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="ui-btn-secondary !min-h-7 !px-2.5 !py-1 text-xs border-[var(--border-elevated)] shadow-[var(--shadow-elevated)]"
                 >
                   Reset to 👍
                 </button>
@@ -1295,7 +1372,7 @@ export function MessageComposer({
                 e.preventDefault();
                 setShowQuickSendCustomizer((v) => !v);
               }}
-              className="p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-base leading-none hover:bg-[var(--bg-hover)] active:scale-95 disabled:opacity-40 transition-all duration-150"
+              className="min-w-9 min-h-9 p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-control)] text-base leading-none hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-40 transition-all duration-150"
               aria-label={`Send quick ${quickSendEmoji} reaction`}
               title={
                 onChangeQuickSendEmoji
@@ -1309,8 +1386,7 @@ export function MessageComposer({
         ) : (
           <button
             type="submit"
-            disabled={sending}
-            className="p-2.5 rounded-xl bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary)]/90 active:scale-95 disabled:opacity-40 transition-all duration-150"
+            className="ui-btn-primary min-w-9 min-h-9 !p-2.5"
             aria-label="Send encrypted message"
             title="Send encrypted message"
           >
@@ -1321,8 +1397,10 @@ export function MessageComposer({
 
       {charState.show && (
         <p
-          className={`mt-1 text-right text-[11px] font-medium ${
-            charState.isOverLimit ? "text-[#EF4444]" : "text-[#F59E0B]"
+          className={`mt-1 text-right text-xs tabular-nums font-medium ${
+            charState.isOverLimit
+              ? "text-[var(--status-alert-text)]"
+              : "text-[var(--status-warning-text)]"
           }`}
           role="status"
         >

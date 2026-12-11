@@ -278,14 +278,14 @@ export function MediaLightbox({
           type="button"
           onClick={(e) => void handleCopyImage(e)}
           disabled={copyingImage}
-          className="absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
+          className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
           title={imageCopied ? "Copied!" : "Copy image"}
           aria-label="Copy image"
         >
           {copyingImage ? (
             <Loader2 className="w-5 h-5 animate-spin" />
           ) : imageCopied ? (
-            <Check className="w-5 h-5 text-[#10B981]" />
+            <Check className="w-5 h-5 text-[var(--status-online)]" />
           ) : (
             <Copy className="w-5 h-5" />
           )}
@@ -295,7 +295,7 @@ export function MediaLightbox({
         type="button"
         onClick={(e) => void handleDownload(e)}
         disabled={downloading}
-        className="absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-colors"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
         title="Download attachment"
         aria-label="Download attachment"
       >
@@ -308,7 +308,7 @@ export function MediaLightbox({
       <button
         type="button"
         onClick={() => onSelectMessageId(null)}
-        className="absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-colors"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-all"
         title="Close (Esc)"
         aria-label="Close image viewer"
       >
@@ -319,7 +319,7 @@ export function MediaLightbox({
         type="button"
         onClick={(e) => stepTo(-1, e)}
         disabled={!hasPrev}
-        className="absolute left-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-colors"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-9 min-h-9 absolute left-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-all"
         title="Previous media (Left arrow)"
         aria-label="Previous media"
       >
@@ -349,7 +349,7 @@ export function MediaLightbox({
                 setSpoilerRevealed(true);
               }}
               aria-label="Spoiler · Click to view"
-              className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
+              className="ui-focus-ring-inset absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
             >
               <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 border border-white/25 shadow-lg">
                 <EyeOff className="w-4 h-4" />
@@ -366,7 +366,7 @@ export function MediaLightbox({
                   setSpoilerRevealed(false);
                 }}
                 aria-label="Hide spoiler attachment"
-                className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
+                className="ui-focus-ring motion-safe:active:scale-[0.97] absolute top-3 left-3 min-h-7 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
               >
                 <Eye className="w-3.5 h-3.5" />
                 Hide
@@ -460,7 +460,7 @@ export function MediaLightbox({
                 setSpoilerRevealed(true);
               }}
               aria-label="Spoiler · Click to view"
-              className="absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
+              className="ui-focus-ring-inset absolute inset-0 flex items-center justify-center bg-black/35 text-white text-sm font-semibold cursor-pointer"
             >
               <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 border border-white/25 shadow-lg">
                 <EyeOff className="w-4 h-4" />
@@ -476,7 +476,7 @@ export function MediaLightbox({
                   setSpoilerRevealed(false);
                 }}
                 aria-label="Hide spoiler attachment"
-                className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
+                className="ui-focus-ring motion-safe:active:scale-[0.97] absolute top-3 left-3 min-h-7 px-2.5 py-1 rounded-lg bg-black/65 text-white text-xs font-medium hover:bg-black/85 inline-flex items-center gap-1"
               >
                 <Eye className="w-3.5 h-3.5" />
                 Hide
@@ -490,7 +490,7 @@ export function MediaLightbox({
         type="button"
         onClick={(e) => stepTo(1, e)}
         disabled={!hasNext}
-        className="absolute right-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-colors"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-9 min-h-9 absolute right-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-all"
         title="Next media (Right arrow)"
         aria-label="Next media"
       >
@@ -501,7 +501,7 @@ export function MediaLightbox({
         <div
           role="alert"
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg text-xs text-white bg-red-600/90 shadow-lg"
+          className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg text-xs text-white bg-[var(--status-alert)] shadow-[var(--shadow-elevated)]"
         >
           {actionError}
         </div>
@@ -516,7 +516,7 @@ export function MediaLightbox({
             type="button"
             onClick={() => setZoom((z) => stepLightboxZoom(z, -1))}
             disabled={zoom <= MIN_LIGHTBOX_ZOOM}
-            className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+            className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-7 min-h-7 p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-all"
             title="Zoom out (-)"
             aria-label="Zoom out"
           >
@@ -528,7 +528,7 @@ export function MediaLightbox({
               setZoom(MIN_LIGHTBOX_ZOOM);
               setPan(ZERO_PAN);
             }}
-            className="px-2 py-1 text-xs font-medium rounded-md hover:bg-white/15 transition-colors tabular-nums"
+            className="ui-focus-ring motion-safe:active:scale-[0.97] min-h-7 px-2 py-1 text-xs font-medium rounded-md hover:bg-white/15 transition-all tabular-nums"
             title="Reset zoom (0)"
             aria-label={`Reset zoom (${Math.round(zoom * 100)}%)`}
           >
@@ -538,7 +538,7 @@ export function MediaLightbox({
             type="button"
             onClick={() => setZoom((z) => stepLightboxZoom(z, 1))}
             disabled={zoom >= MAX_LIGHTBOX_ZOOM}
-            className="p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+            className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-7 min-h-7 p-1.5 rounded-md hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-all"
             title="Zoom in (+)"
             aria-label="Zoom in"
           >

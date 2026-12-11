@@ -5,32 +5,14 @@ import { AppShell } from "./components/layout/AppShell";
 import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
 import { Titlebar } from "./components/layout/Titlebar";
 import { UserStatusDock } from "./components/layout/UserStatusDock";
+import { ChatHeader } from "./components/chat/ChatHeader";
+import { PinnedMessageBanner } from "./components/chat/PinnedMessageBanner";
+import { MessageTimeline } from "./components/chat/MessageTimeline";
+import { TypingIndicator } from "./components/chat/TypingIndicator";
+import { MessageComposer } from "./components/chat/MessageComposer";
 import { playNotificationChime } from "./lib/sound";
 import { applyHydratedSessionRestore, nextFocusTransition } from "./lib/window-focus";
 
-const ChatHeader = lazy(() =>
-  import("./components/chat/ChatHeader").then((m) => ({ default: m.ChatHeader }))
-);
-const PinnedMessageBanner = lazy(() =>
-  import("./components/chat/PinnedMessageBanner").then((m) => ({
-    default: m.PinnedMessageBanner,
-  }))
-);
-const MessageTimeline = lazy(() =>
-  import("./components/chat/MessageTimeline").then((m) => ({
-    default: m.MessageTimeline,
-  }))
-);
-const TypingIndicator = lazy(() =>
-  import("./components/chat/TypingIndicator").then((m) => ({
-    default: m.TypingIndicator,
-  }))
-);
-const MessageComposer = lazy(() =>
-  import("./components/chat/MessageComposer").then((m) => ({
-    default: m.MessageComposer,
-  }))
-);
 const MessageToastStack = lazy(() =>
   import("./components/chat/MessageToastStack").then((m) => ({
     default: m.MessageToastStack,
@@ -1105,6 +1087,7 @@ export function App() {
     loadingMessages,
     liveMessageIds,
     markLiveMessage,
+    prewarmConversation,
     evictConversationCache,
     evictExpiredFromConversationCache,
   } = useConversationMessages({
@@ -1745,14 +1728,14 @@ export function App() {
             aria-hidden={!isWindowFocused}
           >
             {updateStatus.phase === "available" && !updateBannerDismissed && (
-              <div className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2 rounded-xl border border-[var(--accent-primary)]/40 bg-[var(--bg-surface)] shadow-xl text-xs">
+              <div className="fixed top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] shadow-[var(--shadow-elevated)] text-xs">
                 <span>
                   Update v{updateStatus.latest_version} available
                 </span>
                 <button
                   type="button"
                   onClick={handleInstallUpdate}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white font-medium hover:bg-[var(--accent-primary)]/90"
+                  className="ui-btn-primary !min-h-7 !px-2.5 !py-1 text-xs"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Update
@@ -1760,7 +1743,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setUpdateBannerDismissed(true)}
-                  className="p-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                  className="ui-icon-btn-sm"
                   title="Dismiss"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -1895,6 +1878,9 @@ export function App() {
               setSidebarCollapsed(true);
               saveSidebarCollapsed(true);
             }}
+            onPrewarmConversation={
+              Boolean(user) && !lockedSession && isOnline ? prewarmConversation : undefined
+            }
           />
         }
         inspector={
@@ -1987,30 +1973,30 @@ export function App() {
         stage={
           <>
             {!isOnline && (
-              <div className="px-4 py-2 border-b border-[var(--border-hairline)] bg-red-500/10 flex items-center gap-2 text-xs">
-                <WifiOff className="w-3.5 h-3.5" />
+              <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--status-alert)]/10 text-[var(--status-alert-text)] flex items-center gap-2 text-xs">
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   You&rsquo;re offline. New messages are queued locally and will send automatically when reconnected.
                 </span>
               </div>
             )}
             {isOnline && reconnectNotice && (
-              <div className="px-4 py-2 border-b border-[var(--border-hairline)] bg-emerald-500/10 flex items-center justify-between gap-3 text-xs">
+              <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--status-online)]/10 text-[var(--status-online-text)] flex items-center justify-between gap-3 text-xs">
                 <span className="inline-flex items-center gap-2">
-                  <Wifi className="w-3.5 h-3.5" />
+                  <Wifi className="w-3.5 h-3.5 shrink-0" />
                   Back online — you were offline for {reconnectNotice}.
                 </span>
                 <button
                   type="button"
                   onClick={() => setReconnectNotice(null)}
-                  className="px-2 py-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                  className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
                 >
                   Dismiss
                 </button>
               </div>
             )}
             {updateStatus.phase === "available" && !updateBannerDismissed && (
-              <div className="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--accent-primary)]/10 flex items-center justify-between gap-3 text-xs">
+              <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--accent-primary)]/10 flex items-center justify-between gap-3 text-xs">
                 <span>
                   Zahoo v{updateStatus.latest_version} is available.
                 </span>
@@ -2018,7 +2004,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={handleInstallUpdate}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white font-medium hover:bg-[var(--accent-primary)]/90"
+                    className="ui-btn-primary !min-h-7 !px-2.5 !py-1 text-xs"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Update
@@ -2026,7 +2012,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setUpdateBannerDismissed(true)}
-                    className="px-2 py-1 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                    className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
                   >
                     Dismiss
                   </button>
@@ -2034,7 +2020,7 @@ export function App() {
               </div>
             )}
             {activeConversation ? (
-              <Suspense fallback={null}>
+              <>
                 <ChatHeader
                   conversation={activeConversation}
                   currentUserId={user.id}
@@ -2064,22 +2050,25 @@ export function App() {
                   />
                 )}
                 {searchOpen && (
-                  <MessageSearchBar
-                    conversationId={activeConversation.id}
-                    messages={messages}
-                    members={activeConversation.members}
-                    currentUserId={user.id}
-                    contactNicknames={contactNicknames}
-                    onJumpToMessage={scrollToMessage}
-                    onClose={() => {
-                      setSearchOpen(false);
-                      setSearchQuery("");
-                    }}
-                    onQueryChange={setSearchQuery}
-                  />
+                  <Suspense fallback={null}>
+                    <MessageSearchBar
+                      conversationId={activeConversation.id}
+                      messages={messages}
+                      members={activeConversation.members}
+                      currentUserId={user.id}
+                      contactNicknames={contactNicknames}
+                      onJumpToMessage={scrollToMessage}
+                      onClose={() => {
+                        setSearchOpen(false);
+                        setSearchQuery("");
+                      }}
+                      onQueryChange={setSearchQuery}
+                    />
+                  </Suspense>
                 )}
                 <MessageTimeline
                   key={`timeline-${activeConversation.id}`}
+                  conversationId={activeConversation.id}
                   messages={messages}
                   currentUserId={user.id}
                   highlightedMessageId={highlightedMessageId}
@@ -2136,6 +2125,15 @@ export function App() {
                 )}
                 <MessageComposer
                   key={`composer-${activeConversation.id}`}
+                  conversationId={activeConversation.id}
+                  unlocked={Boolean(user) && !lockedSession}
+                  hasOpenModal={
+                    activeModal !== null ||
+                    Boolean(forwardingMessageIds) ||
+                    Boolean(nicknameTarget) ||
+                    lightboxMessageId !== null
+                  }
+                  searchOpen={searchOpen}
                   initialText={getDraft(activeConversation.id)}
                   members={activeConversation.members}
                   isGroup={activeConversation.is_group}
@@ -2163,7 +2161,7 @@ export function App() {
                   onSend={handleSendMessage}
                   onTypingChange={handleTypingChangeForActive}
                 />
-              </Suspense>
+              </>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
                 <img

@@ -97,4 +97,50 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
     };
     expect(payload.receipts).toHaveLength(1);
   });
+
+  it("enforces US3 readable typography floor, edit-vs-reading size parity, tabular-nums counters, and rem text-zoom scaling", async () => {
+    const fsSpec = "node:fs";
+    const pathSpec = "node:path";
+    const fs = (await import(/* @vite-ignore */ fsSpec)) as {
+      readFileSync: (p: string, enc: string) => string;
+      readdirSync: (p: string, opts: { withFileTypes: boolean }) => {
+        name: string;
+        isDirectory: () => boolean;
+      }[];
+    };
+    const path = (await import(/* @vite-ignore */ pathSpec)) as {
+      resolve: (...parts: string[]) => string;
+      join: (...parts: string[]) => string;
+    };
+    const cwd = (globalThis as { process?: { cwd: () => string } }).process?.cwd() ?? ".";
+    const bubbleSrc = fs.readFileSync(path.resolve(cwd, "src/components/chat/MessageBubble.tsx"), "utf8");
+    expect(bubbleSrc).toContain("text-sm leading-[1.5]");
+    expect(bubbleSrc).not.toContain('text-xs leading-[1.4]');
+    expect(bubbleSrc).toContain("tabular-nums");
+
+    const sidebarSrc = fs.readFileSync(path.resolve(cwd, "src/components/layout/Sidebar.tsx"), "utf8");
+    expect(sidebarSrc).toContain("text-[0.84375rem] leading-5 font-semibold");
+    expect(sidebarSrc).toContain("text-xs");
+    expect(sidebarSrc).toContain("tabular-nums");
+
+    const collectTsx = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectTsx(full));
+        else if (entry.name.endsWith(".tsx") && !entry.name.endsWith(".test.tsx")) out.push(full);
+      }
+      return out;
+    };
+
+    const componentFiles = collectTsx(path.resolve(cwd, "src/components"));
+    const legacySub12Violations: string[] = [];
+    for (const filePath of componentFiles) {
+      const content = fs.readFileSync(filePath, "utf8");
+      if (/text-\[(?:9|10|11)px\]/.test(content)) {
+        legacySub12Violations.push(filePath);
+      }
+    }
+    expect(legacySub12Violations).toEqual([]);
+  });
 });

@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  loadComposerFormattingOpen,
   loadConversationAlertModes,
   loadSidebarCollapsed,
   reconcileConversationAlertModes,
+  saveComposerFormattingOpen,
   saveConversationAlertModes,
   saveSidebarCollapsed,
 } from "./preferences";
 import {
   assessPasswordStrength,
   clampLightboxPan,
+  getBubbleRadiusClass,
   getPasswordVisibilityToggleLabel,
   resolvePasswordInputType,
   buildConversationPreviewLabel,
@@ -3135,16 +3138,17 @@ describe("buildTimelineItems", () => {
     expect(msgItems[2]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
   });
 
-  it("emits zero epoch dividers and groups consecutive verified same-sender messages across epochs", () => {
+  it("emits zero epoch dividers and breaks bubble grouping across epochs", () => {
     const m1 = makeMsg({ id: "m1", epoch: 1, created_at: "2026-11-20T00:00:00.000Z" });
     const m2 = makeMsg({ id: "m2", epoch: 2, created_at: "2026-11-20T00:00:10.000Z" });
 
     const items = buildTimelineItems([m1, m2]);
     const msgItems = items.filter((i) => i.kind === "message");
 
+    expect(items.filter((i) => i.kind !== "message" && i.kind !== "date_divider")).toHaveLength(0);
     expect(msgItems).toHaveLength(2);
-    expect(msgItems[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false });
-    expect(msgItems[1]).toMatchObject({ kind: "message", isGroupedWithPrev: true });
+    expect(msgItems[0]).toMatchObject({ kind: "message", isGroupedWithPrev: false, isGroupedWithNext: false });
+    expect(msgItems[1]).toMatchObject({ kind: "message", isGroupedWithPrev: false, isGroupedWithNext: false });
   });
 
   it("never groups verification_failed or removed messages", () => {
@@ -3657,5 +3661,187 @@ describe("per-user conversation alert mode persistence", () => {
       x: 100,
       y: 100,
     });
+  });
+
+  it("verifies US2 Zahoo token contrast ratios, primitive definitions, and defined CSS custom properties across src/", async () => {
+    const fsSpec = "node:fs";
+    const pathSpec = "node:path";
+    const fs = (await import(/* @vite-ignore */ fsSpec)) as {
+      readFileSync: (p: string, enc: string) => string;
+      readdirSync: (p: string, opts: { withFileTypes: boolean }) => {
+        name: string;
+        isDirectory: () => boolean;
+      }[];
+    };
+    const path = (await import(/* @vite-ignore */ pathSpec)) as {
+      resolve: (...parts: string[]) => string;
+      join: (...parts: string[]) => string;
+    };
+    const cwd = (globalThis as { process?: { cwd: () => string } }).process?.cwd() ?? ".";
+    const css = fs.readFileSync(path.resolve(cwd, "src/styles/globals.css"), "utf8");
+
+    const extractBlock = (pattern: RegExp): Record<string, string> => {
+      const block = css.match(pattern)?.[1] ?? "";
+      const vars: Record<string, string> = {};
+      for (const m of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+        vars[m[1]] = m[2].trim();
+      }
+      return vars;
+    };
+
+    const light = extractBlock(/:root\s*\{([\s\S]*?)\}/);
+    const dark = extractBlock(/\.dark\s*\{([\s\S]*?)\}/);
+
+    const parseHex = (hex: string): [number, number, number] => {
+      const clean = hex.replace("#", "").trim();
+      return [
+        parseInt(clean.slice(0, 2), 16),
+        parseInt(clean.slice(2, 4), 16),
+        parseInt(clean.slice(4, 6), 16),
+      ];
+    };
+    const relLum = (rgb: [number, number, number]) => {
+      const lin = rgb.map((c) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    };
+    const contrast = (fgHex: string, bgHex: string) => {
+      const l1 = relLum(parseHex(fgHex));
+      const l2 = relLum(parseHex(bgHex));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    for (const [themeName, tokens] of [
+      ["light", light],
+      ["dark", dark],
+    ] as const) {
+      expect(contrast(tokens["--text-primary"], tokens["--bg-canvas"]), `${themeName} text-primary/canvas`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--text-secondary"], tokens["--bg-canvas"]), `${themeName} text-secondary/canvas`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--text-muted"], tokens["--bg-canvas"]), `${themeName} text-muted/canvas`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--text-muted"], tokens["--bg-surface"]), `${themeName} text-muted/surface`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--accent-text"], tokens["--bg-surface"]), `${themeName} accent-text/surface`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--status-online-text"], tokens["--bg-surface"]), `${themeName} online-text/surface`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--status-warning-text"], tokens["--bg-surface"]), `${themeName} warning-text/surface`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--status-alert-text"], tokens["--bg-surface"]), `${themeName} alert-text/surface`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast("#ffffff", tokens["--bg-bubble"]), `${themeName} white/own-bubble`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--status-warning-on-bubble"], tokens["--bg-bubble"]), `${themeName} warning-on-bubble/own-bubble`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--status-alert-on-bubble"], tokens["--bg-bubble"]), `${themeName} alert-on-bubble/own-bubble`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast("#ffffff", tokens["--accent-primary"]), `${themeName} white/accent`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(tokens["--border-control"], tokens["--bg-canvas"]), `${themeName} border-control/canvas`).toBeGreaterThanOrEqual(3.0);
+      expect(contrast(tokens["--focus-ring"], tokens["--bg-canvas"]), `${themeName} focus-ring/canvas`).toBeGreaterThanOrEqual(3.0);
+    }
+
+    for (const cls of [
+      ".ui-focus-ring",
+      ".ui-focus-ring-inset",
+      ".ui-input",
+      ".ui-btn-primary",
+      ".ui-btn-secondary",
+      ".ui-btn-ghost",
+      ".ui-btn-danger",
+      ".ui-icon-btn",
+      ".ui-icon-btn-sm",
+      "prefers-reduced-motion: reduce",
+    ]) {
+      expect(css).toContain(cls);
+    }
+
+    const definedVars = new Set([...Object.keys(light), ...Object.keys(dark)]);
+    const collectSrc = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectSrc(full));
+        else if (/\.(ts|tsx|css)$/.test(entry.name) && !entry.name.endsWith(".test.ts") && !entry.name.endsWith(".test.tsx")) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+    const undefinedVars: string[] = [];
+    for (const file of collectSrc(path.resolve(cwd, "src"))) {
+      const text = fs.readFileSync(file, "utf8");
+      for (const m of text.matchAll(/var\((--[a-z0-9-]+)/gi)) {
+        if (!definedVars.has(m[1])) {
+          undefinedVars.push(`${file}:${m[1]}`);
+        }
+      }
+    }
+    expect(undefinedVars).toEqual([]);
+
+    const rawPaletteViolations: string[] = [];
+    for (const file of collectSrc(path.resolve(cwd, "src/components"))) {
+      const text = fs.readFileSync(file, "utf8");
+      if (/\b(?:text|bg|border)-(?:red|amber|yellow|emerald|green|blue|sky)-\d+/.test(text) || text.includes("#10B981")) {
+        rawPaletteViolations.push(file);
+      }
+    }
+    const conversationsSrc = fs.readFileSync(path.resolve(cwd, "src/lib/conversations.ts"), "utf8");
+    if (/#(?:F59E0B|EF4444|EAB308)/i.test(conversationsSrc)) {
+      rawPaletteViolations.push("src/lib/conversations.ts");
+    }
+    expect(rawPaletteViolations).toEqual([]);
+
+    const authSrc = fs.readFileSync(path.resolve(cwd, "src/components/modals/AuthScreen.tsx"), "utf8");
+    expect(authSrc).not.toContain("tabIndex={-1}");
+    expect(authSrc).toContain("min-h-7");
+
+    const timelineSrc = fs.readFileSync(path.resolve(cwd, "src/components/chat/MessageTimeline.tsx"), "utf8");
+    expect(timelineSrc).toContain("ui-btn-primary !min-h-8");
+    expect(timelineSrc).toContain("bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)]");
+    expect(timelineSrc).not.toContain("active:scale-95");
+
+    const bubbleSrc = fs.readFileSync(path.resolve(cwd, "src/components/chat/MessageBubble.tsx"), "utf8");
+    expect(bubbleSrc).not.toContain("group flex flex-col focus:outline-none");
+    expect(bubbleSrc).toContain("ui-focus-ring-inset rounded-xl");
+    expect(bubbleSrc).toContain("min-h-7 px-2 py-0.5 rounded bg-[var(--status-alert)]/15");
+    expect(bubbleSrc).toContain("inline-flex items-center gap-1.5 min-h-7 px-2.5 py-1 rounded-full");
+
+    const formattedTextSrc = fs.readFileSync(path.resolve(cwd, "src/components/chat/FormattedMessageText.tsx"), "utf8");
+    expect(formattedTextSrc).toContain("min-h-7 rounded px-2 py-0.5");
+
+    const composerSrc = fs.readFileSync(path.resolve(cwd, "src/components/chat/MessageComposer.tsx"), "utf8");
+    expect(composerSrc).toContain("ui-focus-ring motion-safe:active:scale-[0.97]");
+    expect(timelineSrc).toContain("ui-focus-ring motion-safe:active:scale-[0.97]");
+  });
+
+  it("persists bloop:composer-formatting-open (default false) and exposes asymmetric BubbleClusterPosition classes", () => {
+    const store = new Map<string, string>();
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+    try {
+      expect(loadComposerFormattingOpen()).toBe(false);
+      saveComposerFormattingOpen(true);
+      expect(loadComposerFormattingOpen()).toBe(true);
+      saveComposerFormattingOpen(false);
+      expect(loadComposerFormattingOpen()).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: prevStorage,
+      });
+    }
+
+    expect(getBubbleRadiusClass(true, false, false)).toBe("rounded-2xl");
+    expect(getBubbleRadiusClass(false, false, false)).toBe("rounded-2xl");
+    expect(getBubbleRadiusClass(true, false, true)).toBe("rounded-2xl rounded-br-md");
+    expect(getBubbleRadiusClass(true, true, true)).toBe("rounded-2xl rounded-tr-md rounded-br-md");
+    expect(getBubbleRadiusClass(true, true, false)).toBe("rounded-2xl rounded-tr-md");
+    expect(getBubbleRadiusClass(false, false, true)).toBe("rounded-2xl rounded-bl-md");
+    expect(getBubbleRadiusClass(false, true, true)).toBe("rounded-2xl rounded-tl-md rounded-bl-md");
+    expect(getBubbleRadiusClass(false, true, false)).toBe("rounded-2xl rounded-tl-md");
   });
 });

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowDown, Copy, Forward, History, Loader2, Trash2, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import {
@@ -7,12 +7,14 @@ import {
   getTimelineScrollBehavior,
   isScrolledNearBottom,
   respectReducedMotion,
+  shouldAutoLoadEarlierMessages,
   shouldShowScrollToBottomButton,
 } from "../../lib/ui-polish";
 import { MessageBubble } from "./MessageBubble";
 import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 
 interface MessageTimelineProps {
+  conversationId?: string;
   messages: MessageDto[];
   currentUserId: string;
   highlightedMessageId: string | null;
@@ -74,7 +76,7 @@ export function NewMessageJumpButton({ count, onClick }: { count: number; onClic
       type="button"
       onClick={onClick}
       aria-label={`${label}, jump to latest`}
-      className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--accent-primary)] text-white text-xs font-medium shadow-lg hover:bg-[var(--accent-primary)]/90 active:scale-95 transition-all duration-150"
+      className="ui-focus-ring animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 min-h-8 px-3.5 py-2 rounded-full bg-[var(--accent-primary)] text-white text-xs font-medium shadow-[var(--shadow-elevated)] hover:bg-[var(--accent-primary-hover)] motion-safe:active:scale-[0.97] transition-all duration-150"
     >
       <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
       {label}
@@ -83,6 +85,7 @@ export function NewMessageJumpButton({ count, onClick }: { count: number; onClic
 }
 
 export const MessageTimeline = memo(function MessageTimeline({
+  conversationId,
   messages,
   currentUserId,
   highlightedMessageId,
@@ -153,6 +156,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
 
   const selectionMode = selectedIds.length > 0;
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const toggleSelect = useCallback((messageId: string) => {
     setConfirmBulkRemove(false);
@@ -167,6 +171,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, []);
 
   useEffect(() => {
+    clearSelection();
+  }, [conversationId, clearSelection]);
+
+  useEffect(() => {
     if (!selectionMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -178,8 +186,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [selectionMode, clearSelection]);
 
   const selectedMessages = useMemo(
-    () => messages.filter((m) => selectedIds.includes(m.id) && m.status === "verified" && !m.is_removed),
-    [messages, selectedIds]
+    () => messages.filter((m) => selectedIdSet.has(m.id) && m.status === "verified" && !m.is_removed),
+    [messages, selectedIdSet]
   );
   const allSelectedOwn =
     selectedMessages.length > 0 &&
@@ -188,12 +196,15 @@ export const MessageTimeline = memo(function MessageTimeline({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const wasNearBottomRef = useRef(true);
   const prevMessageCountRef = useRef(messages.length);
-  // Set right before an onLoadEarlier() call so the message-count effect
-  // below knows this update prepended older history rather than appending
-  // a new incoming message, and should restore scroll position instead of
-  // running the normal auto-scroll/"N new messages" logic.
+  const positionedConvKeyRef = useRef<string | null>(null);
+  // Set right before an onLoadEarlier() call so the pre-paint layout effect
+  // restores the reading position with 0 px jump instead of running auto-scroll.
   const pendingHistoryLoadRef = useRef(false);
   const prevScrollHeightRef = useRef(0);
+  const prevScrollTopRef = useRef(0);
+  const historyAnchorRef = useRef<{ id: string; topOffset: number } | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const autoPaginateLatchedRef = useRef(false);
   const scrollCheckRafRef = useRef<number | null>(null);
   const [unseenCount, setUnseenCount] = useState(0);
   const [isNearBottom, setIsNearBottom] = useState(true);
@@ -238,21 +249,79 @@ export const MessageTimeline = memo(function MessageTimeline({
     [messages, unreadDividerMessageId, currentUserId]
   );
 
-  useEffect(() => {
-    const prevCount = prevMessageCountRef.current;
+  useLayoutEffect(() => {
+    positionedConvKeyRef.current = null;
+    pendingHistoryLoadRef.current = false;
+    historyAnchorRef.current = null;
+    autoPaginateLatchedRef.current = false;
+    lastScrollTopRef.current = 0;
+    wasNearBottomRef.current = true;
+    setIsNearBottom(true);
+    setUnseenCount(0);
+  }, [conversationId]);
+
+  useLayoutEffect(() => {
+    const convKey = conversationId ?? "__default__";
     if (pendingHistoryLoadRef.current) {
-      // An older page was just prepended: skip the auto-scroll/unseen-count
-      // logic entirely (it isn't a new incoming message) and instead keep
-      // the viewer's current message in view by offsetting scrollTop by
-      // exactly how much taller the content just became.
       pendingHistoryLoadRef.current = false;
       prevMessageCountRef.current = messages.length;
       const el = scrollRef.current;
       if (el) {
-        el.scrollTop += el.scrollHeight - prevScrollHeightRef.current;
+        const anchor = historyAnchorRef.current;
+        historyAnchorRef.current = null;
+        let restoredByAnchor = false;
+        if (anchor) {
+          const anchorEl = el.querySelector(`[id="${anchor.id}"]`) as HTMLElement | null;
+          const anchorRect = anchorEl?.getBoundingClientRect();
+          const containerRect = el.getBoundingClientRect();
+          if (anchorEl && anchorRect && anchorRect.height > 0) {
+            const nextOffset = anchorRect.top - containerRect.top;
+            el.scrollTop += nextOffset - anchor.topOffset;
+            restoredByAnchor = true;
+          }
+        }
+        if (!restoredByAnchor) {
+          el.scrollTop = prevScrollTopRef.current + (el.scrollHeight - prevScrollHeightRef.current);
+        }
+        lastScrollTopRef.current = el.scrollTop;
       }
       return;
     }
+
+    if (positionedConvKeyRef.current !== convKey) {
+      if (loadingMessages) return;
+      positionedConvKeyRef.current = convKey;
+      prevMessageCountRef.current = messages.length;
+      const el = scrollRef.current;
+      if (el && messages.length > 0) {
+        const dividerEl = unreadDividerMessageId
+          ? (el.querySelector(`[id="unread-${unreadDividerMessageId}"]`) as HTMLElement | null)
+          : null;
+        if (dividerEl) {
+          const elRect = el.getBoundingClientRect();
+          const divRect = dividerEl.getBoundingClientRect();
+          const dividerTop =
+            divRect.height > 0
+              ? divRect.top - elRect.top + el.scrollTop
+              : dividerEl.offsetTop;
+          const targetScrollTop = Math.max(0, dividerTop - Math.round(el.clientHeight * 0.28));
+          el.scrollTop = targetScrollTop;
+          lastScrollTopRef.current = el.scrollTop;
+          const nearBottom = isScrolledNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+          wasNearBottomRef.current = nearBottom;
+          setIsNearBottom(nearBottom);
+        } else {
+          el.scrollTop = el.scrollHeight;
+          bottomRef.current?.scrollIntoView?.({ behavior: "auto" });
+          lastScrollTopRef.current = el.scrollTop;
+          wasNearBottomRef.current = true;
+          setIsNearBottom(true);
+        }
+      }
+      return;
+    }
+
+    const prevCount = prevMessageCountRef.current;
     const { shouldAutoScroll, unseenCount: nextUnseenCount } = computeScrollFollowState(
       prevCount,
       messages.length,
@@ -262,20 +331,37 @@ export const MessageTimeline = memo(function MessageTimeline({
     prevMessageCountRef.current = messages.length;
     setUnseenCount(nextUnseenCount);
     if (shouldAutoScroll) {
-      bottomRef.current?.scrollIntoView({
+      bottomRef.current?.scrollIntoView?.({
         behavior: respectReducedMotion(getTimelineScrollBehavior(prevCount, messages.length)),
       });
     }
-    // Only re-run when the message list itself changes; unseenCount is read, not a trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages.length]);
+  }, [conversationId, loadingMessages, messages.length, unreadDividerMessageId]);
 
-  const handleLoadEarlierClick = () => {
+  const beginLoadEarlier = useCallback(() => {
     if (!onLoadEarlier || loadingEarlier) return;
     const el = scrollRef.current;
-    prevScrollHeightRef.current = el?.scrollHeight ?? 0;
+    if (el) {
+      prevScrollHeightRef.current = el.scrollHeight;
+      prevScrollTopRef.current = el.scrollTop;
+      const containerRect = el.getBoundingClientRect();
+      const rows = el.querySelectorAll<HTMLElement>('[id^="msg-"]');
+      let topAnchor: { id: string; topOffset: number } | null = null;
+      for (const row of Array.from(rows)) {
+        const rect = row.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom >= containerRect.top) {
+          topAnchor = { id: row.id, topOffset: rect.top - containerRect.top };
+          break;
+        }
+      }
+      historyAnchorRef.current = topAnchor;
+    }
     pendingHistoryLoadRef.current = true;
     onLoadEarlier();
+  }, [onLoadEarlier, loadingEarlier]);
+
+  const handleLoadEarlierClick = () => {
+    beginLoadEarlier();
   };
 
   useEffect(() => {
@@ -292,8 +378,23 @@ export const MessageTimeline = memo(function MessageTimeline({
       scrollCheckRafRef.current = null;
       const el = scrollRef.current;
       if (!el) return;
+      const prevTop = lastScrollTopRef.current;
+      const currentTop = el.scrollTop;
+      lastScrollTopRef.current = currentTop;
+
+      if (currentTop > 120) {
+        autoPaginateLatchedRef.current = false;
+      } else if (
+        onLoadEarlier &&
+        !autoPaginateLatchedRef.current &&
+        shouldAutoLoadEarlierMessages(currentTop, prevTop, hasMoreHistory, loadingEarlier)
+      ) {
+        autoPaginateLatchedRef.current = true;
+        beginLoadEarlier();
+      }
+
       const nearBottom = isScrolledNearBottom(
-        el.scrollTop,
+        currentTop,
         el.scrollHeight,
         el.clientHeight
       );
@@ -342,7 +443,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       {showBackgroundError && (
         <div
           role="alert"
-          className="relative z-10 shrink-0 px-4 py-2 border-b border-red-500/30 bg-red-500/10 flex items-center gap-2 text-xs text-red-600 dark:text-red-400"
+          className="relative z-10 shrink-0 px-4 py-2 border-b border-[var(--status-alert)]/30 bg-[var(--status-alert)]/10 flex items-center gap-2 text-xs text-[var(--status-alert-text)]"
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>Custom chat background failed integrity verification and was blocked.</span>
@@ -357,28 +458,48 @@ export const MessageTimeline = memo(function MessageTimeline({
         role="region"
         aria-label="Message history"
         tabIndex={0}
-        className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
+        className="ui-focus-ring-inset relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-4"
       >
         {timelineItems.length === 0 ? (
           loadingMessages ? (
-            <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
-              <span
-                className={
-                  activeBackgroundUrl
-                    ? "inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[var(--bg-surface)]/90 backdrop-blur-xs border border-[var(--border-hairline)]"
-                    : "inline-flex items-center gap-2"
-                }
-              >
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Loading messages…</span>
-              </span>
+            <div
+              role="status"
+              aria-label="Loading messages"
+              className="flex flex-col justify-end gap-3 h-full py-2"
+            >
+              {(
+                [
+                  { own: false, width: "w-56", height: "h-11" },
+                  { own: false, width: "w-40", height: "h-9" },
+                  { own: true, width: "w-64", height: "h-12" },
+                  { own: false, width: "w-48", height: "h-10" },
+                  { own: true, width: "w-44", height: "h-9" },
+                ] as const
+              ).map((row, idx) => (
+                <div
+                  key={idx}
+                  className={`flex ${row.own ? "justify-end" : "justify-start items-end gap-2"}`}
+                >
+                  {!row.own && (
+                    <span className="w-7 h-7 rounded-full bg-[var(--bg-bubble-peer)] border border-[var(--border-default)] shrink-0 motion-safe:animate-pulse" />
+                  )}
+                  <div
+                    className={`${row.width} ${row.height} rounded-2xl border ${
+                      row.own
+                        ? "bg-[var(--bg-bubble)]/20 border-[var(--accent-primary)]/25"
+                        : "bg-[var(--bg-bubble-peer)] border-[var(--border-default)]"
+                    } motion-safe:animate-pulse`}
+                  />
+                </div>
+              ))}
+              <span className="sr-only">Loading messages</span>
             </div>
           ) : (
             <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
               <span
                 className={
                   activeBackgroundUrl
-                    ? "px-3.5 py-2 rounded-full bg-[var(--bg-surface)]/90 backdrop-blur-xs border border-[var(--border-hairline)]"
+                    ? "px-3.5 py-2 rounded-full bg-[var(--bg-surface)]/90 backdrop-blur-xs border border-[var(--border-default)]"
                     : undefined
                 }
               >
@@ -394,7 +515,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   type="button"
                   onClick={handleLoadEarlierClick}
                   disabled={loadingEarlier}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--text-primary)] disabled:opacity-60 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-8 rounded-full border border-[var(--border-control)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)]/50 ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-60 transition-all"
                 >
                   {loadingEarlier ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -409,11 +530,11 @@ export const MessageTimeline = memo(function MessageTimeline({
               item.kind === "date_divider" ? (
                 <div
                   key={item.id}
-                  className="my-4 first:mt-0 flex items-center gap-3 text-[11px] font-medium text-[var(--text-muted)]"
+                  className="my-4 first:mt-0 flex items-center gap-3 text-xs font-medium text-[var(--text-muted)]"
                 >
-                  <div className="flex-1 h-px bg-[var(--border-hairline)]" />
+                  <div className="flex-1 h-px bg-[var(--border-subtle)]" />
                   <span
-                    className={`px-2.5 py-0.5 rounded-full border border-[var(--border-hairline)] ${
+                    className={`px-2.5 py-0.5 rounded-full border border-[var(--border-default)] ${
                       activeBackgroundUrl
                         ? "bg-[var(--bg-surface)]/90 backdrop-blur-xs"
                         : "bg-[var(--bg-surface)]"
@@ -421,11 +542,12 @@ export const MessageTimeline = memo(function MessageTimeline({
                   >
                     {item.label}
                   </span>
-                  <div className="flex-1 h-px bg-[var(--border-hairline)]" />
+                  <div className="flex-1 h-px bg-[var(--border-subtle)]" />
                 </div>
               ) : item.kind === "unread_divider" ? (
                 <div
                   key={item.id}
+                  id={item.id}
                   className="my-4 first:mt-0 flex items-center gap-3 text-xs font-semibold text-[var(--accent-text)]"
                 >
                   <div className="flex-1 h-px bg-[var(--accent-primary)]/40" />
@@ -463,7 +585,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   onRetryOutbox={onRetryOutbox}
                   onCancelOutbox={onCancelOutbox}
                   selectionMode={selectionMode}
-                  isSelected={selectedIds.includes(item.message.id)}
+                  isSelected={selectedIdSet.has(item.message.id)}
                   onToggleSelect={toggleSelect}
                   onForwardMessage={
                     onForwardMessages ? handleForwardSingle : undefined
@@ -486,15 +608,15 @@ export const MessageTimeline = memo(function MessageTimeline({
       </div>
 
       {isViewingHistorical && onJumpToPresent && (
-        <div className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[var(--bg-surface)] border border-[var(--accent-primary)]/40 shadow-lg text-xs">
-          <span className="text-[var(--text-secondary)] font-medium">
+        <div className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] text-xs">
+          <span className="text-[var(--text-secondary)] font-medium tabular-nums">
             Viewing older messages
             {historicalNewCount > 0 ? ` • ${historicalNewCount} new` : ""}
           </span>
           <button
             type="button"
             onClick={onJumpToPresent}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent-primary)] text-white font-semibold hover:bg-[var(--accent-primary)]/90 transition-colors"
+            className="ui-btn-primary !min-h-8 !px-3 !py-1 !rounded-full text-xs font-semibold gap-1"
           >
             <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
             Jump to present
@@ -512,11 +634,11 @@ export const MessageTimeline = memo(function MessageTimeline({
           onClick={() => onJumpToAttention(unreadAttentionMessageIds[0])}
           aria-label={`Jump to unread mention or reply (${unreadAttentionMessageIds.length} remaining)`}
           title="Jump to next unread @mention or reply"
-          className="animate-slide-up-fade absolute right-4 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--accent-primary)] text-white text-xs font-semibold shadow-lg hover:bg-[var(--accent-primary)]/90 active:scale-95 transition-all duration-150"
+          className="ui-focus-ring animate-slide-up-fade absolute right-4 flex items-center gap-1.5 min-h-8 px-3 py-1.5 rounded-full bg-[var(--accent-primary)] text-white text-xs font-semibold shadow-[var(--shadow-elevated)] hover:bg-[var(--accent-primary-hover)] motion-safe:active:scale-[0.97] transition-all duration-150"
           style={{ bottom: showScrollToBottomButton ? "3.75rem" : "1rem" }}
         >
           <span aria-hidden="true">@</span>
-          <span>{unreadAttentionMessageIds.length}</span>
+          <span className="tabular-nums">{unreadAttentionMessageIds.length}</span>
         </button>
       )}
 
@@ -526,15 +648,15 @@ export const MessageTimeline = memo(function MessageTimeline({
           onClick={jumpToLatest}
           title="Scroll to bottom"
           aria-label="Scroll to bottom"
-          className="animate-slide-up-fade absolute bottom-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--text-muted)] shadow-lg hover:text-[var(--accent-text)] hover:border-[var(--accent-primary)]/40 active:scale-95 transition-all duration-150"
+          className="animate-slide-up-fade absolute bottom-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] text-[var(--text-muted)] shadow-[var(--shadow-elevated)] hover:text-[var(--accent-text)] hover:border-[var(--accent-primary)]/50 ui-focus-ring motion-safe:active:scale-[0.97] transition-all duration-150"
         >
           <ArrowDown className="w-4 h-4" />
         </button>
       )}
 
       {selectionMode && (
-        <div className="animate-slide-up-fade px-4 py-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-semibold">
+        <div className="animate-slide-up-fade px-4 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold tabular-nums">
             {selectedMessages.length} selected
           </span>
           <div className="flex items-center gap-1.5">
@@ -550,7 +672,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 }
                 clearSelection();
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] font-medium"
+              className="ui-btn-secondary !min-h-8 text-xs"
             >
               <Copy className="w-3.5 h-3.5" />
               Copy
@@ -563,7 +685,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   onForwardMessages(selectedMessages.map((m) => m.id));
                   clearSelection();
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--accent-primary)] text-white hover:opacity-90 font-medium disabled:opacity-40"
+                className="ui-btn-primary !min-h-8 text-xs"
               >
                 <Forward className="w-3.5 h-3.5" />
                 Forward
@@ -573,7 +695,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               <button
                 type="button"
                 onClick={() => setConfirmBulkRemove(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[#EF4444] hover:bg-[#EF4444]/10 font-medium"
+                className="ui-btn-ghost !min-h-8 text-xs !text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Remove
@@ -598,7 +720,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     setBulkBusy(false);
                   }
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-[#EF4444] text-white font-semibold hover:opacity-90 disabled:opacity-50"
+                className="ui-btn-danger !min-h-8 text-xs tabular-nums"
               >
                 {bulkBusy ? "Removing..." : `Confirm Remove (${selectedMessages.length})`}
               </button>
@@ -607,7 +729,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               type="button"
               onClick={clearSelection}
               aria-label="Cancel selection"
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+              className="ui-icon-btn"
             >
               <X className="w-4 h-4" />
             </button>

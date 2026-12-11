@@ -40,7 +40,7 @@ export function LockScreen({
 
   return (
     <div className="h-full w-full overflow-y-auto bg-[var(--bg-canvas)] text-[var(--text-primary)] flex items-center justify-center p-6">
-      <div className="w-full max-w-sm rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 shadow-2xl space-y-5 animate-scale-in">
+      <div className="w-full max-w-sm rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-elevated)] space-y-5 animate-scale-in">
         <div className="flex flex-col items-center text-center space-y-2">
           <div className="w-12 h-12 rounded-2xl bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex items-center justify-center">
             <Lock className="w-6 h-6" />
@@ -49,7 +49,7 @@ export function LockScreen({
           <p className="text-xs text-[var(--text-muted)]">
             {displayName} (@{username})
           </p>
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--status-online)]/10 text-[var(--status-online)] text-[11px] font-medium">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--status-online)]/12 text-[var(--status-online-text)] text-xs font-medium">
             <ShieldCheck className="w-3 h-3" />
             Keys zeroized in RAM
           </span>
@@ -71,13 +71,13 @@ export function LockScreen({
                 onChange={(e) => setPassword(e.target.value)}
                 autoFocus
                 placeholder="Enter password to unlock..."
-                className="w-full px-3 py-2 pr-10 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:outline-none focus:border-[var(--accent-primary)]"
+                className="ui-input w-full px-3 py-2 pr-10 text-sm"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? "Hide password" : "Show password"}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                className="ui-icon-btn-sm absolute right-1.5 top-1/2 -translate-y-1/2"
               >
                 {showPassword ? (
                   <EyeOff className="w-4 h-4" />
@@ -91,7 +91,7 @@ export function LockScreen({
           {error && (
             <div
               role="alert"
-              className="p-2.5 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert)]"
+              className="p-2.5 rounded-xl bg-[var(--status-alert)]/10 border border-[var(--status-alert)]/30 text-xs text-[var(--status-alert-text)]"
             >
               {error}
             </div>
@@ -100,18 +100,18 @@ export function LockScreen({
           <button
             type="submit"
             disabled={busy || !password}
-            className="w-full py-2.5 rounded-xl bg-[var(--accent-primary)] hover:opacity-90 text-white text-sm font-medium transition-opacity disabled:opacity-50"
+            className="ui-btn-primary w-full !py-2.5 text-sm"
           >
             {busy ? "Unlocking..." : "Unlock Vault"}
           </button>
         </form>
 
-        <div className="pt-2 border-t border-[var(--border-hairline)] flex justify-center">
+        <div className="pt-2 border-t border-[var(--border-subtle)] flex justify-center">
           <button
             type="button"
             onClick={() => void onSignOut()}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-muted)] hover:text-[var(--status-alert)] hover:bg-[var(--status-alert)]/10 transition-colors"
+            className="ui-btn-ghost text-xs hover:!text-[var(--status-alert-text)] hover:!bg-[var(--status-alert)]/10"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sign Out

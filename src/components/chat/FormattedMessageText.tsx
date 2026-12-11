@@ -29,14 +29,14 @@ function CodeBlock({
       className={`my-1.5 rounded-xl overflow-hidden border text-xs ${
         isOwn
           ? "border-white/20 bg-black/30"
-          : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+          : "border-[var(--border-default)] bg-[var(--bg-canvas)]"
       }`}
     >
       <div
-        className={`flex items-center justify-between px-2.5 py-1 border-b text-[10px] font-mono ${
+        className={`flex items-center justify-between px-2.5 py-1 border-b text-xs font-mono ${
           isOwn
             ? "border-white/15 bg-black/20 text-white/80"
-            : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
         }`}
       >
         <span>{language || "code"}</span>
@@ -52,11 +52,11 @@ function CodeBlock({
               // Clipboard unavailable.
             }
           }}
-          className="inline-flex items-center gap-1 hover:opacity-80"
+          className="ui-focus-ring inline-flex items-center gap-1 min-h-7 rounded px-2 py-0.5 hover:opacity-80 motion-safe:active:scale-[0.97] transition-transform"
         >
           {copied ? (
             <>
-              <Check className="w-3 h-3 text-[#10B981]" />
+              <Check className="w-3 h-3 text-[var(--status-online)]" />
               <span>Copied</span>
             </>
           ) : (
@@ -67,7 +67,7 @@ function CodeBlock({
           )}
         </button>
       </div>
-      <pre className="p-2.5 overflow-x-auto font-mono text-[11px] leading-[1.45] select-text">
+      <pre className="p-2.5 overflow-x-auto font-mono text-xs leading-[1.45] select-text">
         <code>{code}</code>
       </pre>
     </div>
@@ -122,7 +122,7 @@ function InlineLinkAndFormatSegments({
             {segment.formatSegments.map((fseg, k) => {
               const highlighted = fseg.highlighted.map((hseg, j) =>
                 hseg.isMatch ? (
-                  <mark key={j} className="rounded-sm px-0.5 bg-[#F59E0B] text-[#1A1A1A]">
+                  <mark key={j} className="rounded-sm px-0.5 bg-[var(--status-warning)] text-[#111322]">
                     {hseg.text}
                   </mark>
                 ) : (
@@ -186,7 +186,7 @@ export function SpoilerSpan({
         setRevealed((v) => !v);
       }}
       onDoubleClick={(e) => e.stopPropagation()}
-      className={`inline-block align-baseline rounded px-1 py-0.5 transition-colors cursor-pointer select-none ${
+      className={`ui-focus-ring inline-block align-baseline rounded px-1 py-0.5 transition-colors cursor-pointer select-none ${
         revealed
           ? isOwn
             ? "bg-white/20 text-white select-text"
