@@ -17,6 +17,7 @@ import type {
   ReadReceiptsBatchPayload,
   SeenReceiptDto,
   SessionRestoreDto,
+  TaskbarBadgeStyle,
   TypingUserDto,
   UpdateStatusDto,
   UserProfileDto,
@@ -83,6 +84,7 @@ export const tauriClient = {
     showTypingIndicators?: boolean;
     generateLinkPreviews?: boolean;
     shareLastActive?: boolean;
+    taskbarBadgeStyle?: TaskbarBadgeStyle;
     mutedConversationIds?: string[];
     conversationAlertModes?: Record<string, import("./types").ConversationAlertMode>;
     archivedConversationIds?: string[];
@@ -99,6 +101,7 @@ export const tauriClient = {
       showTypingIndicators: opts.showTypingIndicators,
       generateLinkPreviews: opts.generateLinkPreviews,
       shareLastActive: opts.shareLastActive,
+      taskbarBadgeStyle: opts.taskbarBadgeStyle,
       mutedConversationIds: opts.mutedConversationIds,
       conversationAlertModes: opts.conversationAlertModes,
       archivedConversationIds: opts.archivedConversationIds,
@@ -287,6 +290,11 @@ export const tauriClient = {
 
   conversationListSharedItems: (conversationId: string) =>
     invoke<import("./types").ConversationSharedItemsDto>("conversation_list_shared_items", {
+      conversationId,
+    }),
+
+  conversationLeaderboard: (conversationId: string) =>
+    invoke<import("./types").ConversationLeaderboardDto>("conversation_leaderboard", {
       conversationId,
     }),
 

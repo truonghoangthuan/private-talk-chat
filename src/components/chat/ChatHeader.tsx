@@ -3,6 +3,7 @@ import { Lock, NotebookPen, PanelRight, Search, Settings2, Tag, Timer, Users } f
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { formatDisappearingTimerLabel, formatLastActiveLabel } from "../../lib/formatting";
 import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
+import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 
 interface ChatHeaderProps {
   conversation: ConversationDto;
@@ -22,6 +23,7 @@ interface ChatHeaderProps {
     username: string;
   }) => void;
   isWindowFocused?: boolean;
+  onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
 }
 
 export const ChatHeader = memo(function ChatHeader({
@@ -38,6 +40,7 @@ export const ChatHeader = memo(function ChatHeader({
   contactNicknames,
   onEditNickname,
   isWindowFocused = true,
+  onAvatarClick,
 }: ChatHeaderProps) {
   const peer = !conversation.is_group
     ? conversation.members.find((m) => m.user_id !== currentUserId)
@@ -126,6 +129,38 @@ export const ChatHeader = memo(function ChatHeader({
               onError={() => setAvatarFailed(true)}
               className="w-9 h-9 rounded-full object-cover"
             />
+          ) : !conversation.is_group && !conversation.is_self && peer && onAvatarClick ? (
+            <button
+              type="button"
+              data-profile-preview-trigger="true"
+              aria-label={`View profile for ${title}`}
+              onClick={(e) =>
+                onAvatarClick(
+                  {
+                    userId: peer.user_id,
+                    username: peer.username,
+                    displayName: title,
+                    avatarUrl: peer.avatar_url,
+                  },
+                  e.currentTarget.getBoundingClientRect()
+                )
+              }
+              className="block rounded-full hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] transition-opacity cursor-pointer"
+            >
+              {peer.avatar_url && !avatarFailed ? (
+                <img
+                  src={peer.avatar_url}
+                  alt=""
+                  decoding="async"
+                  onError={() => setAvatarFailed(true)}
+                  className="w-9 h-9 rounded-full object-cover"
+                />
+              ) : (
+                <div aria-hidden="true" className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
+                  {title.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+            </button>
           ) : !conversation.is_group && peer?.avatar_url && !avatarFailed ? (
             <img
               src={peer.avatar_url}

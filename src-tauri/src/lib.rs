@@ -326,6 +326,13 @@ pub fn run() {
         .manage(AppState::from_env())
         .setup(|app| {
             platform::taskbar::apply_main_window_icons(app.handle());
+            let launch_at_startup = app
+                .state::<AppState>()
+                .preferences
+                .lock()
+                .expect("preferences mutex")
+                .launch_at_startup;
+            let _ = platform::startup::migrate_legacy_startup_entry(launch_at_startup, None);
             if let Some(window) = app.get_webview_window("main") {
                 platform::window::apply_window_frame_attributes(&window, true);
                 if !platform::startup::should_start_minimized(std::env::args()) {
@@ -587,6 +594,7 @@ pub fn run() {
             commands::messages::message_list_around,
             commands::messages::search_messages,
             commands::messages::conversation_list_shared_items,
+            commands::messages::conversation_leaderboard,
             commands::messages::bookmark_toggle,
             commands::messages::bookmark_list,
             commands::messages::message_forward,
@@ -622,5 +630,5 @@ pub fn run() {
             commands::updater::update_install,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Bloop application");
+        .expect("error while running Zahoo application");
 }

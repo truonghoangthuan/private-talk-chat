@@ -106,7 +106,7 @@ export function Titlebar({
         )}
         <img src={appIcon} alt="" className="w-4 h-4 rounded-sm pointer-events-none" />
         <span data-tauri-drag-region className="text-xs font-semibold tracking-tight truncate">
-          Bloop
+          Zahoo
         </span>
       </div>
 

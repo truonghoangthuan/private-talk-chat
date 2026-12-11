@@ -9,7 +9,8 @@ use crate::commands::messages::{
     classify_attachment_kind, is_executable_filename,
 };
 use crate::commands::{
-    get_profiles_cached, AppError, AppState, ConversationSharedItemsDto, SearchResultsDto,
+    get_profiles_cached, resolve_avatar_url, AppError, AppState, ConversationLeaderboardDto,
+    ConversationLeaderboardEntryDto, ConversationSharedItemsDto, SearchResultsDto,
 };
 use crate::state::media_cache::MediaDescriptor;
 use crate::state::search_index::{extract_http_urls, parse_search_query, IndexedMessage};
@@ -81,14 +82,15 @@ async fn hydrate_conversation_for_search(
                 let Some(env) = decrypt_envelope_in_memory(&row, &epoch_keys, &profiles) else {
                     continue;
                 };
-                if env.expires_at.is_some_and(|exp| exp <= now) {
+                if env.expires_at.is_some_and(|exp| exp <= now) || env.system_notice.is_some() {
                     continue;
                 }
                 let (sender_username, sender_display_name) = profiles
                     .get(&row.sender_id)
                     .map(|p| (p.username.clone(), p.display_name.clone()))
                     .unwrap_or_default();
-                let text_raw = env.text.as_deref().unwrap_or("");
+                let poll_raw = env.poll.as_ref().map(|p| p.question.as_str());
+                let text_raw = env.text.as_deref().or(poll_raw).unwrap_or("");
                 let file_raw = env.attachment.as_ref().map(|a| a.file_name.as_str());
                 if text_raw.is_empty() && file_raw.is_none() {
                     continue;
@@ -272,4 +274,100 @@ pub async fn conversation_list_shared_items(
     conversation_id: String,
 ) -> Result<ConversationSharedItemsDto, AppError> {
     conversation_list_shared_items_core(&state, &conversation_id).await
+}
+
+const LEADERBOARD_MAX_PAGES_PER_CALL: usize = 50;
+
+pub async fn conversation_leaderboard_core(
+    state: &AppState,
+    conversation_id: &str,
+) -> Result<ConversationLeaderboardDto, AppError> {
+    let sess = state.ensure_active_session().await?;
+    let cid = Uuid::parse_str(conversation_id.trim())
+        .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+    let members = state
+        .supabase
+        .list_conversation_members(&sess.supabase_access_token, cid)
+        .await?;
+    if !members.iter().any(|m| m.user_id == sess.user_id) {
+        return Err(AppError::new("FORBIDDEN", "Not a conversation member."));
+    }
+
+    hydrate_conversation_for_search(state, &sess, cid, LEADERBOARD_MAX_PAGES_PER_CALL, None)
+        .await?;
+    let counts = state
+        .search_index
+        .count_messages_by_sender(cid, chrono::Utc::now());
+
+    let mut seen = HashSet::with_capacity(members.len());
+    let member_ids: Vec<Uuid> = members
+        .iter()
+        .filter_map(|m| seen.insert(m.user_id).then_some(m.user_id))
+        .collect();
+    let profiles = get_profiles_cached(state, &sess.supabase_access_token, &member_ids).await?;
+
+    let mut ranked: Vec<(String, ConversationLeaderboardEntryDto)> = member_ids
+        .into_iter()
+        .map(|uid| {
+            let prof = profiles.get(&uid);
+            let username = prof.map(|p| p.username.clone()).unwrap_or_default();
+            let display_name = prof
+                .map(|p| p.display_name.clone())
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| username.clone());
+            let avatar_url = prof.and_then(|p| resolve_avatar_url(&p.avatar_path));
+            let message_count = counts.get(&uid).copied().unwrap_or(0);
+            let effective_name_lower = sess
+                .contact_nicknames
+                .get(&uid)
+                .map(|n| n.trim())
+                .filter(|n| !n.is_empty())
+                .unwrap_or(display_name.as_str())
+                .to_lowercase();
+            (
+                effective_name_lower,
+                ConversationLeaderboardEntryDto {
+                    rank: 0,
+                    user_id: uid.to_string(),
+                    username,
+                    display_name,
+                    avatar_url,
+                    message_count,
+                },
+            )
+        })
+        .collect();
+
+    ranked.sort_by(|(a_eff, a), (b_eff, b)| {
+        b.message_count
+            .cmp(&a.message_count)
+            .then_with(|| a_eff.cmp(b_eff))
+            .then_with(|| a.username.cmp(&b.username))
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+
+    let mut total_messages = 0u64;
+    let entries: Vec<ConversationLeaderboardEntryDto> = ranked
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (_, mut entry))| {
+            entry.rank = (idx as u32) + 1;
+            total_messages = total_messages.saturating_add(entry.message_count);
+            entry
+        })
+        .collect();
+
+    Ok(ConversationLeaderboardDto {
+        conversation_id: cid.to_string(),
+        total_messages,
+        entries,
+    })
+}
+
+#[tauri::command]
+pub async fn conversation_leaderboard(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<ConversationLeaderboardDto, AppError> {
+    conversation_leaderboard_core(&state, &conversation_id).await
 }

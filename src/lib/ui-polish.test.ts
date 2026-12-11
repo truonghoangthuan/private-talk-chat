@@ -1549,20 +1549,20 @@ describe("splitMessageTextIntoFormatSegments", () => {
 
 describe("computeDocumentTitle", () => {
   it("returns the plain app name when there are no unread messages", () => {
-    expect(computeDocumentTitle("Bloop", 0)).toBe("Bloop");
+    expect(computeDocumentTitle("Zahoo", 0)).toBe("Zahoo");
   });
 
   it("returns the plain app name for a negative count (defensive)", () => {
-    expect(computeDocumentTitle("Bloop", -1)).toBe("Bloop");
+    expect(computeDocumentTitle("Zahoo", -1)).toBe("Zahoo");
   });
 
   it("prefixes the unread count ahead of the app name", () => {
-    expect(computeDocumentTitle("Bloop", 3)).toBe("(3) Bloop");
+    expect(computeDocumentTitle("Zahoo", 3)).toBe("(3) Zahoo");
   });
 
   it("caps the displayed count at 99+ like the sidebar/nav-rail badges", () => {
-    expect(computeDocumentTitle("Bloop", 100)).toBe("(99+) Bloop");
-    expect(computeDocumentTitle("Bloop", 99)).toBe("(99) Bloop");
+    expect(computeDocumentTitle("Zahoo", 100)).toBe("(99+) Zahoo");
+    expect(computeDocumentTitle("Zahoo", 99)).toBe("(99) Zahoo");
   });
 });
 
@@ -3493,6 +3493,7 @@ describe("per-user conversation alert mode persistence", () => {
     expect(prefs.launch_at_startup).toBe(false);
     expect(prefs.send_read_receipts).toBe(true);
     expect(prefs.show_typing_indicators).toBe(true);
+    expect(prefs.taskbar_badge_style).toBeUndefined();
   });
 
   it("resolves message delivery states (queued | sending | failed | sent | seen | null)", () => {

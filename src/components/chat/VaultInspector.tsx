@@ -13,6 +13,7 @@ import {
   Settings2,
   ShieldCheck,
   Timer,
+  Trophy,
   Users,
   X,
 } from "lucide-react";
@@ -32,6 +33,7 @@ import { extractErrorMessage, handleExternalLinkClick, tauriClient } from "../..
 import type {
   ConversationAlertMode,
   ConversationDto,
+  ConversationLeaderboardDto,
   ConversationSharedItemsDto,
   MessageDto,
   PinnedMessageDto,
@@ -42,6 +44,7 @@ import type {
   TimedMuteDto,
 } from "../../lib/types";
 import { PinnedMessagesView } from "./PinnedMessagesView";
+import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 
 type SharedItemsTab = "media" | "files" | "links";
 
@@ -75,6 +78,57 @@ export function computeSharedMediaRevision(messages: MessageDto[]): string {
   return `${count}:${lastKey}`;
 }
 
+export function computeLeaderboardRevision(messages: MessageDto[]): string {
+  let count = 0;
+  let lastKey = "";
+  for (const m of messages) {
+    if (m.pending || m.status !== "verified" || m.is_removed || m.system_notice) continue;
+    count += 1;
+    lastKey = m.id;
+  }
+  return `${count}:${lastKey}`;
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return (name.trim().slice(0, 2) || "?").toUpperCase();
+}
+
+function LeaderboardAvatar({
+  avatarUrl,
+  displayName,
+}: {
+  avatarUrl: string | null;
+  displayName: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [avatarUrl]);
+  if (avatarUrl && !failed) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={displayName}
+        decoding="async"
+        onError={() => setFailed(true)}
+        className="w-6 h-6 rounded-full object-cover shrink-0 border border-[var(--border-hairline)]"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[10px] font-semibold flex items-center justify-center shrink-0"
+    >
+      {getInitials(displayName)}
+    </span>
+  );
+}
+
 interface VaultInspectorProps {
   open: boolean;
   conversation: ConversationDto;
@@ -105,6 +159,9 @@ interface VaultInspectorProps {
   onSetBackground?: (imageFilePath: string | null) => Promise<void>;
   quickSendEmoji?: string;
   onChangeQuickSendEmoji?: (emoji: string | null) => Promise<void>;
+  initialLeaderboard?: ConversationLeaderboardDto | null;
+  initialLeaderboardError?: string | null;
+  onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
 }
 
 export function VaultInspector({
@@ -133,12 +190,18 @@ export function VaultInspector({
   onSetBackground,
   quickSendEmoji = "👍",
   onChangeQuickSendEmoji,
+  initialLeaderboard = null,
+  initialLeaderboardError = null,
+  onAvatarClick,
 }: VaultInspectorProps) {
   const [safetyExpanded, setSafetyExpanded] = useState(
     () => conversation.is_group && conversation.needs_rekey
   );
   const [sharedTab, setSharedTab] = useState<SharedItemsTab>("media");
   const [sharedItems, setSharedItems] = useState<ConversationSharedItemsDto | null>(null);
+  const [leaderboard, setLeaderboard] = useState<ConversationLeaderboardDto | null>(initialLeaderboard);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(initialLeaderboardError);
   const [confirmExecFileId, setConfirmExecFileId] = useState<string | null>(null);
   const [savingFileId, setSavingFileId] = useState<string | null>(null);
   const [sharedActionError, setSharedActionError] = useState<string | null>(null);
@@ -165,17 +228,48 @@ export function VaultInspector({
   }, []);
 
   const sharedMediaRevision = useMemo(() => computeSharedMediaRevision(messages), [messages]);
+  const leaderboardRevision = useMemo(() => computeLeaderboardRevision(messages), [messages]);
 
   useEffect(() => {
     setSafetyExpanded(conversation.is_group && conversation.needs_rekey);
     setSharedTab("media");
     setSharedItems(null);
+    setLeaderboard(null);
+    setLeaderboardError(null);
+    setLeaderboardLoading(false);
     setConfirmExecFileId(null);
     setSharedActionError(null);
     setShowAllMedia(false);
     setTimerError(null);
     setBgError(null);
   }, [conversation.id, conversation.is_group, conversation.needs_rekey]);
+
+  useEffect(() => {
+    if (!open || typeof tauriClient.conversationLeaderboard !== "function") return;
+    let cancelled = false;
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+    tauriClient
+      .conversationLeaderboard(conversation.id)
+      .then((res) => {
+        if (!cancelled) {
+          setLeaderboard(res);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLeaderboardError(extractErrorMessage(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLeaderboardLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, conversation.id, leaderboardRevision, conversation.members.length]);
 
   useEffect(() => {
     if (!open || typeof tauriClient.conversationListSharedItems !== "function") return;
@@ -885,6 +979,98 @@ export function VaultInspector({
           </div>
         </section>
 
+        {/* Conversation Leaderboard */}
+        <section className="p-4 space-y-2.5" aria-label="Conversation Leaderboard">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
+              <Trophy className="w-3.5 h-3.5 text-[#F59E0B]" />
+              Leaderboard
+            </h4>
+            {leaderboard && (
+              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                {leaderboard.total_messages} total
+              </span>
+            )}
+          </div>
+          {leaderboardError ? (
+            <p className="text-xs text-[#EF4444]" role="alert">
+              {leaderboardError}
+            </p>
+          ) : leaderboardLoading && !leaderboard ? (
+            <p className="text-xs text-[var(--text-muted)]">Loading leaderboard...</p>
+          ) : leaderboard && leaderboard.entries.length > 0 ? (
+            <ol className="space-y-1.5 max-h-60 overflow-y-auto">
+              {leaderboard.entries.map((entry) => {
+                const resolvedName = resolveUserDisplayName(
+                  entry.user_id,
+                  entry.display_name,
+                  contactNicknames
+                );
+                return (
+                  <li
+                    key={entry.user_id}
+                    className="flex items-center justify-between gap-2 text-xs py-1 rounded-lg px-1.5 hover:bg-[var(--bg-hover)]/60 transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-6 shrink-0 text-[11px] font-semibold tabular-nums text-[var(--text-muted)]">
+                        #{entry.rank}
+                      </span>
+                      {entry.user_id !== currentUserId && onAvatarClick ? (
+                        <button
+                          type="button"
+                          data-profile-preview-trigger="true"
+                          aria-label={`View profile for ${resolvedName}`}
+                          onClick={(e) =>
+                            onAvatarClick(
+                              {
+                                userId: entry.user_id,
+                                username: entry.username,
+                                displayName: resolvedName,
+                                avatarUrl: entry.avatar_url,
+                              },
+                              e.currentTarget.getBoundingClientRect()
+                            )
+                          }
+                          className="rounded-full shrink-0 hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] cursor-pointer"
+                        >
+                          <LeaderboardAvatar
+                            avatarUrl={entry.avatar_url}
+                            displayName={resolvedName}
+                          />
+                        </button>
+                      ) : (
+                        <LeaderboardAvatar
+                          avatarUrl={entry.avatar_url}
+                          displayName={resolvedName}
+                        />
+                      )}
+                      <span
+                        className="truncate font-medium text-[var(--text-primary)]"
+                        title={
+                          contactNicknames?.[entry.user_id]
+                            ? `${entry.display_name} (@${entry.username})`
+                            : `@${entry.username}`
+                        }
+                      >
+                        {resolvedName}
+                        {entry.user_id === currentUserId ? " (You)" : ""}
+                      </span>
+                    </div>
+                    <span className="shrink-0 tabular-nums font-semibold text-[var(--text-primary)]">
+                      {entry.message_count}{" "}
+                      <span className="font-normal text-[10px] text-[var(--text-muted)]">
+                        {entry.message_count === 1 ? "msg" : "msgs"}
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)]">No members to rank yet.</p>
+          )}
+        </section>
+
         {/* Members & Group Controls */}
         <section className="p-4 space-y-2.5">
           <div className="flex items-center justify-between">
@@ -915,6 +1101,11 @@ export function VaultInspector({
                 status_note: member.status_note,
               };
               const meta = getPresenceMeta(memberPresence.availability);
+              const memberDisplayName = resolveUserDisplayName(
+                member.user_id,
+                member.display_name,
+                contactNicknames
+              );
               return (
                 <li
                   key={member.user_id}
@@ -925,6 +1116,35 @@ export function VaultInspector({
                       aria-hidden="true"
                       className={`w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`}
                     />
+                    {member.user_id !== currentUserId && onAvatarClick ? (
+                      <button
+                        type="button"
+                        data-profile-preview-trigger="true"
+                        aria-label={`View profile for ${memberDisplayName}`}
+                        onClick={(e) =>
+                          onAvatarClick(
+                            {
+                              userId: member.user_id,
+                              username: member.username,
+                              displayName: memberDisplayName,
+                              avatarUrl: member.avatar_url,
+                            },
+                            e.currentTarget.getBoundingClientRect()
+                          )
+                        }
+                        className="rounded-full shrink-0 hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)] cursor-pointer"
+                      >
+                        <LeaderboardAvatar
+                          avatarUrl={member.avatar_url}
+                          displayName={memberDisplayName}
+                        />
+                      </button>
+                    ) : (
+                      <LeaderboardAvatar
+                        avatarUrl={member.avatar_url}
+                        displayName={memberDisplayName}
+                      />
+                    )}
                     <div className="min-w-0">
                       <span
                         className="truncate font-medium text-[var(--text-primary)] block"
@@ -934,11 +1154,7 @@ export function VaultInspector({
                             : `@${member.username}`
                         }
                       >
-                        {resolveUserDisplayName(
-                          member.user_id,
-                          member.display_name,
-                          contactNicknames
-                        )}
+                        {memberDisplayName}
                         {member.user_id === currentUserId ? " (You)" : ""}
                       </span>
                       {memberPresence.status_note ? (

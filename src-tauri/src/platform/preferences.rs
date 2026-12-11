@@ -17,6 +17,14 @@ pub enum NotificationPrivacyMode {
     FullPreview,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarBadgeStyle {
+    #[default]
+    Count,
+    Dot,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopPreferences {
@@ -35,6 +43,8 @@ pub struct DesktopPreferences {
     pub generate_link_previews: bool,
     #[serde(default = "default_true")]
     pub share_last_active: bool,
+    #[serde(default)]
+    pub taskbar_badge_style: TaskbarBadgeStyle,
     #[serde(default)]
     pub conversation_alert_modes_by_user: HashMap<Uuid, HashMap<Uuid, ConversationAlertMode>>,
     #[serde(default)]
@@ -60,6 +70,7 @@ impl Default for DesktopPreferences {
             show_typing_indicators: true,
             generate_link_previews: true,
             share_last_active: true,
+            taskbar_badge_style: TaskbarBadgeStyle::Count,
             conversation_alert_modes_by_user: HashMap::new(),
             archived_conversations_by_user: HashMap::new(),
             timed_mutes_by_user: HashMap::new(),

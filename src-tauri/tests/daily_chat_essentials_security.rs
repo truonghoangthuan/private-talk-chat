@@ -804,37 +804,55 @@ async fn us6_timed_mutes_expiry_restore_archive_and_unread_count() {
 fn us7_startup_naming_command_quoting_flags_and_hkcu_roundtrip() {
     use std::path::Path;
     use private_talk_lib::platform::startup::{
-        format_startup_command, should_start_minimized, startup_value_name,
+        format_startup_command, legacy_startup_value_name, should_start_minimized,
+        startup_value_name,
     };
 
-    assert_eq!(startup_value_name(None), "Bloop");
-    assert_eq!(startup_value_name(Some("alice")), "Bloop_alice");
-    assert_eq!(startup_value_name(Some("bob/work!")), "Bloop_bobwork");
+    assert_eq!(startup_value_name(None), "Zahoo");
+    assert_eq!(startup_value_name(Some("alice")), "Zahoo_alice");
+    assert_eq!(startup_value_name(Some("bob/work!")), "Zahoo_bobwork");
+    assert_eq!(legacy_startup_value_name(None), "Bloop");
+    assert_eq!(legacy_startup_value_name(Some("alice")), "Bloop_alice");
 
-    let cmd = format_startup_command(Path::new("C:\\Program Files\\Bloop\\bloop.exe"));
-    assert_eq!(cmd, "\"C:\\Program Files\\Bloop\\bloop.exe\" --startup-minimized");
+    let cmd = format_startup_command(Path::new("C:\\Program Files\\Zahoo\\zahoo.exe"));
+    assert_eq!(cmd, "\"C:\\Program Files\\Zahoo\\zahoo.exe\" --startup-minimized");
 
-    assert!(should_start_minimized(["bloop.exe", "--startup-minimized"]));
-    assert!(!should_start_minimized(["bloop.exe"]));
+    assert!(should_start_minimized(["zahoo.exe", "--startup-minimized"]));
+    assert!(!should_start_minimized(["zahoo.exe"]));
 
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         use private_talk_lib::platform::startup::{
-            is_launch_at_startup_enabled_in_subkey, set_launch_at_startup_in_subkey,
+            is_launch_at_startup_enabled_in_subkey, migrate_legacy_startup_entry_in_subkey,
+            set_launch_at_startup_in_subkey,
         };
-        let subkey_w: Vec<u16> = std::ffi::OsStr::new("Software\\BloopTestStartup")
+        let subkey_w: Vec<u16> = std::ffi::OsStr::new("Software\\ZahooTestStartup")
             .encode_wide()
             .chain(Some(0))
             .collect();
-        let val_name = format!("BloopTest_{}", Uuid::new_v4());
-        let exe = Path::new("C:\\Program Files\\Bloop\\bloop.exe");
+        let profile = format!("t_{}", Uuid::new_v4().simple());
+        let val_name = startup_value_name(Some(&profile));
+        let legacy_name = legacy_startup_value_name(Some(&profile));
+        let exe = Path::new("C:\\Program Files\\Zahoo\\zahoo.exe");
+        let old_exe = Path::new("C:\\Program Files\\Bloop\\bloop.exe");
 
         assert!(!is_launch_at_startup_enabled_in_subkey(&subkey_w, &val_name).unwrap());
         set_launch_at_startup_in_subkey(&subkey_w, &val_name, true, exe).unwrap();
         assert!(is_launch_at_startup_enabled_in_subkey(&subkey_w, &val_name).unwrap());
         set_launch_at_startup_in_subkey(&subkey_w, &val_name, false, exe).unwrap();
         assert!(!is_launch_at_startup_enabled_in_subkey(&subkey_w, &val_name).unwrap());
+
+        // Legacy Bloop entry migrates cleanly to Zahoo and removes the stale Bloop entry.
+        set_launch_at_startup_in_subkey(&subkey_w, &legacy_name, true, old_exe).unwrap();
+        assert!(is_launch_at_startup_enabled_in_subkey(&subkey_w, &legacy_name).unwrap());
+        let migrated = migrate_legacy_startup_entry_in_subkey(&subkey_w, false, Some(&profile), exe).unwrap();
+        assert!(migrated);
+        assert!(is_launch_at_startup_enabled_in_subkey(&subkey_w, &val_name).unwrap());
+        assert!(!is_launch_at_startup_enabled_in_subkey(&subkey_w, &legacy_name).unwrap());
+
+        // Cleanup test registry value.
+        set_launch_at_startup_in_subkey(&subkey_w, &val_name, false, exe).unwrap();
     }
 }
 

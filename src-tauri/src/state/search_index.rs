@@ -310,6 +310,8 @@ impl SearchIndexInner {
                     self.by_conv.remove(&ev_cid);
                 }
             }
+            self.fully_synced.remove(&ev_cid);
+            self.oldest_cursor.remove(&ev_cid);
         }
     }
 
@@ -402,6 +404,9 @@ impl SearchIndex {
     }
 
     fn indexed_message_from_dto(dto: &MessageDto) -> Option<IndexedMessage> {
+        if dto.system_notice.is_some() {
+            return None;
+        }
         let cid = Uuid::parse_str(&dto.conversation_id).ok()?;
         let mid = Uuid::parse_str(&dto.id).ok()?;
         let sid = Uuid::parse_str(&dto.sender_id).ok()?;
@@ -518,6 +523,26 @@ impl SearchIndex {
             files,
             links,
         }
+    }
+
+    pub fn count_messages_by_sender(
+        &self,
+        conversation_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> HashMap<Uuid, u64> {
+        let guard = self.inner.lock().expect("search index mutex");
+        let mut counts: HashMap<Uuid, u64> = HashMap::new();
+        if let Some(mids) = guard.by_conv.get(&conversation_id) {
+            for mid in mids {
+                if let Some(msg) = guard.entries.peek(&(conversation_id, *mid)) {
+                    if msg.expires_at.is_some_and(|exp| exp <= now) {
+                        continue;
+                    }
+                    *counts.entry(msg.sender_id).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
     }
 
     pub fn remove_message(&self, conversation_id: Uuid, message_id: Uuid) {

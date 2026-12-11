@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::messages::PastedAttachmentInput;
 use crate::crypto::aead::DecryptionStatus;
 use crate::platform::dpapi::{AvailabilityStatus, ConversationAlertMode, OutboxStatus};
-use crate::platform::preferences::NotificationPrivacyMode;
+use crate::platform::preferences::{NotificationPrivacyMode, TaskbarBadgeStyle};
 use crate::supabase::SupabaseError;
 
 #[derive(Debug, Clone, Serialize)]
@@ -311,6 +311,7 @@ pub struct DesktopPreferencesDto {
     pub show_typing_indicators: bool,
     pub generate_link_previews: bool,
     pub share_last_active: bool,
+    pub taskbar_badge_style: TaskbarBadgeStyle,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -543,6 +544,23 @@ pub struct PinnedMessageDto {
     pub pinned_by_display_name: String,
     pub pinned_at: DateTime<Utc>,
     pub message: MessageDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationLeaderboardEntryDto {
+    pub rank: u32,
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub message_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationLeaderboardDto {
+    pub conversation_id: String,
+    pub total_messages: u64,
+    pub entries: Vec<ConversationLeaderboardEntryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

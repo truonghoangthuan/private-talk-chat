@@ -312,7 +312,7 @@ pub async fn fetch_link_preview_safe(raw_url: &str) -> Option<LinkPreviewMetadat
         let mut resp = client
             .get(current_url.clone())
             .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-            .header(reqwest::header::USER_AGENT, "BloopLinkPreview/1.0")
+            .header(reqwest::header::USER_AGENT, "ZahooLinkPreview/1.0")
             .send()
             .await
             .ok()?;

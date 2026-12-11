@@ -219,6 +219,8 @@ export type NotificationPrivacyMode = "sealed" | "sender_only" | "full_preview";
 
 export type IdleLockMinutes = 0 | 5 | 15 | 30;
 
+export type TaskbarBadgeStyle = "count" | "dot";
+
 export interface DesktopPreferencesDto {
   notification_privacy: NotificationPrivacyMode;
   close_to_tray: boolean;
@@ -230,6 +232,7 @@ export interface DesktopPreferencesDto {
   show_typing_indicators: boolean;
   generate_link_previews?: boolean;
   share_last_active?: boolean;
+  taskbar_badge_style?: TaskbarBadgeStyle;
 }
 
 export interface PollVoterDto {
@@ -356,6 +359,21 @@ export interface SharedLinkItemDto {
   sender_display_name: string;
   created_at: string;
   url: string;
+}
+
+export interface ConversationLeaderboardEntryDto {
+  rank: number;
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+  message_count: number;
+}
+
+export interface ConversationLeaderboardDto {
+  conversation_id: string;
+  total_messages: number;
+  entries: ConversationLeaderboardEntryDto[];
 }
 
 export interface ConversationSharedItemsDto {
