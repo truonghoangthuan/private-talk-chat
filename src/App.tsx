@@ -126,10 +126,13 @@ import {
   applyMessageUpsertToConversations,
   clearAllAttentionIds,
   getConversationTitle,
+  isConversationUnreadForDisplay,
   removeAttentionMessageId,
 } from "./lib/ui-polish";
 import {
+  loadSidebarCollapsed,
   loadVaultInspectorOpen,
+  saveSidebarCollapsed,
   saveVaultInspectorOpen,
 } from "./lib/preferences";
 import type {
@@ -203,6 +206,9 @@ export function App() {
   >(null);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
     loadVaultInspectorOpen()
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    loadSidebarCollapsed()
   );
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("conversations");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -715,6 +721,20 @@ export function App() {
         void handleLockSession();
         return;
       }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        (e.key === "\\" || e.code === "Backslash") &&
+        userRef.current
+      ) {
+        e.preventDefault();
+        setSidebarCollapsed((prev) => {
+          const next = !prev;
+          saveSidebarCollapsed(next);
+          return next;
+        });
+        return;
+      }
       if (shouldOpenConversationSearch(e.key, e.ctrlKey || e.metaKey) && selectedConversationIdRef.current) {
         e.preventDefault();
         setSearchOpen(true);
@@ -733,9 +753,13 @@ export function App() {
         )
       ) {
         e.preventDefault();
+        setSidebarCollapsed(false);
+        saveSidebarCollapsed(false);
         setSidebarTab("conversations");
         requestAnimationFrame(() => {
-          document.getElementById("sidebar-conversation-filter")?.focus();
+          requestAnimationFrame(() => {
+            document.getElementById("sidebar-conversation-filter")?.focus();
+          });
         });
         return;
       }
@@ -1755,6 +1779,20 @@ export function App() {
     >
       <Titlebar
         unlocked={true}
+        sidebarCollapsed={sidebarCollapsed}
+        unreadConversationCount={conversations.reduce((count, c) => {
+          if (archivedConversationIds.includes(c.id)) return count;
+          return isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
+            ? count + 1
+            : count;
+        }, 0)}
+        onToggleSidebar={() =>
+          setSidebarCollapsed((prev) => {
+            const next = !prev;
+            saveSidebarCollapsed(next);
+            return next;
+          })
+        }
         onOpenSearch={() => setActiveModal("quick_switcher")}
       />
       <div className="relative flex-1 min-h-0 overflow-hidden">
@@ -1767,6 +1805,7 @@ export function App() {
           aria-hidden={!isWindowFocused}
         >
         <AppShell
+        sidebarCollapsed={sidebarCollapsed}
         sidebar={
           <Sidebar
             currentUserId={user.id}
@@ -1812,6 +1851,10 @@ export function App() {
             contactNicknames={contactNicknames}
             onEditNickname={setNicknameTarget}
             onSetTimedMute={handleSetTimedMute}
+            onCollapseSidebar={() => {
+              setSidebarCollapsed(true);
+              saveSidebarCollapsed(true);
+            }}
           />
         }
         inspector={
@@ -1839,6 +1882,13 @@ export function App() {
                 const updated = await tauriClient.conversationSetDisappearingTimer(
                   activeConversation.id,
                   ttlSeconds
+                );
+                setConversations((prev) => mergeConversationUpdate(prev, updated));
+              }}
+              onSetBackground={async (imageFilePath) => {
+                const updated = await tauriClient.conversationSetBackground(
+                  activeConversation.id,
+                  imageFilePath
                 );
                 setConversations((prev) => mergeConversationUpdate(prev, updated));
               }}
@@ -2030,6 +2080,10 @@ export function App() {
                   onVotePoll={handleVotePoll}
                   onClosePoll={handleClosePoll}
                   isWindowFocused={isWindowFocused}
+                  backgroundUrl={activeConversation.background_url ?? null}
+                  backgroundVerificationFailed={Boolean(
+                    activeConversation.background_verification_failed
+                  )}
                 />
                 {activeTypingUsers.length > 0 && (
                   <TypingIndicator

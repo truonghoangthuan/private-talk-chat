@@ -77,27 +77,59 @@ pub(crate) fn system_notice_to_dto(notice: &SystemNoticeEnvelope) -> SystemNotic
                 ttl_seconds: *ttl_seconds,
             }
         }
+        SystemNoticeEnvelope::ChatBackgroundChanged { is_reset } => {
+            SystemNoticeDto::ChatBackgroundChanged {
+                is_reset: *is_reset,
+            }
+        }
+        SystemNoticeEnvelope::GroupNameChanged { new_name } => SystemNoticeDto::GroupNameChanged {
+            new_name: new_name.clone(),
+        },
+        SystemNoticeEnvelope::GroupAvatarChanged { is_removed } => {
+            SystemNoticeDto::GroupAvatarChanged {
+                is_removed: *is_removed,
+            }
+        }
+    }
+}
+
+pub(crate) fn system_notice_dto_preview(notice: &SystemNoticeDto) -> String {
+    match notice {
+        SystemNoticeDto::DisappearingTimerChanged { ttl_seconds: None } => {
+            "Disappearing messages turned off".to_string()
+        }
+        SystemNoticeDto::DisappearingTimerChanged {
+            ttl_seconds: Some(3600),
+        } => "Disappearing messages set to 1h".to_string(),
+        SystemNoticeDto::DisappearingTimerChanged {
+            ttl_seconds: Some(86400),
+        } => "Disappearing messages set to 24h".to_string(),
+        SystemNoticeDto::DisappearingTimerChanged {
+            ttl_seconds: Some(604800),
+        } => "Disappearing messages set to 7d".to_string(),
+        SystemNoticeDto::DisappearingTimerChanged {
+            ttl_seconds: Some(secs),
+        } => format!("Disappearing messages set to {secs}s"),
+        SystemNoticeDto::ChatBackgroundChanged { is_reset: false } => {
+            "Changed the chat background".to_string()
+        }
+        SystemNoticeDto::ChatBackgroundChanged { is_reset: true } => {
+            "Reset the chat background to default".to_string()
+        }
+        SystemNoticeDto::GroupNameChanged { new_name } => {
+            format!("Changed the group name to \"{new_name}\"")
+        }
+        SystemNoticeDto::GroupAvatarChanged { is_removed: false } => {
+            "Changed the group avatar".to_string()
+        }
+        SystemNoticeDto::GroupAvatarChanged { is_removed: true } => {
+            "Removed the group avatar".to_string()
+        }
     }
 }
 
 pub(crate) fn system_notice_preview(notice: &SystemNoticeEnvelope) -> String {
-    match notice {
-        SystemNoticeEnvelope::DisappearingTimerChanged { ttl_seconds: None } => {
-            "Disappearing messages turned off".to_string()
-        }
-        SystemNoticeEnvelope::DisappearingTimerChanged {
-            ttl_seconds: Some(3600),
-        } => "Disappearing messages set to 1h".to_string(),
-        SystemNoticeEnvelope::DisappearingTimerChanged {
-            ttl_seconds: Some(86400),
-        } => "Disappearing messages set to 24h".to_string(),
-        SystemNoticeEnvelope::DisappearingTimerChanged {
-            ttl_seconds: Some(604800),
-        } => "Disappearing messages set to 7d".to_string(),
-        SystemNoticeEnvelope::DisappearingTimerChanged {
-            ttl_seconds: Some(secs),
-        } => format!("Disappearing messages set to {secs}s"),
-    }
+    system_notice_dto_preview(&system_notice_to_dto(notice))
 }
 
 pub(crate) fn sanitize_and_validate_reply_quote(

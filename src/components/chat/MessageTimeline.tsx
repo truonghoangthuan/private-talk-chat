@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Copy, Forward, History, Loader2, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, Copy, Forward, History, Loader2, Trash2, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import {
   buildTimelineItems,
@@ -61,6 +61,8 @@ interface MessageTimelineProps {
   liveMessageIds?: Set<string>;
   loadingMessages?: boolean;
   isWindowFocused?: boolean;
+  backgroundUrl?: string | null;
+  backgroundVerificationFailed?: boolean;
 }
 
 export function NewMessageJumpButton({ count, onClick }: { count: number; onClick: () => void }) {
@@ -121,6 +123,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   liveMessageIds,
   loadingMessages = false,
   isWindowFocused = true,
+  backgroundUrl = null,
+  backgroundVerificationFailed = false,
 }: MessageTimelineProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
@@ -308,9 +312,39 @@ export const MessageTimeline = memo(function MessageTimeline({
   };
 
   const showScrollToBottomButton = shouldShowScrollToBottomButton(isNearBottom, unseenCount);
+  const [failedBackgroundUrl, setFailedBackgroundUrl] = useState<string | null>(null);
+  const showBackgroundError = Boolean(
+    backgroundVerificationFailed || (backgroundUrl && failedBackgroundUrl === backgroundUrl)
+  );
+  const activeBackgroundUrl = backgroundUrl && !showBackgroundError ? backgroundUrl : null;
 
   return (
-    <div className="relative flex-1 min-h-0">
+    <div className="relative flex-1 min-h-0 flex flex-col">
+      {activeBackgroundUrl && isWindowFocused && (
+        <div
+          aria-hidden="true"
+          data-testid="chat-background-layer"
+          className="pointer-events-none select-none absolute inset-0 z-0 overflow-hidden"
+        >
+          <img
+            src={activeBackgroundUrl}
+            alt=""
+            decoding="async"
+            onError={() => setFailedBackgroundUrl(activeBackgroundUrl)}
+            className="h-full w-full object-cover"
+          />
+          <div className="absolute inset-0 bg-[var(--bg-canvas)]/70" />
+        </div>
+      )}
+      {showBackgroundError && (
+        <div
+          role="alert"
+          className="relative z-10 shrink-0 px-4 py-2 border-b border-red-500/30 bg-red-500/10 flex items-center gap-2 text-xs text-red-600 dark:text-red-400"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span>Custom chat background failed integrity verification and was blocked.</span>
+        </div>
+      )}
       <div className="sr-only" role="status">
         {loadingEarlier ? "Loading earlier messages…" : ""}
       </div>
@@ -320,17 +354,33 @@ export const MessageTimeline = memo(function MessageTimeline({
         role="region"
         aria-label="Message history"
         tabIndex={0}
-        className="h-full overflow-y-auto overflow-x-hidden px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
+        className="relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
       >
         {timelineItems.length === 0 ? (
           loadingMessages ? (
             <div className="h-full flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Loading messages…</span>
+              <span
+                className={
+                  activeBackgroundUrl
+                    ? "inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[var(--bg-surface)]/90 backdrop-blur-xs border border-[var(--border-hairline)]"
+                    : "inline-flex items-center gap-2"
+                }
+              >
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Loading messages…</span>
+              </span>
             </div>
           ) : (
             <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-              Messages are end-to-end encrypted before leaving your Windows device.
+              <span
+                className={
+                  activeBackgroundUrl
+                    ? "px-3.5 py-2 rounded-full bg-[var(--bg-surface)]/90 backdrop-blur-xs border border-[var(--border-hairline)]"
+                    : undefined
+                }
+              >
+                Messages are end-to-end encrypted before leaving your Windows device.
+              </span>
             </div>
           )
         ) : (
@@ -359,7 +409,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                   className="my-4 first:mt-0 flex items-center gap-3 text-[11px] font-medium text-[var(--text-muted)]"
                 >
                   <div className="flex-1 h-px bg-[var(--border-hairline)]" />
-                  <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full border border-[var(--border-hairline)] ${
+                      activeBackgroundUrl
+                        ? "bg-[var(--bg-surface)]/90 backdrop-blur-xs"
+                        : "bg-[var(--bg-surface)]"
+                    }`}
+                  >
                     {item.label}
                   </span>
                   <div className="flex-1 h-px bg-[var(--border-hairline)]" />

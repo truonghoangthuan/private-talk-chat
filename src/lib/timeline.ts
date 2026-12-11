@@ -74,6 +74,8 @@ function localCalendarDayKey(isoString: string): string {
 
 function canGroupMessages(a: MessageDto, b: MessageDto): boolean {
   return (
+    !a.system_notice &&
+    !b.system_notice &&
     a.sender_id === b.sender_id &&
     a.status === "verified" &&
     !a.is_removed &&
@@ -201,6 +203,12 @@ function sameMessageSurface(a: MessageDto, b: MessageDto): boolean {
   }
   if (a.poll !== b.poll && JSON.stringify(a.poll) !== JSON.stringify(b.poll)) return false;
   if (a.reply_to !== b.reply_to && JSON.stringify(a.reply_to) !== JSON.stringify(b.reply_to)) {
+    return false;
+  }
+  if (
+    a.system_notice !== b.system_notice &&
+    JSON.stringify(a.system_notice) !== JSON.stringify(b.system_notice)
+  ) {
     return false;
   }
   return true;
@@ -584,6 +592,42 @@ export const MIN_LIGHTBOX_ZOOM = 1;
 export const MAX_LIGHTBOX_ZOOM = 4;
 const LIGHTBOX_ZOOM_STEP = 0.25;
 const LIGHTBOX_WHEEL_ZOOM_SENSITIVITY = 0.0015;
+
+export interface LightboxPanOffset {
+  x: number;
+  y: number;
+}
+
+export function clampLightboxPan(
+  offset: LightboxPanOffset,
+  zoom: number,
+  imageWidth: number,
+  imageHeight: number,
+  viewportWidth: number,
+  viewportHeight: number
+): LightboxPanOffset {
+  if (
+    !Number.isFinite(zoom) ||
+    zoom <= MIN_LIGHTBOX_ZOOM ||
+    imageWidth <= 0 ||
+    imageHeight <= 0 ||
+    viewportWidth <= 0 ||
+    viewportHeight <= 0
+  ) {
+    return { x: 0, y: 0 };
+  }
+  const maxX = Math.max(0, (imageWidth * zoom - viewportWidth) / 2);
+  const maxY = Math.max(0, (imageHeight * zoom - viewportHeight) / 2);
+  const clamp = (val: number, max: number) => {
+    const safe = Number.isFinite(val) ? val : 0;
+    const clamped = Math.max(-max, Math.min(max, safe));
+    return clamped === 0 ? 0 : clamped;
+  };
+  return {
+    x: clamp(offset.x, maxX),
+    y: clamp(offset.y, maxY),
+  };
+}
 
 export function clampLightboxZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return MIN_LIGHTBOX_ZOOM;

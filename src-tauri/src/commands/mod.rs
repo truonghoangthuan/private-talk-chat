@@ -335,7 +335,7 @@ pub fn validate_display_name(display_name: &str) -> Result<String, AppError> {
 pub fn validate_group_name(name: &str) -> Result<String, AppError> {
     let trimmed = name.trim();
     let len = trimmed.chars().count();
-    if !(1..=80).contains(&len) {
+    if !(1..=80).contains(&len) || trimmed.chars().any(|c| c.is_control()) {
         return Err(AppError::new(
             "INVALID_GROUP_NAME",
             "Group name must be between 1 and 80 characters.",

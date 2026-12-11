@@ -424,6 +424,16 @@ export function applyMessageUpsertToConversations(
       ? msg.system_notice.ttl_seconds == null
         ? "Disappearing messages turned off"
         : `Disappearing messages set to ${formatDisappearingTimerLabel(msg.system_notice.ttl_seconds) ?? `${msg.system_notice.ttl_seconds}s`}`
+      : msg.system_notice?.kind === "chat_background_changed"
+      ? msg.system_notice.is_reset
+        ? "Reset the chat background to default"
+        : "Changed the chat background"
+      : msg.system_notice?.kind === "group_name_changed"
+      ? `Changed the group name to "${msg.system_notice.new_name}"`
+      : msg.system_notice?.kind === "group_avatar_changed"
+      ? msg.system_notice.is_removed
+        ? "Removed the group avatar"
+        : "Changed the group avatar"
       : null;
   const nextPreview = msg.is_removed
     ? "Message removed"

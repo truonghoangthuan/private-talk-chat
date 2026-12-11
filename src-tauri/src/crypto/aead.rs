@@ -21,6 +21,12 @@ const REACTION_AEAD_INFO: &[u8] = b"privatetalk-reaction-aead-v1";
 const REACTION_SIG_PREFIX: &[u8] = b"privatetalk-reaction-sig-v1";
 const GROUP_TOPIC_AEAD_INFO: &[u8] = b"privatetalk-group-topic-aead-v1";
 const GROUP_TOPIC_SIG_PREFIX: &[u8] = b"privatetalk-group-topic-sig-v1";
+const BG_META_AEAD_INFO: &[u8] = b"privatetalk-bg-meta-aead-v1";
+const BG_MEDIA_AEAD_INFO: &[u8] = b"privatetalk-bg-media-aead-v1";
+const BG_SIG_PREFIX: &[u8] = b"privatetalk-bg-sig-v1";
+pub const MAX_CHAT_BACKGROUND_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_GROUP_TOPIC_CHARS: usize = 100;
+const MAX_LEGACY_GROUP_TOPIC_CHARS: usize = 160;
 
 pub const CURATED_REACTION_EMOJIS: [&str; 20] = [
     "👍", "👎", "❤️", "😂", "😮", "😢", "😡", "🎉", "🔥", "👀",
@@ -41,6 +47,29 @@ pub fn is_inline_media_mime(mime: &str) -> bool {
         mime,
         "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "video/mp4" | "video/webm"
     )
+}
+
+pub fn is_chat_background_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
+
+pub fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
 }
 
 pub fn is_valid_disappearing_ttl(ttl: Option<u32>) -> bool {
@@ -78,6 +107,9 @@ pub struct AttachmentMetadata {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SystemNoticeEnvelope {
     DisappearingTimerChanged { ttl_seconds: Option<u32> },
+    ChatBackgroundChanged { is_reset: bool },
+    GroupNameChanged { new_name: String },
+    GroupAvatarChanged { is_removed: bool },
 }
 
 fn is_false(v: &bool) -> bool {
@@ -167,15 +199,11 @@ pub struct EncryptedGroupTopicPayload {
 }
 
 pub fn validate_group_topic(topic: &str) -> bool {
-    let trimmed = topic.trim();
-    if trimmed.is_empty() || trimmed.len() != topic.len() {
-        return false;
-    }
-    if topic.chars().any(|c| c.is_control()) {
-        return false;
-    }
-    let count = topic.chars().count();
-    (1..=160).contains(&count)
+    is_valid_trimmed_field(topic, 1, MAX_GROUP_TOPIC_CHARS)
+}
+
+fn validate_group_topic_for_decrypt(topic: &str) -> bool {
+    is_valid_trimmed_field(topic, 1, MAX_LEGACY_GROUP_TOPIC_CHARS)
 }
 
 fn derive_group_topic_subkey(
@@ -315,7 +343,7 @@ pub fn verify_and_decrypt_group_topic(
 
     let env = serde_json::from_slice::<EncryptedGroupTopicEnvelope>(&plain)
         .map_err(|_| DecryptionStatus::VerificationFailed)?;
-    if !validate_group_topic(&env.topic) {
+    if !validate_group_topic_for_decrypt(&env.topic) {
         return Err(DecryptionStatus::VerificationFailed);
     }
     Ok(env)
@@ -520,12 +548,17 @@ pub fn verify_and_decrypt_message(
         }
     }
     if let Some(notice) = &envelope.system_notice {
-        let valid_ttl = match notice {
+        let valid_notice = match notice {
             SystemNoticeEnvelope::DisappearingTimerChanged { ttl_seconds } => {
                 is_valid_disappearing_ttl(*ttl_seconds)
             }
+            SystemNoticeEnvelope::ChatBackgroundChanged { .. } => true,
+            SystemNoticeEnvelope::GroupNameChanged { new_name } => {
+                is_valid_trimmed_field(new_name, 1, 80)
+            }
+            SystemNoticeEnvelope::GroupAvatarChanged { .. } => true,
         };
-        if !valid_ttl
+        if !valid_notice
             || envelope.text.is_some()
             || envelope.attachment.is_some()
             || envelope.poll.is_some()
@@ -1070,4 +1103,301 @@ pub fn verify_poll_close(
     let sig = Signature::from_bytes(&sig_arr);
     let input = poll_close_signature_bytes(conversation_id, message_id, closed_by, epoch);
     verifying_key.verify(&input, &sig).is_ok()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EncryptedChatBackgroundEnvelope {
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub media_nonce: String,
+    pub media_sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EncryptedChatBackgroundPayload {
+    pub meta_nonce: [u8; 12],
+    pub meta_ciphertext: Vec<u8>,
+    pub meta_signature: [u8; 64],
+    pub media_ciphertext: Vec<u8>,
+}
+
+fn validate_chat_background_envelope(env: &EncryptedChatBackgroundEnvelope) -> bool {
+    if !is_chat_background_mime(&env.mime_type) {
+        return false;
+    }
+    if env.size_bytes == 0 || env.size_bytes > MAX_CHAT_BACKGROUND_BYTES as u64 {
+        return false;
+    }
+    let Ok(nonce_bytes) = B64.decode(&env.media_nonce) else {
+        return false;
+    };
+    if nonce_bytes.len() != 12 {
+        return false;
+    }
+    let Ok(sha_bytes) = B64.decode(&env.media_sha256) else {
+        return false;
+    };
+    sha_bytes.len() == 32
+}
+
+fn derive_bg_subkey(
+    epoch_key: &[u8; 32],
+    conversation_id: Uuid,
+    bg_id: Uuid,
+    info: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mut salt = [0u8; 32];
+    salt[..16].copy_from_slice(conversation_id.as_bytes());
+    salt[16..].copy_from_slice(bg_id.as_bytes());
+    let hk = Hkdf::<Sha256>::new(Some(&salt), epoch_key);
+    let mut key = Zeroizing::new([0u8; 32]);
+    hk.expand(info, &mut *key)
+        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+    Ok(key)
+}
+
+fn bg_meta_aad(conversation_id: Uuid, bg_id: Uuid, updated_by: Uuid, epoch: i32) -> [u8; 52] {
+    let mut aad = [0u8; 52];
+    aad[..16].copy_from_slice(conversation_id.as_bytes());
+    aad[16..32].copy_from_slice(bg_id.as_bytes());
+    aad[32..48].copy_from_slice(updated_by.as_bytes());
+    aad[48..52].copy_from_slice(&epoch.to_be_bytes());
+    aad
+}
+
+fn bg_media_aad(conversation_id: Uuid, bg_id: Uuid, epoch: i32) -> [u8; 36] {
+    let mut aad = [0u8; 36];
+    aad[..16].copy_from_slice(conversation_id.as_bytes());
+    aad[16..32].copy_from_slice(bg_id.as_bytes());
+    aad[32..36].copy_from_slice(&epoch.to_be_bytes());
+    aad
+}
+
+fn bg_signature_bytes(
+    conversation_id: Uuid,
+    bg_id: Uuid,
+    updated_by: Uuid,
+    epoch: i32,
+    meta_nonce: &[u8; 12],
+    meta_ciphertext: &[u8],
+) -> Vec<u8> {
+    let ct_hash = Sha256::digest(meta_ciphertext);
+    let mut buf = Vec::with_capacity(BG_SIG_PREFIX.len() + 16 + 16 + 16 + 4 + 12 + 32);
+    buf.extend_from_slice(BG_SIG_PREFIX);
+    buf.extend_from_slice(conversation_id.as_bytes());
+    buf.extend_from_slice(bg_id.as_bytes());
+    buf.extend_from_slice(updated_by.as_bytes());
+    buf.extend_from_slice(&epoch.to_be_bytes());
+    buf.extend_from_slice(meta_nonce);
+    buf.extend_from_slice(&ct_hash);
+    buf
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encrypt_and_sign_chat_background(
+    conversation_id: Uuid,
+    bg_id: Uuid,
+    updated_by: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    sender_ed25519_priv: &[u8; 32],
+    mime_type: &str,
+    plaintext_bytes: &[u8],
+) -> Result<EncryptedChatBackgroundPayload, CryptoError> {
+    if !is_chat_background_mime(mime_type)
+        || plaintext_bytes.is_empty()
+        || plaintext_bytes.len() > MAX_CHAT_BACKGROUND_BYTES
+    {
+        return Err(CryptoError::SerializationError);
+    }
+
+    let media_key = derive_bg_subkey(epoch_key, conversation_id, bg_id, BG_MEDIA_AEAD_INFO)?;
+    let media_cipher = ChaCha20Poly1305::new_from_slice(&*media_key)
+        .map_err(|_| CryptoError::InvalidKeyLength)?;
+    let mut media_nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut media_nonce);
+    let media_aad = bg_media_aad(conversation_id, bg_id, epoch);
+    let media_ciphertext = media_cipher
+        .encrypt(
+            Nonce::from_slice(&media_nonce),
+            Payload {
+                msg: plaintext_bytes,
+                aad: &media_aad,
+            },
+        )
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+
+    let media_sha256 = Sha256::digest(&media_ciphertext);
+    let env = EncryptedChatBackgroundEnvelope {
+        mime_type: mime_type.to_string(),
+        size_bytes: plaintext_bytes.len() as u64,
+        media_nonce: B64.encode(media_nonce),
+        media_sha256: B64.encode(media_sha256),
+    };
+    let json_bytes = Zeroizing::new(
+        serde_json::to_vec(&env).map_err(|_| CryptoError::SerializationError)?,
+    );
+
+    let meta_key = derive_bg_subkey(epoch_key, conversation_id, bg_id, BG_META_AEAD_INFO)?;
+    let meta_cipher = ChaCha20Poly1305::new_from_slice(&*meta_key)
+        .map_err(|_| CryptoError::InvalidKeyLength)?;
+    let mut meta_nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut meta_nonce);
+    let meta_aad = bg_meta_aad(conversation_id, bg_id, updated_by, epoch);
+    let meta_ciphertext = meta_cipher
+        .encrypt(
+            Nonce::from_slice(&meta_nonce),
+            Payload {
+                msg: &*json_bytes,
+                aad: &meta_aad,
+            },
+        )
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+    if meta_ciphertext.is_empty() || meta_ciphertext.len() > 2048 {
+        return Err(CryptoError::EncryptionFailed);
+    }
+
+    let sig_input = bg_signature_bytes(
+        conversation_id,
+        bg_id,
+        updated_by,
+        epoch,
+        &meta_nonce,
+        &meta_ciphertext,
+    );
+    let signing_key = SigningKey::from_bytes(sender_ed25519_priv);
+    let meta_signature = signing_key.sign(&sig_input).to_bytes();
+
+    Ok(EncryptedChatBackgroundPayload {
+        meta_nonce,
+        meta_ciphertext,
+        meta_signature,
+        media_ciphertext,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_decrypt_chat_background_meta(
+    conversation_id: Uuid,
+    bg_id: Uuid,
+    updated_by: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    sender_ed25519_pub: &[u8; 32],
+    meta_nonce: &[u8],
+    meta_ciphertext: &[u8],
+    meta_signature: &[u8],
+) -> Result<EncryptedChatBackgroundEnvelope, DecryptionStatus> {
+    if meta_nonce.len() != 12
+        || meta_signature.len() != 64
+        || meta_ciphertext.is_empty()
+        || meta_ciphertext.len() > 2048
+    {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    let Ok(verifying_key) = VerifyingKey::from_bytes(sender_ed25519_pub) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let mut sig_arr = [0u8; 64];
+    sig_arr.copy_from_slice(meta_signature);
+    let sig = Signature::from_bytes(&sig_arr);
+    let mut nonce_arr = [0u8; 12];
+    nonce_arr.copy_from_slice(meta_nonce);
+
+    let sig_input = bg_signature_bytes(
+        conversation_id,
+        bg_id,
+        updated_by,
+        epoch,
+        &nonce_arr,
+        meta_ciphertext,
+    );
+    if verifying_key.verify(&sig_input, &sig).is_err() {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+
+    let Ok(meta_key) = derive_bg_subkey(epoch_key, conversation_id, bg_id, BG_META_AEAD_INFO)
+    else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(cipher) = ChaCha20Poly1305::new_from_slice(&*meta_key) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let aad = bg_meta_aad(conversation_id, bg_id, updated_by, epoch);
+    let Ok(plain) = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_arr),
+            Payload {
+                msg: meta_ciphertext,
+                aad: &aad,
+            },
+        )
+        .map(Zeroizing::new)
+    else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+
+    let Ok(env) = serde_json::from_slice::<EncryptedChatBackgroundEnvelope>(&plain) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    if !validate_chat_background_envelope(&env) {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    Ok(env)
+}
+
+pub fn decrypt_chat_background_media(
+    conversation_id: Uuid,
+    bg_id: Uuid,
+    epoch: i32,
+    epoch_key: &[u8; 32],
+    meta: &EncryptedChatBackgroundEnvelope,
+    encrypted_bytes: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, DecryptionStatus> {
+    if !validate_chat_background_envelope(meta) {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    let Ok(expected_sha) = B64.decode(&meta.media_sha256) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let actual_sha = Sha256::digest(encrypted_bytes);
+    if expected_sha.len() != 32 || actual_sha.as_slice() != expected_sha.as_slice() {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+
+    let Ok(nonce_bytes) = B64.decode(&meta.media_nonce) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    if nonce_bytes.len() != 12 {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+
+    let Ok(media_key) = derive_bg_subkey(epoch_key, conversation_id, bg_id, BG_MEDIA_AEAD_INFO)
+    else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let Ok(cipher) = ChaCha20Poly1305::new_from_slice(&*media_key) else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+    let aad = bg_media_aad(conversation_id, bg_id, epoch);
+    let Ok(plain) = cipher
+        .decrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: encrypted_bytes,
+                aad: &aad,
+            },
+        )
+        .map(Zeroizing::new)
+    else {
+        return Err(DecryptionStatus::VerificationFailed);
+    };
+
+    if plain.len() as u64 != meta.size_bytes {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    if detect_image_mime(&plain) != Some(meta.mime_type.as_str()) {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    Ok(plain)
 }

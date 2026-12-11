@@ -11,11 +11,17 @@ interface AppShellProps {
   sidebar: ReactNode;
   stage: ReactNode;
   inspector?: ReactNode;
+  sidebarCollapsed?: boolean;
 }
 
 const KEYBOARD_RESIZE_STEP_PX = 16;
 
-export function AppShell({ sidebar, stage, inspector }: AppShellProps) {
+export function AppShell({
+  sidebar,
+  stage,
+  inspector,
+  sidebarCollapsed = false,
+}: AppShellProps) {
   const sidebarId = useId();
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
   const [isResizing, setIsResizing] = useState(false);
@@ -69,49 +75,53 @@ export function AppShell({ sidebar, stage, inspector }: AppShellProps) {
   return (
     <div
       className={`flex flex-1 min-h-0 w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none ${
-        isResizing ? "cursor-col-resize" : ""
+        isResizing && !sidebarCollapsed ? "cursor-col-resize" : ""
       }`}
     >
-      <aside
-        id={sidebarId}
-        style={{ width: sidebarWidth }}
-        className="shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-col"
-      >
-        {sidebar}
-      </aside>
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize sidebar"
-        aria-controls={sidebarId}
-        aria-valuemin={MIN_SIDEBAR_WIDTH}
-        aria-valuemax={MAX_SIDEBAR_WIDTH}
-        aria-valuenow={sidebarWidth}
-        aria-valuetext={`${sidebarWidth} pixels`}
-        tabIndex={0}
-        title="Drag or use Left and Right arrow keys to resize sidebar"
-        onKeyDown={(e) => {
-          let nextWidth: number;
-          switch (e.key) {
-            case "ArrowLeft": nextWidth = sidebarWidth - KEYBOARD_RESIZE_STEP_PX; break;
-            case "ArrowRight": nextWidth = sidebarWidth + KEYBOARD_RESIZE_STEP_PX; break;
-            case "Home": nextWidth = MIN_SIDEBAR_WIDTH; break;
-            case "End": nextWidth = MAX_SIDEBAR_WIDTH; break;
-            default: return;
-          }
-          e.preventDefault();
-          nextWidth = clampSidebarWidth(nextWidth);
-          if (nextWidth !== sidebarWidth) {
-            setSidebarWidth(nextWidth);
-            saveSidebarWidth(nextWidth);
-          }
-        }}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          setIsResizing(true);
-        }}
-        className="w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/40 active:bg-[var(--accent-primary)]/60 focus-visible:bg-[var(--accent-primary)] transition-colors"
-      />
+      {!sidebarCollapsed && (
+        <>
+          <aside
+            id={sidebarId}
+            style={{ width: sidebarWidth }}
+            className="shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-col"
+          >
+            {sidebar}
+          </aside>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            aria-controls={sidebarId}
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={MAX_SIDEBAR_WIDTH}
+            aria-valuenow={sidebarWidth}
+            aria-valuetext={`${sidebarWidth} pixels`}
+            tabIndex={0}
+            title="Drag or use Left and Right arrow keys to resize sidebar"
+            onKeyDown={(e) => {
+              let nextWidth: number;
+              switch (e.key) {
+                case "ArrowLeft": nextWidth = sidebarWidth - KEYBOARD_RESIZE_STEP_PX; break;
+                case "ArrowRight": nextWidth = sidebarWidth + KEYBOARD_RESIZE_STEP_PX; break;
+                case "Home": nextWidth = MIN_SIDEBAR_WIDTH; break;
+                case "End": nextWidth = MAX_SIDEBAR_WIDTH; break;
+                default: return;
+              }
+              e.preventDefault();
+              nextWidth = clampSidebarWidth(nextWidth);
+              if (nextWidth !== sidebarWidth) {
+                setSidebarWidth(nextWidth);
+                saveSidebarWidth(nextWidth);
+              }
+            }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setIsResizing(true);
+            }}
+            className="w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/40 active:bg-[var(--accent-primary)]/60 focus-visible:bg-[var(--accent-primary)] transition-colors"
+          />
+        </>
+      )}
       <main className="flex-1 min-w-0 flex flex-col bg-[var(--bg-canvas)]">
         {stage}
       </main>

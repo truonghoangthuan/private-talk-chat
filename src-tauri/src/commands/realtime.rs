@@ -331,14 +331,9 @@ pub fn apply_live_message_to_summary_cache_with_digest(
             .as_deref()
             .map(super::spoiler::mask_spoilers)
             .or_else(|| {
-                dto.system_notice.as_ref().map(|sn| match sn {
-                    super::dto::SystemNoticeDto::DisappearingTimerChanged { ttl_seconds } => {
-                        match ttl_seconds {
-                            None => "Disappearing messages turned off".to_string(),
-                            Some(s) => format!("Disappearing messages ({s}s)"),
-                        }
-                    }
-                })
+                dto.system_notice
+                    .as_ref()
+                    .map(messages::system_notice_dto_preview)
             })
             .or_else(|| dto.poll.as_ref().map(|p| format!("Poll: {}", p.question)))
             .or_else(|| {

@@ -57,9 +57,27 @@ fn is_avatar_uri_path(uri_path: &str) -> bool {
     trimmed == "avatar" || trimmed.starts_with("avatar/")
 }
 
+pub fn parse_bg_uri_path(uri_path: &str) -> Result<(Uuid, Uuid), StatusCode> {
+    let trimmed = uri_path.trim_start_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() != 3 || parts[0] != "bg" {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    match (Uuid::parse_str(parts[1]), Uuid::parse_str(parts[2])) {
+        (Ok(c), Ok(b)) => Ok((c, b)),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+fn is_bg_uri_path(uri_path: &str) -> bool {
+    let trimmed = uri_path.trim_start_matches('/');
+    trimmed == "bg" || trimmed.starts_with("bg/")
+}
+
 pub enum MediaProtocolSync {
     Ready(Response<Vec<u8>>),
     FetchAvatar(String),
+    FetchBackground(Uuid, Uuid),
     FetchMedia(Uuid, Uuid),
 }
 
@@ -210,6 +228,22 @@ pub fn resolve_media_protocol_with_range_sync(
         };
     }
 
+    if is_bg_uri_path(uri_path) {
+        let (conv_id, bg_id) = match parse_bg_uri_path(uri_path) {
+            Ok(ids) => ids,
+            Err(status) => return MediaProtocolSync::Ready(empty_status_response(status)),
+        };
+        return match state.media_cache.get(conv_id, bg_id) {
+            Some(entry) => MediaProtocolSync::Ready(build_media_bytes_response(
+                state,
+                &entry.mime_type,
+                &entry.bytes,
+                range_header,
+            )),
+            None => MediaProtocolSync::FetchBackground(conv_id, bg_id),
+        };
+    }
+
     let (conv_id, msg_id) = match parse_media_uri_path(uri_path) {
         Ok(ids) => ids,
         Err(status) => return MediaProtocolSync::Ready(empty_status_response(status)),
@@ -246,7 +280,9 @@ pub fn handle_media_protocol_with_range(
 ) -> Response<Vec<u8>> {
     match resolve_media_protocol_with_range_sync(state, uri_path, range_header) {
         MediaProtocolSync::Ready(resp) => resp,
-        MediaProtocolSync::FetchAvatar(_) | MediaProtocolSync::FetchMedia(_, _) => {
+        MediaProtocolSync::FetchAvatar(_)
+        | MediaProtocolSync::FetchBackground(_, _)
+        | MediaProtocolSync::FetchMedia(_, _) => {
             empty_status_response(StatusCode::NOT_FOUND)
         }
     }
@@ -463,6 +499,28 @@ pub fn run() {
                         responder.respond(resp);
                     });
                 }
+                MediaProtocolSync::FetchBackground(conv_id, bg_id) => {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app_handle.state::<AppState>();
+                        let resp = match commands::conversations::load_verified_background_bytes(
+                            &state, conv_id, bg_id,
+                        )
+                        .await
+                        {
+                            Ok(entry) => build_media_bytes_response(
+                                &state,
+                                &entry.mime_type,
+                                &entry.bytes,
+                                range_header.as_deref(),
+                            ),
+                            Err(_) if !state.is_session_unlocked() => {
+                                empty_status_response(StatusCode::FORBIDDEN)
+                            }
+                            Err(_) => empty_status_response(StatusCode::NOT_FOUND),
+                        };
+                        responder.respond(resp);
+                    });
+                }
                 MediaProtocolSync::FetchMedia(conv_id, msg_id) => {
                     tauri::async_runtime::spawn(async move {
                         let state = app_handle.state::<AppState>();
@@ -523,6 +581,7 @@ pub fn run() {
             commands::conversations::conversation_leave_group,
             commands::conversations::conversation_mark_all_read,
             commands::conversations::conversation_set_disappearing_timer,
+            commands::conversations::conversation_set_background,
             commands::messages::message_load_initial,
             commands::messages::message_list,
             commands::messages::message_list_around,

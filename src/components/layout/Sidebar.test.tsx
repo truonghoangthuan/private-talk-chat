@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { AppShell } from "./AppShell";
 import { buildConversationContextMenuItems, Sidebar } from "./Sidebar";
+import { Titlebar } from "./Titlebar";
 
 function renderSidebar(count: number, selectedConversationId: string | null = null) {
   return renderToStaticMarkup(
@@ -458,4 +460,70 @@ it("resolves local contact nicknames for incoming requests, outgoing requests, c
   expect(html).not.toContain("Orig Carol");
   expect(html).not.toContain("Orig Dave");
   expect(html).not.toContain("Orig Eve");
+});
+
+it("unmounts aside and resize separator when AppShell sidebarCollapsed is true and shows unread badge on Titlebar toggle", () => {
+  const expandedShell = renderToStaticMarkup(
+    <AppShell sidebar={<div>SidebarBody</div>} stage={<div>StageBody</div>} sidebarCollapsed={false} />
+  );
+  expect(expandedShell).toContain("SidebarBody");
+  expect(expandedShell).toContain('role="separator"');
+
+  const collapsedShell = renderToStaticMarkup(
+    <AppShell sidebar={<div>SidebarBody</div>} stage={<div>StageBody</div>} sidebarCollapsed={true} />
+  );
+  expect(collapsedShell).not.toContain("SidebarBody");
+  expect(collapsedShell).not.toContain("<aside");
+  expect(collapsedShell).not.toContain('role="separator"');
+  expect(collapsedShell).toContain("StageBody");
+
+  const collapsedTitlebar = renderToStaticMarkup(
+    <Titlebar
+      unlocked={true}
+      sidebarCollapsed={true}
+      unreadConversationCount={120}
+      onToggleSidebar={() => {}}
+    />
+  );
+  expect(collapsedTitlebar).toContain('aria-label="Expand sidebar"');
+  expect(collapsedTitlebar).toContain('aria-expanded="false"');
+  expect(collapsedTitlebar).toContain("99+");
+  expect(collapsedTitlebar).toContain('aria-label="120 unread conversations"');
+
+  const expandedTitlebar = renderToStaticMarkup(
+    <Titlebar
+      unlocked={true}
+      sidebarCollapsed={false}
+      unreadConversationCount={5}
+      onToggleSidebar={() => {}}
+    />
+  );
+  expect(expandedTitlebar).toContain('aria-label="Collapse sidebar"');
+  expect(expandedTitlebar).toContain('aria-expanded="true"');
+  expect(expandedTitlebar).not.toContain("unread conversations");
+
+  const sidebarWithCollapse = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="demo"
+      contacts={[]}
+      conversations={[]}
+      selectedConversationId={null}
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="conversations"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+      onCollapseSidebar={() => {}}
+    />
+  );
+  expect(sidebarWithCollapse).toContain('aria-label="Collapse sidebar"');
 });

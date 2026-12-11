@@ -307,5 +307,52 @@ describe("VaultInspector", () => {
     expect(typeof tauriClient.messageToggleReaction).toBe("function");
     expect(typeof tauriClient.pollVote).toBe("function");
     expect(typeof tauriClient.openExternalUrl).toBe("function");
+    expect(typeof tauriClient.conversationSetBackground).toBe("function");
+    expect(typeof tauriClient.pickBackgroundImageFile).toBe("function");
+  });
+
+  it("renders Chat background Set/Change/Reset controls for direct, group, and Saved Notes conversations", () => {
+    const unsetSelfHtml = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={{ ...baseConv, is_group: false, is_self: true, background_url: null }}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+        onSetBackground={async () => {}}
+      />
+    );
+    expect(unsetSelfHtml).toContain("Chat background");
+    expect(unsetSelfHtml).toContain("Set background");
+    expect(unsetSelfHtml).not.toContain(">Reset<");
+
+    const setDmHtml = renderToStaticMarkup(
+      <VaultInspector
+        open
+        conversation={{
+          ...baseConv,
+          is_group: false,
+          is_self: false,
+          background_url: "privatetalk-media://localhost/bg/c1/b1",
+        }}
+        currentUserId="u1"
+        onlineUserIds={new Set()}
+        messages={[]}
+        pinnedMessages={[]}
+        onClose={() => {}}
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+        onSetBackground={async () => {}}
+      />
+    );
+    expect(setDmHtml).toContain("Change background");
+    expect(setDmHtml).toContain("Reset");
+    expect(setDmHtml).toContain("privatetalk-media://localhost/bg/c1/b1");
   });
 });

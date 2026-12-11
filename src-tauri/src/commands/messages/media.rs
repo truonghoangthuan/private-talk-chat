@@ -281,19 +281,7 @@ pub(crate) fn validate_pasted_image_bytes(
 }
 
 pub(crate) fn detect_pasted_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return Some("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("image/jpeg");
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("image/gif");
-    }
-    None
+    crate::crypto::aead::detect_image_mime(bytes)
 }
 
 pub fn classify_attachment_kind(mime: &str) -> AttachmentKind {
