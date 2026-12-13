@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Download, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
@@ -11,15 +12,12 @@ import { MessageTimeline } from "./components/chat/MessageTimeline";
 import { TypingIndicator } from "./components/chat/TypingIndicator";
 import { MessageComposer } from "./components/chat/MessageComposer";
 import { playNotificationChime } from "./lib/sound";
-import { applyHydratedSessionRestore, nextFocusTransition } from "./lib/window-focus";
+import { applyHydratedSessionRestore } from "./lib/window-focus";
 
 const MessageToastStack = lazy(() =>
   import("./components/chat/MessageToastStack").then((m) => ({
     default: m.MessageToastStack,
   }))
-);
-const MediaLightbox = lazy(() =>
-  import("./components/chat/MediaLightbox").then((m) => ({ default: m.MediaLightbox }))
 );
 const VaultInspector = lazy(() =>
   import("./components/chat/VaultInspector").then((m) => ({ default: m.VaultInspector }))
@@ -33,41 +31,14 @@ const AuthScreen = lazy(() =>
 const LockScreen = lazy(() =>
   import("./components/modals/LockScreen").then((m) => ({ default: m.LockScreen }))
 );
-const ProfileModal = lazy(() =>
-  import("./components/modals/ProfileModal").then((m) => ({ default: m.ProfileModal }))
-);
-const GroupManageDrawer = lazy(() =>
-  import("./components/modals/GroupManageDrawer").then((m) => ({ default: m.GroupManageDrawer }))
-);
-const KeyboardShortcutsModal = lazy(() =>
-  import("./components/modals/KeyboardShortcutsModal").then((m) => ({
-    default: m.KeyboardShortcutsModal,
-  }))
-);
-const ForwardMessageModal = lazy(() =>
-  import("./components/modals/ForwardMessageModal").then((m) => ({
-    default: m.ForwardMessageModal,
-  }))
-);
-const PollCreatorModal = lazy(() =>
-  import("./components/modals/PollCreatorModal").then((m) => ({ default: m.PollCreatorModal }))
-);
-const QuickSwitcherModal = lazy(() =>
-  import("./components/modals/QuickSwitcherModal").then((m) => ({
-    default: m.QuickSwitcherModal,
-  }))
-);
-const ContactNicknameModal = lazy(() =>
-  import("./components/modals/ContactNicknameModal").then((m) => ({
-    default: m.ContactNicknameModal,
-  }))
-);
 import { tauriClient } from "./lib/tauri-client";
 import { UserProfileCard, type ProfilePreviewTarget } from "./components/common/UserProfileCard";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
 import { useRealtimeEvents } from "./hooks/useRealtimeEvents";
-import { upsertMessageWithReplySync } from "./lib/timeline";
+import { useSessionLifecycle, type ActiveModal, type NicknameTarget } from "./hooks/useSessionLifecycle";
+import { useWindowFocusShield } from "./hooks/useWindowFocusShield";
+import { WorkspaceModals } from "./components/modals/WorkspaceModals";
 import { mergeConversationUpdate } from "./lib/conversations";
 import { resolveQuickSendEmoji } from "./lib/reactions";
 import {
@@ -81,8 +52,6 @@ import {
   loadManuallyUnreadConversationIds,
   loadMutedConversationIds,
   loadPinnedConversationIds,
-  reconcileConversationAlertModes,
-  reconcileMutedConversationIds,
   saveConversationAlertModes,
   saveManuallyUnreadConversationIds,
   saveMutedConversationIds,
@@ -158,11 +127,6 @@ const INITIAL_UPDATE_STATUS: UpdateStatusDto = {
 
 export function App() {
   const [user, setUser] = useState<UserProfileDto | null>(null);
-  const [lockedSession, setLockedSession] = useState<{
-    username: string;
-    displayName: string;
-  } | null>(null);
-  const [booting, setBooting] = useState(true);
   const [darkMode, setDarkMode] = useState<boolean>(() =>
     loadThemePreference(
       typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -202,9 +166,7 @@ export function App() {
   const [typingByConv, setTypingByConv] = useState<
     Record<string, TypingUserDto[]>
   >({});
-  const [activeModal, setActiveModal] = useState<
-    null | "profile" | "shortcuts" | "quick_switcher" | "group_create" | "group_manage" | "poll_create"
-  >(null);
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [forwardingMessageIds, setForwardingMessageIds] = useState<string[] | null>(null);
   const [lightboxMessageId, setLightboxMessageId] = useState<string | null>(null);
   const [hydratedSharedMedia, setHydratedSharedMedia] = useState<SharedMediaItemDto[]>([]);
@@ -213,10 +175,6 @@ export function App() {
     INITIAL_UPDATE_STATUS
   );
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
-  const [isWindowFocused, setIsWindowFocused] = useState<boolean>(() =>
-    typeof document !== "undefined" ? document.hasFocus() : true
-  );
-  const [spoilerResetVersion, setSpoilerResetVersion] = useState(0);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== "undefined" ? navigator.onLine : true
   );
@@ -252,11 +210,7 @@ export function App() {
   const [contactNicknames, setContactNicknames] = useState<Record<string, string>>({});
   const [quickSendEmojis, setQuickSendEmojis] = useState<Record<string, string>>({});
   const [quickReactionEmojis, setQuickReactionEmojis] = useState<string[]>([]);
-  const [nicknameTarget, setNicknameTarget] = useState<{
-    userId: string;
-    originalDisplayName: string;
-    username: string;
-  } | null>(null);
+  const [nicknameTarget, setNicknameTarget] = useState<NicknameTarget | null>(null);
   const [profilePreview, setProfilePreview] = useState<{
     user: ProfilePreviewTarget;
     anchorRect: {
@@ -281,8 +235,8 @@ export function App() {
   const mutedConversationIdsRef = useRef<string[]>(mutedConversationIds);
   const conversationAlertModesRef = useRef<Record<string, ConversationAlertMode>>(conversationAlertModes);
   const notificationSoundEnabledRef = useRef<boolean>(desktopPreferences.notification_sound_enabled);
-  const isWindowFocusedRef = useRef<boolean>(isWindowFocused);
-  const wasFocusedRef = useRef<boolean>(isWindowFocused);
+  const { isWindowFocused, isWindowFocusedRef, spoilerResetVersion, setSpoilerResetVersion } =
+    useWindowFocusShield({ setUser, setProfilePreview });
   const contactNicknamesRef = useRef<Record<string, string>>(contactNicknames);
   contactNicknamesRef.current = contactNicknames;
   const pinnedConversationIdsRef = useRef<string[]>(pinnedConversationIds);
@@ -297,7 +251,6 @@ export function App() {
   selectedConversationIdRef.current = selectedConversationId;
   conversationAlertModesRef.current = conversationAlertModes;
   notificationSoundEnabledRef.current = desktopPreferences.notification_sound_enabled;
-  isWindowFocusedRef.current = isWindowFocused;
   pinnedConversationIdsRef.current = pinnedConversationIds;
   archivedConversationIdsRef.current = archivedConversationIds;
   timedMutesRef.current = timedMutes;
@@ -408,120 +361,49 @@ export function App() {
     [user]
   );
 
-  const resetOnLogoutRef = useRef<() => void>(() => {});
-
-  const purgeSessionUiState = useCallback(() => {
-    resetOnLogoutRef.current();
-    setLockedSession(null);
-    pendingOpenConversationIdRef.current = null;
-    setUser(null);
-    setSelectedConversationId(null);
-    setContacts([]);
-    setContactRequests({ incoming: [], outgoing: [], blocked: [] });
-    setConversations([]);
-    setConversationAlertModes({});
-    setMutedConversationIds([]);
-    setLightboxMessageId(null);
-    setForwardingMessageIds(null);
-    clearDrafts();
-    setMessageToasts([]);
-    setOnlineUserIds(new Set());
-    setPresenceByUser({});
-    setMyAvailability("available");
-    setMyStatusNote(null);
-    setMyStatusExpiresAt(null);
-    setSavedBookmarks([]);
-    setBookmarkedMessageIds(new Set());
-    setArchivedConversationIds([]);
-    setTimedMutes({});
-    setContactNicknames({});
-    setQuickSendEmojis({});
-    setQuickReactionEmojis([]);
-    setNicknameTarget(null);
-    setTypingByConv({});
-    setSearchOpen(false);
-    setSearchQuery("");
-    setActiveModal(null);
-  }, [clearDrafts]);
-
-  const handleSignOut = useCallback(async () => {
-    await tauriClient.realtimeSetActiveConversation(null).catch(() => {});
-    await tauriClient.authLogout();
-    purgeSessionUiState();
-  }, [purgeSessionUiState]);
-
-  const handleLockSession = useCallback(async () => {
-    if (!userRef.current) return;
-    try {
-      const dto = await tauriClient.authLockSession();
-      setSpoilerResetVersion((v) => v + 1);
-      purgeSessionUiState();
-      setLockedSession({
-        username: dto.locked_username || userRef.current.username,
-        displayName: dto.locked_display_name || userRef.current.display_name,
-      });
-    } catch {
-      // Ignore if already locked/unauthenticated
-    }
-  }, [purgeSessionUiState]);
-
-  const hydrateAlertModes = useCallback(
-    (
-      userId: string,
-      rustModes: Record<string, ConversationAlertMode>,
-      rustMutedIds: string[]
-    ) => {
-      const { alertModes, needsRustSync: modesNeedSync } =
-        reconcileConversationAlertModes(userId, rustModes);
-      const { mutedIds, needsRustSync: mutedNeedSync } =
-        reconcileMutedConversationIds(userId, rustMutedIds);
-      setConversationAlertModes(alertModes);
-      setMutedConversationIds(mutedIds);
-      if (modesNeedSync || mutedNeedSync) {
-        void tauriClient
-          .preferencesUpdate({
-            conversationAlertModes: alertModes,
-            mutedConversationIds: mutedIds,
-          })
-          .catch(() => {});
-      }
-    },
-    []
-  );
-
-  const handleUnlockSession = useCallback(
-    async (password: string) => {
-      const dto = await tauriClient.authUnlockSession(password);
-      if (dto.status === "unlocked" && dto.profile) {
-        setMyAvailability(dto.my_availability ?? "available");
-        setMyStatusNote(dto.my_status_note ?? null);
-        setMyStatusExpiresAt(dto.my_status_expires_at ?? null);
-        setBookmarkedMessageIds(new Set(dto.bookmarked_message_ids ?? []));
-        setArchivedConversationIds(dto.archived_conversation_ids ?? []);
-        setTimedMutes(dto.timed_mutes ?? {});
-        setContactNicknames(dto.contact_nicknames ?? {});
-        setQuickSendEmojis(dto.quick_send_emojis ?? {});
-        setQuickReactionEmojis(dto.quick_reaction_emojis ?? []);
-        void tauriClient
-          .bookmarkList()
-          .then(setSavedBookmarks)
-          .catch(() => {});
-        const pendingCid = pendingOpenConversationIdRef.current;
-        pendingOpenConversationIdRef.current = null;
-        setLockedSession(null);
-        setUser(dto.profile);
-        hydrateAlertModes(
-          dto.profile.id,
-          dto.conversation_alert_modes ?? {},
-          dto.muted_conversation_ids
-        );
-        if (pendingCid) {
-          handleSelectConversationRef.current(pendingCid);
-        }
-      }
-    },
-    [hydrateAlertModes]
-  );
+  const {
+    lockedSession,
+    booting,
+    resetOnLogoutRef,
+    handleSignOut,
+    handleLockSession,
+    hydrateAlertModes,
+    handleUnlockSession,
+  } = useSessionLifecycle({
+    userRef,
+    pendingOpenConversationIdRef,
+    handleSelectConversationRef,
+    clearDrafts,
+    setUser,
+    setSelectedConversationId,
+    setContacts,
+    setContactRequests,
+    setConversations,
+    setConversationAlertModes,
+    setMutedConversationIds,
+    setLightboxMessageId,
+    setForwardingMessageIds,
+    setMessageToasts,
+    setOnlineUserIds,
+    setPresenceByUser,
+    setMyAvailability,
+    setMyStatusNote,
+    setMyStatusExpiresAt,
+    setSavedBookmarks,
+    setBookmarkedMessageIds,
+    setArchivedConversationIds,
+    setTimedMutes,
+    setContactNicknames,
+    setQuickSendEmojis,
+    setQuickReactionEmojis,
+    setNicknameTarget,
+    setTypingByConv,
+    setSearchOpen,
+    setSearchQuery,
+    setActiveModal,
+    setDesktopPreferences,
+    setSpoilerResetVersion,
+  });
 
   const handleUpdateDesktopPreferences = useCallback(
     async (patch: {
@@ -624,50 +506,6 @@ export function App() {
     },
     [user]
   );
-
-  useEffect(() => {
-    const applyFocus = (nextFocused: boolean) => {
-      const { shouldResetSpoilers } = nextFocusTransition(wasFocusedRef.current, nextFocused);
-      wasFocusedRef.current = nextFocused;
-      setIsWindowFocused(nextFocused);
-      if (shouldResetSpoilers) {
-        setSpoilerResetVersion((v) => v + 1);
-      }
-    };
-
-    const onFocus = () => applyFocus(!document.hidden);
-    const onBlur = () => applyFocus(false);
-    const onVisibilityChange = () => applyFocus(!document.hidden && document.hasFocus());
-
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onBlur);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
-    let active = true;
-    const unlistenPromise = tauriClient
-      .onWindowFocusChanged(({ focused }) => {
-        if (active) {
-          applyFocus(focused && !document.hidden);
-        }
-      })
-      .catch(() => null);
-    const unlistenProfilePromise = tauriClient
-      .onSessionProfileUpdated((profile) => {
-        if (active) {
-          setUser((prev) => (prev && prev.id === profile.id ? profile : prev));
-        }
-      })
-      .catch(() => null);
-
-    return () => {
-      active = false;
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onBlur);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      unlistenPromise.then((fn) => fn?.());
-      unlistenProfilePromise.then((fn) => fn?.());
-    };
-  }, []);
 
   // Surface OS-level network connectivity loss/recovery (issue #46): the
   // app otherwise gives no feedback when `navigator.onLine` goes false, so
@@ -871,65 +709,6 @@ export function App() {
       unlisten.then((fn) => fn?.());
     };
   }, []);
-
-  useEffect(() => {
-    tauriClient
-      .preferencesGet()
-      .then(setDesktopPreferences)
-      .catch(() => {});
-    tauriClient
-      .authRestoreSession()
-      .then((restored) => {
-        if (!restored) return;
-        if (restored.status === "locked") {
-          setLockedSession({
-            username: restored.locked_username || "",
-            displayName: restored.locked_display_name || "Locked User",
-          });
-        } else if (restored.status === "unlocked" && restored.profile) {
-          setUser(restored.profile);
-          setMyAvailability(restored.my_availability ?? "available");
-          setMyStatusNote(restored.my_status_note ?? null);
-          setMyStatusExpiresAt(restored.my_status_expires_at ?? null);
-          setBookmarkedMessageIds(new Set(restored.bookmarked_message_ids ?? []));
-          setArchivedConversationIds(restored.archived_conversation_ids ?? []);
-          setTimedMutes(restored.timed_mutes ?? {});
-          setContactNicknames(restored.contact_nicknames ?? {});
-          setQuickSendEmojis(restored.quick_send_emojis ?? {});
-          setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
-          void tauriClient
-            .bookmarkList()
-            .then(setSavedBookmarks)
-            .catch(() => {});
-          hydrateAlertModes(
-            restored.profile.id,
-            restored.conversation_alert_modes ?? {},
-            restored.muted_conversation_ids
-          );
-        }
-      })
-      .catch(() => {})
-      .finally(() => setBooting(false));
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const unlisten = tauriClient
-      .onSessionLocked((dto) => {
-        if (!active) return;
-        setSpoilerResetVersion((v) => v + 1);
-        purgeSessionUiState();
-        setLockedSession({
-          username: dto.locked_username || "",
-          displayName: dto.locked_display_name || "Locked User",
-        });
-      })
-      .catch(() => null);
-    return () => {
-      active = false;
-      unlisten.then((fn) => fn?.());
-    };
-  }, [purgeSessionUiState]);
 
   useEffect(() => {
     let active = true;
@@ -1417,6 +1196,20 @@ export function App() {
     isViewingHistoricalRef,
     onHistoricalNewMessage: handleHistoricalNewMessage,
     onLiveMessageArrived: markLiveMessage,
+    onMessageDeleted: ({ message_id, conversation_id }) => {
+      evictExpiredFromConversationCache(conversation_id ?? null, [message_id]);
+      if (!conversation_id || conversation_id === selectedConversationIdRef.current) {
+        setPinnedMessages((prev) => prev.filter((p) => p.message_id !== message_id));
+        setHydratedSharedMedia((prev) => prev.filter((item) => item.message_id !== message_id));
+      }
+      setSavedBookmarks((prev) => prev.filter((b) => b.message_id !== message_id));
+      setBookmarkedMessageIds((prev) => {
+        if (!prev.has(message_id)) return prev;
+        const next = new Set(prev);
+        next.delete(message_id);
+        return next;
+      });
+    },
     onConversationOrganizationUpdated: (payload) => {
       setConversationAlertModes(payload.conversation_alert_modes);
       setMutedConversationIds(payload.muted_conversation_ids);
@@ -1667,22 +1460,26 @@ export function App() {
     );
   }
 
-  const privacyShieldOverlay = !isWindowFocused ? (
-    <div
-      role="status"
-      aria-live="polite"
-      className="absolute inset-0 z-[100] backdrop-blur-2xl bg-[var(--bg-canvas)]/85 flex flex-col items-center justify-center gap-3 select-none"
-    >
-      <img
-        src={appIcon}
-        alt="Zahoo"
-        className="w-14 h-14 rounded-2xl object-cover shadow-lg"
-      />
-      <p className="text-sm font-medium text-[var(--text-primary)]">
-        Window unfocused — content hidden for privacy
-      </p>
-    </div>
-  ) : null;
+  const privacyShieldOverlay =
+    !isWindowFocused && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed inset-0 z-[200] backdrop-blur-2xl bg-[var(--bg-canvas)]/85 flex flex-col items-center justify-center gap-3 select-none"
+          >
+            <img
+              src={appIcon}
+              alt="Zahoo"
+              className="w-14 h-14 rounded-2xl object-cover shadow-lg"
+            />
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              Window unfocused — content hidden for privacy
+            </p>
+          </div>,
+          document.body
+        )
+      : null;
 
   if (!user && lockedSession) {
     return (
@@ -1803,6 +1600,7 @@ export function App() {
       <Titlebar
         unlocked={true}
         sidebarCollapsed={sidebarCollapsed}
+        isWindowFocused={isWindowFocused}
         unreadConversationCount={conversations.reduce((count, c) => {
           if (archivedConversationIds.includes(c.id)) return count;
           return isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
@@ -2182,166 +1980,52 @@ export function App() {
         }
       />
 
-      <Suspense fallback={null}>
-        {activeModal === "profile" && (
-          <ProfileModal
-          user={user}
-          updateStatus={updateStatus}
-          contactNicknames={contactNicknames}
-          use24Hour={use24Hour}
-          onToggleClockFormat={() => setUse24Hour((v) => !v)}
-          appZoom={appZoom}
-          onZoomIn={() => setAppZoom((z) => stepAppZoomLevel(z, 1))}
-          onZoomOut={() => setAppZoom((z) => stepAppZoomLevel(z, -1))}
-          onResetZoom={() => setAppZoom(DEFAULT_APP_ZOOM)}
-          desktopPreferences={desktopPreferences}
-          onUpdateDesktopPreferences={handleUpdateDesktopPreferences}
-          blockedUsers={contactRequests.blocked}
-          onUnblockUser={handleUnblockUser}
-          onCheckUpdate={handleCheckUpdate}
-          onInstallUpdate={handleInstallUpdate}
-          onLogout={handleSignOut}
-          quickReactionEmojis={quickReactionEmojis}
-          onSetQuickReactions={async (emojis) => {
-            const prefs = await tauriClient.quickReactionsSet(emojis);
-            setQuickSendEmojis(prefs.quick_send_emojis);
-            setQuickReactionEmojis(prefs.quick_reaction_emojis);
-          }}
-          onClose={() => setActiveModal(null)}
-          onSave={async (dn, avatarPath) => {
-            const updated = await tauriClient.profileUpdate(dn, avatarPath);
-            setUser(updated);
-          }}
-        />
-      )}
-
-      {(activeModal === "group_create" || activeModal === "group_manage") && (
-        <GroupManageDrawer
-          mode={activeModal === "group_create" ? "create" : "manage"}
-          currentUserId={user.id}
-          contacts={contacts}
-          conversation={activeConversation}
-          onClose={() => setActiveModal(null)}
-          onCreateGroup={async (name, memberIds, avatarFilePath, topic) => {
-            const created = await tauriClient.conversationCreateGroup(
-              name,
-              memberIds,
-              avatarFilePath,
-              topic
-            );
-            setConversations((prev) => mergeConversationUpdate(prev, created));
-            setSelectedConversationId(created.id);
-          }}
-          onRenameGroup={async (cid, name) => {
-            const updated = await tauriClient.conversationRenameGroup(cid, name);
-            setConversations((prev) => mergeConversationUpdate(prev, updated));
-          }}
-          onUpdateGroupAvatar={async (cid, avatarFilePath) => {
-            const updated = await tauriClient.conversationUpdateGroupAvatar(cid, avatarFilePath);
-            setConversations((prev) => mergeConversationUpdate(prev, updated));
-          }}
-          onUpdateGroupTopic={async (cid, topic) => {
-            const updated = await tauriClient.conversationUpdateGroupTopic(cid, topic);
-            setConversations((prev) => mergeConversationUpdate(prev, updated));
-          }}
-          onAddMember={async (cid, uid) => {
-            const updated = await tauriClient.conversationAddGroupMember(cid, uid);
-            setConversations((prev) => mergeConversationUpdate(prev, updated));
-          }}
-          onRemoveMember={async (cid, uid) => {
-            const updated = await tauriClient.conversationRemoveGroupMember(cid, uid);
-            setConversations((prev) => mergeConversationUpdate(prev, updated));
-          }}
-          onLeaveGroup={handleLeaveGroup}
-          contactNicknames={contactNicknames}
-          onEditNickname={setNicknameTarget}
-        />
-      )}
-
-      {activeModal === "shortcuts" && (
-        <KeyboardShortcutsModal onClose={() => setActiveModal(null)} />
-      )}
-
-      {forwardingMessageIds && activeConversation && (
-        <ForwardMessageModal
-          conversations={conversations}
-          currentUserId={user.id}
-          sourceConversationId={activeConversation.id}
-          messageCount={forwardingMessageIds.length}
-          contactNicknames={contactNicknames}
-          onForward={async (targetConversationId) => {
-            await tauriClient.messageForward(
-              activeConversation.id,
-              forwardingMessageIds,
-              targetConversationId
-            );
-            await refreshContactsAndConversations();
-          }}
-          onClose={() => setForwardingMessageIds(null)}
-        />
-      )}
-
-      {activeModal === "quick_switcher" && (
-        <QuickSwitcherModal
-          conversations={conversations}
-          currentUserId={user.id}
-          pinnedConversationIds={pinnedConversationIds}
-          contactNicknames={contactNicknames}
-          onSelectConversation={handleSelectConversation}
-          onOpenNoteToSelf={handleOpenNoteToSelf}
-          onJumpToGlobalSearchHit={(cid, mid) => {
-            if (cid === selectedConversationIdRef.current) {
-              void scrollToMessage(mid);
-            } else {
-              scheduleJumpToMessage(cid, mid);
-              handleSelectConversation(cid);
-            }
-          }}
-          onClose={() => setActiveModal(null)}
-        />
-      )}
-
-      {nicknameTarget && (
-        <ContactNicknameModal
-          targetUserId={nicknameTarget.userId}
-          originalDisplayName={nicknameTarget.originalDisplayName}
-          username={nicknameTarget.username}
-          currentNickname={contactNicknames[nicknameTarget.userId] ?? ""}
-          onSave={async (targetUserId, nickname) => {
-            const updated = await tauriClient.contactNicknameSet(targetUserId, nickname);
-            setContactNicknames(updated);
-          }}
-          onClose={() => setNicknameTarget(null)}
-        />
-      )}
-
-      {activeModal === "poll_create" && activeConversation?.is_group && (
-        <PollCreatorModal
-          onCreate={async (question, options, allowMultiple) => {
-            const created = await tauriClient.pollCreate(
-              activeConversation.id,
-              question,
-              options,
-              allowMultiple
-            );
-            if (selectedConversationIdRef.current === created.conversation_id) {
-              setMessages((prev) => upsertMessageWithReplySync(prev, created));
-            }
-            handleMessageCommitted(created);
-          }}
-          onClose={() => setActiveModal(null)}
-        />
-      )}
-
-      {activeConversation && lightboxMessageId !== null && (
-        <MediaLightbox
-          items={galleryItems}
-          activeMessageId={lightboxMessageId}
-          spoilerResetVersion={spoilerResetVersion}
-          onSelectMessageId={setLightboxMessageId}
-        />
-      )}
-      </Suspense>
+      <WorkspaceModals
+        user={user}
+        activeModal={activeModal}
+        setActiveModal={setActiveModal}
+        setUser={setUser}
+        updateStatus={updateStatus}
+        contactNicknames={contactNicknames}
+        setContactNicknames={setContactNicknames}
+        use24Hour={use24Hour}
+        setUse24Hour={setUse24Hour}
+        appZoom={appZoom}
+        setAppZoom={setAppZoom}
+        desktopPreferences={desktopPreferences}
+        handleUpdateDesktopPreferences={handleUpdateDesktopPreferences}
+        contactRequests={contactRequests}
+        handleUnblockUser={handleUnblockUser}
+        handleCheckUpdate={handleCheckUpdate}
+        handleInstallUpdate={handleInstallUpdate}
+        handleSignOut={handleSignOut}
+        quickReactionEmojis={quickReactionEmojis}
+        setQuickSendEmojis={setQuickSendEmojis}
+        setQuickReactionEmojis={setQuickReactionEmojis}
+        contacts={contacts}
+        activeConversation={activeConversation}
+        conversations={conversations}
+        setConversations={setConversations}
+        setSelectedConversationId={setSelectedConversationId}
+        selectedConversationIdRef={selectedConversationIdRef}
+        handleLeaveGroup={handleLeaveGroup}
+        nicknameTarget={nicknameTarget}
+        setNicknameTarget={setNicknameTarget}
+        forwardingMessageIds={forwardingMessageIds}
+        setForwardingMessageIds={setForwardingMessageIds}
+        refreshContactsAndConversations={refreshContactsAndConversations}
+        pinnedConversationIds={pinnedConversationIds}
+        handleSelectConversation={handleSelectConversation}
+        handleOpenNoteToSelf={handleOpenNoteToSelf}
+        scrollToMessage={scrollToMessage}
+        scheduleJumpToMessage={scheduleJumpToMessage}
+        setMessages={setMessages}
+        handleMessageCommitted={handleMessageCommitted}
+        lightboxMessageId={lightboxMessageId}
+        setLightboxMessageId={setLightboxMessageId}
+        galleryItems={galleryItems}
+        spoilerResetVersion={spoilerResetVersion}
+      />
 
       {messageToasts.length > 0 && (
         <Suspense fallback={null}>

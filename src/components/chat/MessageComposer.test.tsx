@@ -656,3 +656,215 @@ it("renders non-destructive FailedSendRecoveryState banner with Restore, Copy, a
   expect(markup).toContain(">Copy<");
   expect(markup).toContain('aria-label="Dismiss failed message notice"');
 });
+
+it("closes mention and emoji-shortcode popovers on window blur", async () => {
+  const states: unknown[] = [];
+  const refs: Array<{ current: unknown }> = [];
+  const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+  const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+  let cursor = 0;
+  const sameDeps = (a?: unknown[], b?: unknown[]) =>
+    Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+  vi.resetModules();
+  vi.doMock("react", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("react")>();
+    return {
+      ...actual,
+      useState: <T,>(init: T | (() => T)) => {
+        const idx = cursor++;
+        if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+        return [
+          states[idx] as T,
+          (next: T | ((prev: T) => T)) => {
+            states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+          },
+        ] as const;
+      },
+      useRef: <T,>(init: T) => {
+        const idx = cursor++;
+        if (!(idx in refs)) refs[idx] = { current: init };
+        return refs[idx] as { current: T };
+      },
+      useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+        const idx = cursor++;
+        if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn() };
+        return memos[idx].value as T;
+      },
+      useCallback: <T,>(fn: T, deps?: unknown[]) => {
+        const idx = cursor++;
+        if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn };
+        return memos[idx].value as T;
+      },
+      useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+        const idx = cursor++;
+        const prev = effects[idx];
+        if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+      },
+    };
+  });
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  const prevRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+  const prevCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+  const winListeners = new Map<string, Array<() => void>>();
+  (globalThis as Record<string, unknown>).requestAnimationFrame = () => 1;
+  (globalThis as Record<string, unknown>).cancelAnimationFrame = () => {};
+  (globalThis as Record<string, unknown>).window = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    addEventListener: (ev: string, fn: () => void) => {
+      winListeners.set(ev, [...(winListeners.get(ev) ?? []), fn]);
+    },
+    removeEventListener: (ev: string, fn: () => void) => {
+      winListeners.set(ev, (winListeners.get(ev) ?? []).filter((f) => f !== fn));
+    },
+  };
+  (globalThis as Record<string, unknown>).document = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const walk = (node: unknown, visit: (el: { type: unknown; props: Record<string, unknown> }) => void): void => {
+    if (Array.isArray(node)) {
+      node.forEach((child) => walk(child, visit));
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const el = node as { type?: unknown; props?: Record<string, unknown> };
+    if (el.props) {
+      visit({ type: el.type, props: el.props });
+      walk(el.props.children, visit);
+    }
+  };
+  const flushEffects = () => {
+    for (const eff of effects) {
+      if (eff?.fn) {
+        const fn = eff.fn;
+        eff.fn = undefined;
+        eff.cleanup?.();
+        eff.cleanup = fn() || undefined;
+      }
+    }
+  };
+
+  try {
+    const { MessageComposer: MountedComposer } = await import("./MessageComposer");
+    const render = () => {
+      cursor = 0;
+      return MountedComposer({
+        replyingTo: null,
+        onCancelReply: () => {},
+        onSend: async () => {},
+        onTypingChange: () => {},
+        onChangeQuickSendEmoji: async () => {},
+        isGroup: true,
+        members: [
+          {
+            user_id: "u2",
+            username: "alice",
+            display_name: "Alice",
+            avatar_url: null,
+            is_online: true,
+            availability: "available",
+            status_note: null,
+            is_host: false,
+            joined_at: "2026-11-26T10:00:00Z",
+          },
+        ],
+      });
+    };
+
+    let tree = render();
+    flushEffects();
+    let textareaOnChange: ((e: { target: { value: string; selectionStart: number } }) => void) | undefined;
+    walk(tree, (el) => {
+      if (el.type === "textarea") {
+        textareaOnChange = el.props.onChange as typeof textareaOnChange;
+      }
+    });
+    expect(textareaOnChange).toBeTypeOf("function");
+
+    // Mention popover opens on "@al" and closes on window blur.
+    textareaOnChange!({ target: { value: "@al", selectionStart: 3 } });
+    tree = render();
+    flushEffects();
+    let mentionOpen = false;
+    walk(tree, (el) => {
+      if (typeof el.type === "function" && el.type.name === "ComposerMentionList") mentionOpen = true;
+    });
+    expect(mentionOpen).toBe(true);
+
+    (winListeners.get("blur") ?? []).forEach((fn) => fn());
+    tree = render();
+    flushEffects();
+    mentionOpen = false;
+    walk(tree, (el) => {
+      if (typeof el.type === "function" && el.type.name === "ComposerMentionList") mentionOpen = true;
+    });
+    expect(mentionOpen).toBe(false);
+
+    // Trigger emoji shortcode search load cleanly, open popover on ":sm", and close on blur.
+    textareaOnChange!({ target: { value: ":sm", selectionStart: 3 } });
+    tree = render();
+    flushEffects();
+    await new Promise((r) => setTimeout(r, 20));
+    tree = render();
+    flushEffects();
+    let emojiOpen = false;
+    walk(tree, (el) => {
+      if (typeof el.type === "function" && el.type.name === "ComposerEmojiShortcodeList") emojiOpen = true;
+    });
+    expect(emojiOpen).toBe(true);
+
+    (winListeners.get("blur") ?? []).forEach((fn) => fn());
+    tree = render();
+    emojiOpen = false;
+    walk(tree, (el) => {
+      if (typeof el.type === "function" && el.type.name === "ComposerEmojiShortcodeList") emojiOpen = true;
+    });
+    expect(emojiOpen).toBe(false);
+
+    // Quick-send emoji customizer popover opens on context menu when composer is empty and closes on window blur.
+    textareaOnChange!({ target: { value: "", selectionStart: 0 } });
+    tree = render();
+    flushEffects();
+    let quickSendContextMenu: ((e: { preventDefault: () => void }) => void) | undefined;
+    walk(tree, (el) => {
+      if (
+        el.type === "button" &&
+        typeof el.props["aria-label"] === "string" &&
+        el.props["aria-label"].startsWith("Send quick ")
+      ) {
+        quickSendContextMenu = el.props.onContextMenu as typeof quickSendContextMenu;
+      }
+    });
+    expect(quickSendContextMenu).toBeTypeOf("function");
+    quickSendContextMenu!({ preventDefault: () => {} });
+    tree = render();
+    flushEffects();
+    let customizerResetFound = false;
+    walk(tree, (el) => {
+      if (el.type === "button" && el.props.children === "Reset to 👍") customizerResetFound = true;
+    });
+    expect(customizerResetFound).toBe(true);
+
+    (winListeners.get("blur") ?? []).forEach((fn) => fn());
+    tree = render();
+    flushEffects();
+    customizerResetFound = false;
+    walk(tree, (el) => {
+      if (el.type === "button" && el.props.children === "Reset to 👍") customizerResetFound = true;
+    });
+    expect(customizerResetFound).toBe(false);
+  } finally {
+    effects.forEach((e) => e?.cleanup?.());
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    (globalThis as Record<string, unknown>).document = prevDocument;
+    (globalThis as Record<string, unknown>).requestAnimationFrame = prevRaf;
+    (globalThis as Record<string, unknown>).cancelAnimationFrame = prevCancelRaf;
+    vi.doUnmock("react");
+    vi.resetModules();
+  }
+});

@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { Titlebar } from "../components/layout/Titlebar";
 import type { ConversationDto, MessageDto, SavedBookmarkDto } from "../lib/types";
 import {
   applyMessageUpsertToConversations,
@@ -279,5 +282,244 @@ describe("US4 useRealtimeEvents batching, no-op short-circuits, and eviction", (
     );
     expect(focusedRes.incrementedUnread).toBe(false);
     expect(focusedRes.next[0].unread_count).toBe(0);
+  });
+
+  it("hides Titlebar unread count badge when window is unfocused", () => {
+    const focusedHtml = renderToStaticMarkup(
+      React.createElement(Titlebar, {
+        unlocked: true,
+        sidebarCollapsed: true,
+        unreadConversationCount: 5,
+        isWindowFocused: true,
+        onToggleSidebar: () => {},
+      })
+    );
+    expect(focusedHtml).toContain("5 unread conversations");
+
+    const blurredHtml = renderToStaticMarkup(
+      React.createElement(Titlebar, {
+        unlocked: true,
+        sidebarCollapsed: true,
+        unreadConversationCount: 5,
+        isWindowFocused: false,
+        onToggleSidebar: () => {},
+      })
+    );
+    expect(blurredHtml).not.toContain("5 unread conversations");
+  });
+
+  it("mounts useRealtimeEvents, dispatches presence/upsert/read/delete/removal events, and unlistens on cleanup", async () => {
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    let cursor = 0;
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+
+    try {
+      const { tauriClient } = await import("../lib/tauri-client");
+      const { useRealtimeEvents } = await import("./useRealtimeEvents");
+
+      const listeners = new Map<string, (payload: unknown) => void>();
+      const unlistenSpies = new Map<string, ReturnType<typeof vi.fn>>();
+      const hookEvents = [
+        "onPresenceChanged",
+        "onTypingChanged",
+        "onMessageUpsert",
+        "onReadReceiptsBatch",
+        "onConversationUpdated",
+        "onContactAdded",
+        "onPinsChanged",
+        "onReactionsChanged",
+        "onPollUpdated",
+        "onConversationRemoved",
+        "onConversationOrganizationUpdated",
+        "onMessagesExpired",
+        "onMessageDeleted",
+      ] as const;
+      const spies = hookEvents.map((name) =>
+        vi.spyOn(tauriClient, name).mockImplementation((async (cb: (payload: unknown) => void) => {
+          listeners.set(name, cb);
+          const unlisten = vi.fn();
+          unlistenSpies.set(name, unlisten);
+          return unlisten;
+        }) as never)
+      );
+      const markSeenSpy = vi.spyOn(tauriClient, "messageMarkSeen").mockResolvedValue(undefined);
+
+      let onlineUserIds = new Set<string>();
+      let presenceByUser: Record<string, import("../lib/types").PresenceInfoDto> = {};
+      let messages: MessageDto[] = [makeMsg({ id: "m-1", conversation_id: "c-1", seen_by: [] })];
+      let conversations: ConversationDto[] = [makeConv({ id: "c-1", unread_count: 0 })];
+      const deletedPayloads: Array<{ message_id: string; conversation_id: string | null }> = [];
+      const removedIds: string[] = [];
+
+      const selectedConversationIdRef = { current: "c-1" as string | null };
+      const conversationsRef = { current: conversations };
+      const isWindowFocusedRef = { current: false };
+      const userRef = {
+        current: {
+          id: "u-1",
+          username: "alice",
+          display_name: "Alice",
+          avatar_url: null,
+          identity_fingerprint: "fp-alice",
+        },
+      };
+      const mutedConversationIdsRef = { current: [] as string[] };
+
+      cursor = 0;
+      useRealtimeEvents({
+        userId: "u-1",
+        userRef,
+        selectedConversationIdRef,
+        conversationsRef,
+        mutedConversationIdsRef,
+        isWindowFocusedRef,
+        setOnlineUserIds: (next) => {
+          onlineUserIds = typeof next === "function" ? next(onlineUserIds) : next;
+        },
+        setPresenceByUser: (next) => {
+          presenceByUser = typeof next === "function" ? next(presenceByUser) : next;
+        },
+        setTypingByConv: () => {},
+        setMessages: (next) => {
+          messages = typeof next === "function" ? next(messages) : next;
+        },
+        setPinnedMessages: () => {},
+        setMessageToasts: () => {},
+        setConversations: (next) => {
+          conversations = typeof next === "function" ? next(conversations) : next;
+          conversationsRef.current = conversations;
+        },
+        onRefreshContactsAndConversations: async () => {},
+        onConversationRemoved: (cid) => removedIds.push(cid),
+        onMessageDeleted: (payload) => deletedPayloads.push(payload),
+      });
+
+      for (const eff of effects) {
+        if (eff?.fn) {
+          const fn = eff.fn;
+          eff.fn = undefined;
+          eff.cleanup = fn() || undefined;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(listeners.size).toBe(hookEvents.length);
+
+      // 1. Presence updates onlineUserIds and presenceByUser.
+      listeners.get("onPresenceChanged")!({
+        online_user_ids: ["u-2"],
+        presence_by_user: {
+          "u-2": {
+            user_id: "u-2",
+            is_online: true,
+            availability: "available",
+            status_note: "working",
+          },
+        },
+      });
+      expect(onlineUserIds.has("u-2")).toBe(true);
+      expect(presenceByUser["u-2"]?.status_note).toBe("working");
+
+      // 2. Incoming upsert while unfocused updates messages, skips markSeen, and increments unread.
+      listeners.get("onMessageUpsert")!(
+        makeMsg({
+          id: "m-live-1",
+          conversation_id: "c-1",
+          sender_id: "u-2",
+          text: "unfocused ping",
+          created_at: "2026-12-04T00:05:00Z",
+        })
+      );
+      expect(messages.some((m) => m.id === "m-live-1")).toBe(true);
+      expect(markSeenSpy).not.toHaveBeenCalled();
+      expect(conversations[0].unread_count).toBe(1);
+
+      // 3. Incoming upsert while focused calls messageMarkSeen.
+      isWindowFocusedRef.current = true;
+      listeners.get("onMessageUpsert")!(
+        makeMsg({
+          id: "m-live-2",
+          conversation_id: "c-1",
+          sender_id: "u-2",
+          text: "focused ping",
+          created_at: "2026-12-04T00:06:00Z",
+        })
+      );
+      expect(markSeenSpy).toHaveBeenCalledWith("c-1", "m-live-2");
+
+      // 4. Read receipts batch updates matching message seen_by.
+      listeners.get("onReadReceiptsBatch")!({
+        conversation_id: "c-1",
+        receipts: [
+          {
+            message_id: "m-1",
+            seen_by: [
+              {
+                user_id: "u-2",
+                username: "bob",
+                display_name: "Bob",
+                avatar_url: null,
+                seen_at: "2026-12-04T00:07:00Z",
+              },
+            ],
+          },
+        ],
+      });
+      expect(messages.find((m) => m.id === "m-1")?.seen_by).toHaveLength(1);
+
+      // 5. Deletion event forwards payload to onMessageDeleted.
+      listeners.get("onMessageDeleted")!({ message_id: "m-del", conversation_id: null });
+      expect(deletedPayloads).toEqual([{ message_id: "m-del", conversation_id: null }]);
+
+      // 6. Conversation removal removes c-1 from state and triggers callback.
+      listeners.get("onConversationRemoved")!({ conversation_id: "c-1" });
+      expect(conversations).toEqual([]);
+      expect(removedIds).toEqual(["c-1"]);
+
+      // 7. Cleanup invokes all unlisten callbacks.
+      effects.forEach((e) => e?.cleanup?.());
+      await new Promise((r) => setTimeout(r, 0));
+      for (const name of hookEvents) {
+        expect(unlistenSpies.get(name)).toHaveBeenCalledTimes(1);
+      }
+
+      spies.forEach((s) => s.mockRestore());
+      markSeenSpy.mockRestore();
+    } finally {
+      effects.forEach((e) => e?.cleanup?.());
+      vi.doUnmock("react");
+      vi.resetModules();
+    }
   });
 });

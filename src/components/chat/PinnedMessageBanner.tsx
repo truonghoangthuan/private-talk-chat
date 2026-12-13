@@ -3,6 +3,7 @@ import { ChevronRight, Pin } from "lucide-react";
 import type { PinnedMessageDto } from "../../lib/types";
 import { formatSpoilerMediaLabel, maskSpoilersInText } from "../../lib/formatting";
 import { resolveUserDisplayName } from "../../lib/conversations";
+import { getPinnedMessageBlockReason } from "../../lib/timeline";
 
 interface PinnedMessageBannerProps {
   conversationId: string;
@@ -42,8 +43,9 @@ export function PinnedMessageBanner({
   }, [conversationId]);
 
   const validPins = useMemo(() => {
+    const nowMs = Date.now();
     return pinnedMessages
-      .filter((p) => p.message.status === "verified" && !p.message.is_removed)
+      .filter((p) => getPinnedMessageBlockReason(p, nowMs) === null)
       .slice()
       .sort((a, b) => b.pinned_at.localeCompare(a.pinned_at));
   }, [pinnedMessages]);

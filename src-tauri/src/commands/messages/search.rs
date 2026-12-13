@@ -95,19 +95,26 @@ async fn hydrate_conversation_for_search(
                 if text_raw.is_empty() && file_raw.is_none() {
                     continue;
                 }
-                if let (Some(att), Some(obj_path)) =
-                    (env.attachment.as_ref(), row.media_object_path.as_ref())
-                {
-                    state.media_descriptor_cache.insert(
+                if let Some(obj_path) = row.media_object_path.as_ref() {
+                    if !crate::supabase::storage::is_canonical_message_media_path(
                         row.conversation_id,
                         row.id,
-                        MediaDescriptor {
-                            epoch: row.epoch,
-                            media_object_path: obj_path.clone(),
-                            attachment: att.clone(),
-                            expires_at: env.expires_at,
-                        },
-                    );
+                        obj_path,
+                    ) {
+                        continue;
+                    }
+                    if let Some(att) = env.attachment.as_ref() {
+                        state.media_descriptor_cache.insert(
+                            row.conversation_id,
+                            row.id,
+                            MediaDescriptor {
+                                epoch: row.epoch,
+                                media_object_path: obj_path.clone(),
+                                attachment: att.clone(),
+                                expires_at: env.expires_at,
+                            },
+                        );
+                    }
                 }
                 let attachment_kind = env
                     .attachment

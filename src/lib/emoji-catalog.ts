@@ -35,7 +35,7 @@ function e(
   return { emoji, name, category, keywords };
 }
 
-export const OFFLINE_EMOJI_CATALOG: readonly EmojiCatalogEntry[] = [
+const OFFLINE_EMOJI_CATALOG: readonly EmojiCatalogEntry[] = [
   // Original 20 curated emojis (1:1 match with Rust REACTION_EMOJI_CATALOG[0..20])
   e("👍", "thumbs up", "Gestures", ["approve", "like", "yes", "ok"]),
   e("👎", "thumbs down", "Gestures", ["dislike", "no"]),

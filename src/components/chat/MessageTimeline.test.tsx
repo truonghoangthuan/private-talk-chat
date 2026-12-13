@@ -482,10 +482,147 @@ describe("MessageTimeline poll card rendering", () => {
     expect(expiryHtml).toContain("Expires in 30m");
   });
 
-  it("exports memoized SidebarRow and passes single-batch multi-delete through MessageTimeline", async () => {
+  it("renders SidebarRow as memoized and invokes single-batch multi-delete through MessageTimeline", async () => {
+    const { vi } = await import("vitest");
     const { SidebarRow } = await import("../layout/Sidebar");
-    expect(typeof SidebarRow).toBe("object");
-    expect(MessageTimeline).toBeDefined();
+    expect(SidebarRow).toHaveProperty("$$typeof", Symbol.for("react.memo"));
+
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    let cursor = 0;
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        memo: <T,>(fn: T) => fn,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn() };
+          return memos[idx].value as T;
+        },
+        useCallback: <T,>(fn: T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn };
+          return memos[idx].value as T;
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+        useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+
+    const walk = (node: unknown, visit: (el: { type: unknown; props: Record<string, unknown> }) => void): void => {
+      if (Array.isArray(node)) {
+        node.forEach((child) => walk(child, visit));
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (el.props) {
+        visit({ type: el.type, props: el.props });
+        walk(el.props.children, visit);
+      }
+    };
+    const textOf = (node: unknown): string => {
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(textOf).join("");
+      if (node && typeof node === "object" && "props" in node) {
+        return textOf((node as { props?: { children?: unknown } }).props?.children);
+      }
+      return "";
+    };
+
+    try {
+      const { MessageTimeline: MountedTimeline } = await import("./MessageTimeline");
+      const TimelineFn = MountedTimeline as unknown as (props: Record<string, unknown>) => unknown;
+      const onRemoveMessage = vi.fn(async () => {});
+      const onRemoveMessagesBatch = vi.fn(async () => {});
+      const props = {
+        conversationId: "c1",
+        messages: [
+          makeMessage({ id: "m1", created_at: "2026-11-26T15:01:00.000Z" }),
+          makeMessage({ id: "m2", created_at: "2026-11-26T15:02:00.000Z" }),
+        ],
+        currentUserId: "u1",
+        highlightedMessageId: null,
+        onRemoveMessage,
+        onRemoveMessagesBatch,
+        onEditMessage: async () => {},
+        onReplyMessage: () => {},
+        onTogglePinMessage: async () => {},
+      };
+      const render = () => {
+        cursor = 0;
+        return TimelineFn(props);
+      };
+
+      let tree = render();
+      const toggleFns: Array<(id: string) => void> = [];
+      walk(tree, (el) => {
+        if (typeof el.props.onToggleSelect === "function") {
+          toggleFns.push(el.props.onToggleSelect as (id: string) => void);
+        }
+      });
+      expect(toggleFns.length).toBe(2);
+      toggleFns[0]("m1");
+      toggleFns[1]("m2");
+
+      tree = render();
+      let removeBtn: (() => void) | undefined;
+      walk(tree, (el) => {
+        if (el.type === "button" && textOf(el.props.children).trim() === "Remove") {
+          removeBtn = el.props.onClick as () => void;
+        }
+      });
+      expect(removeBtn).toBeTypeOf("function");
+      removeBtn!();
+
+      tree = render();
+      let confirmBtn: (() => Promise<void>) | undefined;
+      walk(tree, (el) => {
+        if (el.type === "button" && textOf(el.props.children).includes("Confirm Remove (2)")) {
+          confirmBtn = el.props.onClick as () => Promise<void>;
+        }
+      });
+      expect(confirmBtn).toBeTypeOf("function");
+      await confirmBtn!();
+
+      expect(onRemoveMessagesBatch).toHaveBeenCalledTimes(1);
+      expect(onRemoveMessagesBatch).toHaveBeenCalledWith(["m1", "m2"]);
+      expect(onRemoveMessage).not.toHaveBeenCalled();
+    } finally {
+      effects.forEach((e) => e?.cleanup?.());
+      vi.doUnmock("react");
+      vi.resetModules();
+    }
   });
 
   it("wraps MessageBubble and SidebarRow in React.memo, short-circuits syncPinnedMessage, and prunes expired toasts", async () => {

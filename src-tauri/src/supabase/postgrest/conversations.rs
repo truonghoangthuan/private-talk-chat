@@ -16,7 +16,7 @@ impl SupabaseClient {
         members: &[ConversationMemberRow],
         keys: &[ConversationMemberKeyRow],
     ) -> Result<ConversationRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let member_ids: Vec<Uuid> = members.iter().map(|m| m.user_id).collect();
             let wrapped_keys: Vec<WrappedKeyRpcItem> = keys
                 .iter()
@@ -28,41 +28,37 @@ impl SupabaseClient {
                     signature_b64: B64.encode(&k.signature),
                 })
                 .collect();
-
-            let rpc_resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/create_conversation_with_keys", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "conv_id": conv.id,
-                    "p_is_group": conv.is_group,
-                    "p_name": conv.name,
-                    "p_direct_pair_key": conv.direct_pair_key,
-                    "p_member_ids": member_ids,
-                    "p_wrapped_keys": wrapped_keys,
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-
-            if !rpc_resp.status().is_success() {
-                let status = rpc_resp.status().as_u16();
-                let text = rpc_resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+            let body = serde_json::json!({
+                "conv_id": conv.id,
+                "p_is_group": conv.is_group,
+                "p_name": conv.name,
+                "p_direct_pair_key": conv.direct_pair_key,
+                "p_member_ids": member_ids,
+                "p_wrapped_keys": wrapped_keys,
+            });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/create_conversation_with_keys",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
                 }
-                if status == 403 || text.contains("CONTACT_REQUIRED") || text.contains("42501") {
+                if status_code == 403 || text.contains("CONTACT_REQUIRED") || text.contains("42501") {
                     return Err(SupabaseError::Forbidden("cannot create conversation"));
                 }
                 return Err(SupabaseError::Conflict("conversation creation failed"));
             }
-            let dto = rpc_resp
-                .json::<RemoteConversationDto>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let dto: RemoteConversationDto =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return dto.try_into();
         }
 
@@ -116,25 +112,14 @@ impl SupabaseClient {
         access_token: &str,
         direct_pair_key: &str,
     ) -> Result<Option<ConversationRow>, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/conversations?direct_pair_key=eq.{}",
-                    cfg.url, direct_pair_key
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                return Err(SupabaseError::InvalidResponse);
-            }
-            let rows: Vec<RemoteConversationDto> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+        if self.config.is_some() {
+            let rows: Vec<RemoteConversationDto> = self
+                .postgrest_get_json(
+                    &format!("conversations?direct_pair_key=eq.{direct_pair_key}"),
+                    access_token,
+                    &[],
+                )
+                .await?;
             return rows.into_iter().next().map(TryInto::try_into).transpose();
         }
 
@@ -151,30 +136,19 @@ impl SupabaseClient {
         access_token: &str,
         user_id: Uuid,
     ) -> Result<Vec<ConversationRow>, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/list_conversations_for_user", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({}))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
-            let rows: Vec<RemoteConversationDto> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+        if self.config.is_some() {
+            let text = self
+                .postgrest_exec(
+                    reqwest::Method::POST,
+                    "rpc/list_conversations_for_user",
+                    access_token,
+                    Some(&serde_json::json!({})),
+                    &[],
+                    SupabaseError::InvalidResponse,
+                )
+                .await?;
+            let rows: Vec<RemoteConversationDto> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return rows.into_iter().map(TryInto::try_into).collect();
         }
 
@@ -200,25 +174,15 @@ impl SupabaseClient {
         access_token: &str,
         conversation_id: Uuid,
     ) -> Result<Vec<ConversationMemberRow>, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/conversation_members?conversation_id=eq.{}&order=joined_at.asc,user_id.asc",
-                    cfg.url, conversation_id
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                return Err(SupabaseError::InvalidResponse);
-            }
-            return resp
-                .json::<Vec<ConversationMemberRow>>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse);
+        if self.config.is_some() {
+            return self
+                .postgrest_get_paginated(
+                    &format!(
+                        "conversation_members?conversation_id=eq.{conversation_id}&order=joined_at.asc,user_id.asc"
+                    ),
+                    access_token,
+                )
+                .await;
         }
 
         let store = self.local_store.lock().expect("local store lock");
@@ -238,25 +202,15 @@ impl SupabaseClient {
         conversation_id: Uuid,
         recipient_id: Uuid,
     ) -> Result<Vec<ConversationMemberKeyRow>, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/conversation_member_keys?conversation_id=eq.{}&recipient_id=eq.{}&order=epoch.asc",
-                    cfg.url, conversation_id, recipient_id
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                return Err(SupabaseError::InvalidResponse);
-            }
-            let dtos: Vec<RemoteKeyDto> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+        if self.config.is_some() {
+            let dtos: Vec<RemoteKeyDto> = self
+                .postgrest_get_paginated(
+                    &format!(
+                        "conversation_member_keys?conversation_id=eq.{conversation_id}&recipient_id=eq.{recipient_id}&order=epoch.asc"
+                    ),
+                    access_token,
+                )
+                .await?;
             return dtos.into_iter().map(TryInto::try_into).collect();
         }
 
@@ -279,7 +233,7 @@ impl SupabaseClient {
         new_name: &str,
         notice: Option<EncryptedNoticeInput<'_>>,
     ) -> Result<ConversationRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let mut body = serde_json::json!({
                 "conv_id": conversation_id,
                 "new_name": new_name,
@@ -291,19 +245,18 @@ impl SupabaseClient {
                 body["p_ciphertext"] = serde_json::json!(vec_to_pg_bytea(n.ciphertext));
                 body["p_signature"] = serde_json::json!(vec_to_pg_bytea(n.signature));
             }
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/rename_group_conversation", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/rename_group_conversation",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
@@ -311,15 +264,13 @@ impl SupabaseClient {
                 if text.contains("REKEY_REQUIRED") {
                     return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
                 }
-                if status == 403 || text.contains("FORBIDDEN") || text.contains("NOT_A_MEMBER") || text.contains("42501") {
+                if status_code == 403 || text.contains("FORBIDDEN") || text.contains("NOT_A_MEMBER") || text.contains("42501") {
                     return Err(SupabaseError::Forbidden("cannot rename group"));
                 }
                 return Err(SupabaseError::InvalidResponse);
             }
-            let dto = resp
-                .json::<RemoteConversationDto>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let dto: RemoteConversationDto =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return dto.try_into();
         }
 
@@ -397,7 +348,7 @@ impl SupabaseClient {
         member: ConversationMemberRow,
         historical_keys: Vec<ConversationMemberKeyRow>,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let key_items: Vec<_> = historical_keys
                 .iter()
                 .map(|k| {
@@ -411,31 +362,31 @@ impl SupabaseClient {
                     })
                 })
                 .collect();
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/add_group_member_with_keys", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_conversation_id": member.conversation_id,
-                    "p_target_user_id": member.user_id,
-                    "p_wrapped_keys": key_items,
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+            let body = serde_json::json!({
+                "p_conversation_id": member.conversation_id,
+                "p_target_user_id": member.user_id,
+                "p_wrapped_keys": key_items,
+            });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/add_group_member_with_keys",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
                 }
-                if status == 409 || text.contains("23505") || text.contains("ALREADY_A_MEMBER") {
+                if status_code == 409 || text.contains("23505") || text.contains("ALREADY_A_MEMBER") {
                     return Err(SupabaseError::Conflict("member already in group"));
                 }
-                if status == 403
+                if status_code == 403
                     || text.contains("FORBIDDEN")
                     || text.contains("CONTACT_REQUIRED")
                     || text.contains("USER_BLOCKED")
@@ -495,7 +446,10 @@ impl SupabaseClient {
         if seen_epochs.len() != conv.current_epoch as usize {
             return Err(SupabaseError::InvalidResponse);
         }
-        store.members.push(member);
+        store.members.push(member.clone());
+        store.member_keys.retain(|k| {
+            !(k.conversation_id == member.conversation_id && k.recipient_id == member.user_id)
+        });
         store.member_keys.extend(historical_keys);
         Ok(())
     }
@@ -509,31 +463,22 @@ impl SupabaseClient {
         new_epoch: Option<i32>,
         new_wrapped_keys: &[WrappedKeyRpcItem],
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/remove_or_leave_group_member", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "conv_id": conversation_id,
-                    "target_user_id": target_user_id,
-                    "new_epoch": new_epoch,
-                    "new_wrapped_keys": new_wrapped_keys,
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::Forbidden("cannot remove or leave member"));
-            }
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "conv_id": conversation_id,
+                "target_user_id": target_user_id,
+                "new_epoch": new_epoch,
+                "new_wrapped_keys": new_wrapped_keys,
+            });
+            self.postgrest_exec(
+                reqwest::Method::POST,
+                "rpc/remove_or_leave_group_member",
+                access_token,
+                Some(&body),
+                &[],
+                SupabaseError::Forbidden("cannot remove or leave member"),
+            )
+            .await?;
             return Ok(());
         }
 
@@ -653,34 +598,24 @@ impl SupabaseClient {
         expected_epoch: i32,
         new_wrapped_keys: &[WrappedKeyRpcItem],
     ) -> Result<ConversationRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/rotate_group_epoch_key", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "conv_id": conversation_id,
-                    "expected_epoch": expected_epoch,
-                    "new_wrapped_keys": new_wrapped_keys,
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::Forbidden("cannot rotate group epoch key"));
-            }
-            let dto = resp
-                .json::<RemoteConversationDto>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "conv_id": conversation_id,
+                "expected_epoch": expected_epoch,
+                "new_wrapped_keys": new_wrapped_keys,
+            });
+            let text = self
+                .postgrest_exec(
+                    reqwest::Method::POST,
+                    "rpc/rotate_group_epoch_key",
+                    access_token,
+                    Some(&body),
+                    &[],
+                    SupabaseError::Forbidden("cannot rotate group epoch key"),
+                )
+                .await?;
+            let dto: RemoteConversationDto =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return dto.try_into();
         }
 
@@ -764,7 +699,7 @@ impl SupabaseClient {
         avatar_path: Option<&str>,
         notice: Option<EncryptedNoticeInput<'_>>,
     ) -> Result<ConversationRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let mut body = serde_json::json!({
                 "p_conv_id": conversation_id,
                 "p_avatar_path": avatar_path,
@@ -776,19 +711,18 @@ impl SupabaseClient {
                 body["p_ciphertext"] = serde_json::json!(vec_to_pg_bytea(n.ciphertext));
                 body["p_signature"] = serde_json::json!(vec_to_pg_bytea(n.signature));
             }
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/update_group_avatar", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/update_group_avatar",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
@@ -796,15 +730,13 @@ impl SupabaseClient {
                 if text.contains("REKEY_REQUIRED") {
                     return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
                 }
-                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                if status_code == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
                     return Err(SupabaseError::Forbidden("cannot update group avatar"));
                 }
                 return Err(SupabaseError::InvalidResponse);
             }
-            let dto = resp
-                .json::<RemoteConversationDto>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let dto: RemoteConversationDto =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return dto.try_into();
         }
 
@@ -888,26 +820,26 @@ impl SupabaseClient {
         topic_ciphertext: Option<&[u8]>,
         topic_signature: Option<&[u8]>,
     ) -> Result<ConversationRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/update_group_topic", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_conv_id": conversation_id,
-                    "p_topic_epoch": topic_epoch,
-                    "p_topic_nonce": topic_nonce.map(vec_to_pg_bytea),
-                    "p_topic_ciphertext": topic_ciphertext.map(vec_to_pg_bytea),
-                    "p_topic_signature": topic_signature.map(vec_to_pg_bytea),
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "p_conv_id": conversation_id,
+                "p_topic_epoch": topic_epoch,
+                "p_topic_nonce": topic_nonce.map(vec_to_pg_bytea),
+                "p_topic_ciphertext": topic_ciphertext.map(vec_to_pg_bytea),
+                "p_topic_signature": topic_signature.map(vec_to_pg_bytea),
+            });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/update_group_topic",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
@@ -915,15 +847,13 @@ impl SupabaseClient {
                 if text.contains("REKEY_REQUIRED") {
                     return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
                 }
-                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                if status_code == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
                     return Err(SupabaseError::Forbidden("cannot update group topic"));
                 }
                 return Err(SupabaseError::InvalidResponse);
             }
-            let dto = resp
-                .json::<RemoteConversationDto>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let dto: RemoteConversationDto =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return dto.try_into();
         }
 
@@ -988,31 +918,28 @@ impl SupabaseClient {
         ciphertext: &[u8],
         signature: &[u8],
     ) -> Result<ConversationRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!(
-                    "{}/rest/v1/rpc/set_conversation_disappearing_timer",
-                    cfg.url
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_conv_id": conversation_id,
-                    "p_ttl_seconds": ttl_seconds,
-                    "p_notice_id": notice_id,
-                    "p_epoch": epoch,
-                    "p_nonce": vec_to_pg_bytea(nonce),
-                    "p_ciphertext": vec_to_pg_bytea(ciphertext),
-                    "p_signature": vec_to_pg_bytea(signature),
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "p_conv_id": conversation_id,
+                "p_ttl_seconds": ttl_seconds,
+                "p_notice_id": notice_id,
+                "p_epoch": epoch,
+                "p_nonce": vec_to_pg_bytea(nonce),
+                "p_ciphertext": vec_to_pg_bytea(ciphertext),
+                "p_signature": vec_to_pg_bytea(signature),
+            });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/set_conversation_disappearing_timer",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
@@ -1020,20 +947,18 @@ impl SupabaseClient {
                 if text.contains("REKEY_REQUIRED") {
                     return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
                 }
-                if status == 404 || text.contains("NOT_FOUND") || text.contains("P0002") {
+                if status_code == 404 || text.contains("NOT_FOUND") || text.contains("P0002") {
                     return Err(SupabaseError::NotFound("conversation"));
                 }
-                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                if status_code == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
                     return Err(SupabaseError::Forbidden(
                         "cannot update disappearing timer",
                     ));
                 }
                 return Err(SupabaseError::InvalidResponse);
             }
-            let dto = resp
-                .json::<RemoteConversationDto>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let dto: RemoteConversationDto =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return dto.try_into();
         }
 
@@ -1121,33 +1046,33 @@ impl SupabaseClient {
         notice_ciphertext: &[u8],
         notice_signature: &[u8],
     ) -> Result<ConversationRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/set_conversation_background", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_conv_id": conversation_id,
-                    "p_bg_id": bg_id,
-                    "p_bg_epoch": bg_epoch,
-                    "p_bg_object_path": bg_object_path,
-                    "p_bg_nonce": bg_nonce.map(vec_to_pg_bytea),
-                    "p_bg_ciphertext": bg_ciphertext.map(vec_to_pg_bytea),
-                    "p_bg_signature": bg_signature.map(vec_to_pg_bytea),
-                    "p_notice_id": notice_id,
-                    "p_notice_epoch": notice_epoch,
-                    "p_notice_nonce": vec_to_pg_bytea(notice_nonce),
-                    "p_notice_ciphertext": vec_to_pg_bytea(notice_ciphertext),
-                    "p_notice_signature": vec_to_pg_bytea(notice_signature),
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "p_conv_id": conversation_id,
+                "p_bg_id": bg_id,
+                "p_bg_epoch": bg_epoch,
+                "p_bg_object_path": bg_object_path,
+                "p_bg_nonce": bg_nonce.map(vec_to_pg_bytea),
+                "p_bg_ciphertext": bg_ciphertext.map(vec_to_pg_bytea),
+                "p_bg_signature": bg_signature.map(vec_to_pg_bytea),
+                "p_notice_id": notice_id,
+                "p_notice_epoch": notice_epoch,
+                "p_notice_nonce": vec_to_pg_bytea(notice_nonce),
+                "p_notice_ciphertext": vec_to_pg_bytea(notice_ciphertext),
+                "p_notice_signature": vec_to_pg_bytea(notice_signature),
+            });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/set_conversation_background",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
@@ -1155,18 +1080,16 @@ impl SupabaseClient {
                 if text.contains("REKEY_REQUIRED") {
                     return Err(SupabaseError::Conflict("REKEY_REQUIRED"));
                 }
-                if status == 404 || text.contains("NOT_FOUND") || text.contains("P0002") {
+                if status_code == 404 || text.contains("NOT_FOUND") || text.contains("P0002") {
                     return Err(SupabaseError::NotFound("conversation"));
                 }
-                if status == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
+                if status_code == 403 || text.contains("FORBIDDEN") || text.contains("42501") {
                     return Err(SupabaseError::Forbidden("cannot update chat background"));
                 }
                 return Err(SupabaseError::InvalidResponse);
             }
-            let dto = resp
-                .json::<RemoteConversationDto>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let dto: RemoteConversationDto =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return dto.try_into();
         }
 

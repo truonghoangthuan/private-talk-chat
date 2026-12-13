@@ -360,7 +360,7 @@ pub async fn fetch_link_preview_safe(raw_url: &str) -> Option<LinkPreviewMetadat
             }
         }
 
-        return parse_html_link_preview(current_url.as_str(), &buf);
+        return parse_html_link_preview(raw_url.trim(), &buf);
     }
 
     None

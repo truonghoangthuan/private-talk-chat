@@ -1,7 +1,7 @@
 export type SearchHasFilter = "file" | "media" | "link";
-export type SearchDateKind = "on" | "after" | "before";
+type SearchDateKind = "on" | "after" | "before";
 
-export interface ParsedSearchFilters {
+interface ParsedSearchFilters {
   freeText: string;
   from: string[];
   has: SearchHasFilter[];
@@ -115,7 +115,7 @@ function formatFromToken(sender: string): string {
   return /\s/.test(clean) ? `from:"${clean}"` : `from:${clean}`;
 }
 
-export function formatSearchFilters(
+function formatSearchFilters(
   parsed: Omit<ParsedSearchFilters, "invalidTokens">
 ): string {
   const parts: string[] = [];

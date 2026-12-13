@@ -15,7 +15,6 @@ import type {
   PollStateDto,
   ReactionSummaryDto,
   ReadReceiptsBatchPayload,
-  SeenReceiptDto,
   SessionRestoreDto,
   TaskbarBadgeStyle,
   TypingUserDto,
@@ -529,23 +528,6 @@ export const tauriClient = {
   onMessageUpsert: (cb: (msg: MessageDto) => void): Promise<UnlistenFn> =>
     listen("realtime:message_upsert", (e) => cb(e.payload as MessageDto)),
 
-  onMessageSeen: (
-    cb: (payload: {
-      conversation_id: string;
-      message_id: string;
-      seen_by: SeenReceiptDto[];
-    }) => void
-  ): Promise<UnlistenFn> =>
-    listen("realtime:message_seen", (e) =>
-      cb(
-        e.payload as {
-          conversation_id: string;
-          message_id: string;
-          seen_by: SeenReceiptDto[];
-        }
-      )
-    ),
-
   onReadReceiptsBatch: (
     cb: (payload: ReadReceiptsBatchPayload) => void
   ): Promise<UnlistenFn> =>
@@ -675,6 +657,13 @@ export const tauriClient = {
       cb(e.payload as { conversation_id: string; message_ids: string[] })
     ),
 
+  onMessageDeleted: (
+    cb: (payload: { message_id: string; conversation_id: string | null }) => void
+  ): Promise<UnlistenFn> =>
+    listen("realtime:message_deleted", (e) =>
+      cb(e.payload as { message_id: string; conversation_id: string | null })
+    ),
+
   onEmojiPreferencesUpdated: (
     cb: (payload: import("./types").EmojiPreferencesDto) => void
   ): Promise<UnlistenFn> =>
@@ -744,29 +733,6 @@ export const tauriClient = {
     });
     if (Array.isArray(selected)) return selected;
     return typeof selected === "string" ? [selected] : [];
-  },
-
-  pickAttachmentFile: async (): Promise<string | null> => {
-    const { open } = await import("@tauri-apps/plugin-dialog");
-    const selected = await open({
-      multiple: false,
-      directory: false,
-      filters: [
-        {
-          name: "All Files",
-          extensions: ["*"],
-        },
-        {
-          name: "Media",
-          extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
-        },
-        {
-          name: "Documents & Archives",
-          extensions: ["pdf", "zip", "docx", "xlsx", "pptx", "txt", "csv", "json", "md"],
-        },
-      ],
-    });
-    return typeof selected === "string" ? selected : null;
   },
 
   pickAvatarFile: async (): Promise<string | null> => {

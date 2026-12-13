@@ -39,6 +39,13 @@ pub(crate) fn is_direct_conversation_blocked(
     if conv.is_group {
         return false;
     }
+    if !store
+        .members
+        .iter()
+        .any(|m| m.conversation_id == conv_id && m.user_id == uid)
+    {
+        return false;
+    }
     store
         .members
         .iter()
@@ -296,5 +303,222 @@ fn is_auth_error(status: u16, body: &str) -> bool {
         || body.contains("PGRST303")
         || body.contains("JWT expired")
         || body.contains("NOT_AUTHENTICATED")
+}
+
+pub(crate) const POSTGREST_PAGE_SIZE: usize = 1000;
+
+impl super::SupabaseClient {
+    async fn postgrest_send_raw(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        query: Option<&[(&str, String)]>,
+        bearer_override: Option<&str>,
+        body: Option<&serde_json::Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<reqwest::Response, SupabaseError> {
+        let cfg = self.config.as_ref().ok_or(SupabaseError::InvalidResponse)?;
+        let url = format!("{}/rest/v1/{}", cfg.url, path_and_query.trim_start_matches('/'));
+        let bearer = bearer_override.unwrap_or(&cfg.anon_key);
+        let mut req = self
+            .http
+            .request(method, &url)
+            .header("apikey", &cfg.anon_key)
+            .bearer_auth(bearer);
+        if let Some(q) = query {
+            req = req.query(q);
+        }
+        for (k, v) in extra_headers {
+            req = req.header(*k, *v);
+        }
+        if let Some(json_body) = body {
+            req = req.json(json_body);
+        }
+        req.send().await.map_err(|_| SupabaseError::NetworkError)
+    }
+
+    async fn postgrest_send(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        bearer_override: Option<&str>,
+        body: Option<&serde_json::Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(reqwest::StatusCode, String), SupabaseError> {
+        let resp = self
+            .postgrest_send_raw(method, path_and_query, None, bearer_override, body, extra_headers)
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|_| SupabaseError::NetworkError)?;
+        Ok((status, text))
+    }
+
+    pub(crate) async fn postgrest_request(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        access_token: &str,
+        body: Option<&serde_json::Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(reqwest::StatusCode, String), SupabaseError> {
+        self.postgrest_send(method, path_and_query, Some(access_token), body, extra_headers)
+            .await
+    }
+
+    pub(crate) async fn postgrest_anon_request(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        body: Option<&serde_json::Value>,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(reqwest::StatusCode, String), SupabaseError> {
+        self.postgrest_send(method, path_and_query, None, body, extra_headers)
+            .await
+    }
+
+    pub(crate) async fn postgrest_get_query_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        access_token: &str,
+    ) -> Result<T, SupabaseError> {
+        let resp = self
+            .postgrest_send_raw(
+                reqwest::Method::GET,
+                path,
+                Some(query),
+                Some(access_token),
+                None,
+                &[],
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|_| SupabaseError::NetworkError)?;
+        if is_auth_error(status.as_u16(), &text) {
+            return Err(SupabaseError::AuthRejected(
+                "session expired, please log in again",
+            ));
+        }
+        if !status.is_success() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)
+    }
+
+    pub(crate) async fn postgrest_head_content_range(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        access_token: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<u32, SupabaseError> {
+        let resp = self
+            .postgrest_send_raw(
+                reqwest::Method::HEAD,
+                path,
+                Some(query),
+                Some(access_token),
+                None,
+                extra_headers,
+            )
+            .await?;
+        if !resp.status().is_success() {
+            return Err(SupabaseError::Forbidden("cannot count unread messages"));
+        }
+        let total = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(0);
+        Ok(total)
+    }
+
+    pub(crate) async fn postgrest_exec(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+        access_token: &str,
+        body: Option<&serde_json::Value>,
+        extra_headers: &[(&str, &str)],
+        err_on_fail: SupabaseError,
+    ) -> Result<String, SupabaseError> {
+        let (status, text) = self
+            .postgrest_request(method, path_and_query, access_token, body, extra_headers)
+            .await?;
+        if !status.is_success() {
+            if is_auth_error(status.as_u16(), &text) {
+                return Err(SupabaseError::AuthRejected(
+                    "session expired, please log in again",
+                ));
+            }
+            return Err(err_on_fail);
+        }
+        Ok(text)
+    }
+
+    pub(crate) async fn postgrest_get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        access_token: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<T, SupabaseError> {
+        let (status, text) = self
+            .postgrest_request(
+                reqwest::Method::GET,
+                path_and_query,
+                access_token,
+                None,
+                extra_headers,
+            )
+            .await?;
+        if is_auth_error(status.as_u16(), &text) {
+            return Err(SupabaseError::AuthRejected("JWT expired or unauthorized"));
+        }
+        if !status.is_success() {
+            return Err(SupabaseError::InvalidResponse);
+        }
+        serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)
+    }
+
+    pub(crate) async fn postgrest_get_paginated<T: serde::de::DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        access_token: &str,
+    ) -> Result<Vec<T>, SupabaseError> {
+        let mut all = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let range = format!("{}-{}", offset, offset + POSTGREST_PAGE_SIZE - 1);
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::GET,
+                    path_and_query,
+                    access_token,
+                    None,
+                    &[("Range", &range)],
+                )
+                .await?;
+            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && offset > 0 {
+                break;
+            }
+            if is_auth_error(status.as_u16(), &text) {
+                return Err(SupabaseError::AuthRejected("JWT expired or unauthorized"));
+            }
+            if !status.is_success() {
+                return Err(SupabaseError::InvalidResponse);
+            }
+            let page: Vec<T> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
+            let count = page.len();
+            all.extend(page);
+            if count < POSTGREST_PAGE_SIZE {
+                break;
+            }
+            offset += POSTGREST_PAGE_SIZE;
+        }
+        Ok(all)
+    }
 }
 

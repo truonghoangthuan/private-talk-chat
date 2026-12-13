@@ -156,6 +156,52 @@ pub async fn hydrate_reactions_for_message(
     conversation_id: Uuid,
     message_id: Uuid,
 ) -> Result<Vec<ReactionSummaryDto>, AppError> {
+    let Ok(row) = state
+        .supabase
+        .get_message(&sess.supabase_access_token, message_id)
+        .await
+    else {
+        return Ok(Vec::new());
+    };
+    let now = Utc::now();
+    if row.conversation_id != conversation_id
+        || row.is_removed
+        || super::is_message_expired(row.expires_at, now)
+    {
+        return Ok(Vec::new());
+    }
+    let (Some(nonce), Some(ct), Some(sig)) = (&row.nonce, &row.ciphertext, &row.signature)
+    else {
+        return Ok(Vec::new());
+    };
+    let Ok(epoch_key) = ensure_epoch_key(state, conversation_id, row.epoch).await else {
+        return Ok(Vec::new());
+    };
+    let Ok(sender_profile) =
+        get_profile_cached(state, &sess.supabase_access_token, row.sender_id).await
+    else {
+        return Ok(Vec::new());
+    };
+    let Ok(sender_pub): Result<[u8; 32], _> = sender_profile.public_sign_key.as_slice().try_into()
+    else {
+        return Ok(Vec::new());
+    };
+    let Ok(env) = verify_and_decrypt_message(
+        row.conversation_id,
+        row.id,
+        row.epoch,
+        &epoch_key,
+        &sender_pub,
+        nonce,
+        ct,
+        sig,
+    ) else {
+        return Ok(Vec::new());
+    };
+    if env.expires_at != row.expires_at || super::is_message_expired(env.expires_at, now) {
+        return Ok(Vec::new());
+    }
+
     let mut map =
         hydrate_reactions_for_messages(state, sess, conversation_id, &[message_id]).await?;
     Ok(map.remove(&message_id).unwrap_or_default())
@@ -204,6 +250,12 @@ pub async fn message_toggle_reaction_core(
             "Cannot react to a removed message.",
         ));
     }
+    if super::is_message_expired(target_msg.expires_at, Utc::now()) {
+        return Err(AppError::new(
+            "MESSAGE_EXPIRED",
+            "Cannot react to an expired message.",
+        ));
+    }
 
     let sender_prof =
         get_profile_cached(state, &sess.supabase_access_token, target_msg.sender_id).await?;
@@ -223,7 +275,7 @@ pub async fn message_toggle_reaction_core(
             "Cannot react to unverified message.",
         ));
     };
-    if verify_and_decrypt_message(
+    let Ok(target_env) = verify_and_decrypt_message(
         cid,
         mid,
         target_msg.epoch,
@@ -232,9 +284,13 @@ pub async fn message_toggle_reaction_core(
         m_nonce,
         m_ct,
         m_sig,
-    )
-    .is_err()
-    {
+    ) else {
+        return Err(AppError::new(
+            "VERIFICATION_FAILED",
+            "Cannot react to unverified message.",
+        ));
+    };
+    if target_env.expires_at != target_msg.expires_at {
         return Err(AppError::new(
             "VERIFICATION_FAILED",
             "Cannot react to unverified message.",

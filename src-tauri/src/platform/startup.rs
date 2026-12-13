@@ -253,3 +253,16 @@ pub fn is_launch_at_startup_enabled(
 ) -> Result<bool, PlatformError> {
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_profile_startup_value_names_map_bloop_to_zahoo() {
+        assert_eq!(legacy_startup_value_name(Some("work")), "Bloop_work");
+        assert_eq!(startup_value_name(Some("work")), "Zahoo_work");
+        assert_eq!(legacy_startup_value_name(Some("")), "Bloop");
+        assert_eq!(startup_value_name(Some("")), "Zahoo");
+    }
+}

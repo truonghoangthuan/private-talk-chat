@@ -1,7 +1,33 @@
 use futures_util::stream;
+use uuid::Uuid;
 use super::{SupabaseClient, SupabaseError};
 
 const UPLOAD_CHUNK_SIZE: usize = 64 * 1024;
+
+pub fn validate_storage_object_path(object_path: &str) -> Result<(), SupabaseError> {
+    if object_path.is_empty()
+        || object_path.starts_with('/')
+        || object_path.ends_with('/')
+        || object_path.chars().any(|c| c.is_control() || matches!(c, '\\' | '?' | '#'))
+    {
+        return Err(SupabaseError::Forbidden("invalid storage object path"));
+    }
+    if object_path
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(SupabaseError::Forbidden("invalid storage object path"));
+    }
+    Ok(())
+}
+
+pub fn is_canonical_message_media_path(
+    conversation_id: Uuid,
+    message_id: Uuid,
+    object_path: &str,
+) -> bool {
+    object_path == format!("{conversation_id}/{message_id}.enc")
+}
 
 fn check_local_group_avatar_access(
     store: &super::LocalLoopbackStore,
@@ -40,6 +66,7 @@ impl SupabaseClient {
         content_type: &str,
         bytes: Vec<u8>,
     ) -> Result<(), SupabaseError> {
+        validate_storage_object_path(object_path)?;
         if let Some(cfg) = &self.config {
             let url = format!("{}/storage/v1/object/{}/{}", cfg.url, bucket, object_path);
             if bucket == "chat-media" {
@@ -151,6 +178,7 @@ impl SupabaseClient {
         bucket: &str,
         object_path: &str,
     ) -> Result<Vec<u8>, SupabaseError> {
+        validate_storage_object_path(object_path)?;
         if let Some(cfg) = &self.config {
             let url = format!("{}/storage/v1/object/{}/{}", cfg.url, bucket, object_path);
             if bucket == "chat-media" {
@@ -247,6 +275,7 @@ impl SupabaseClient {
         bucket: &str,
         object_path: &str,
     ) -> Result<(), SupabaseError> {
+        validate_storage_object_path(object_path)?;
         if let Some(cfg) = &self.config {
             let url = format!("{}/storage/v1/object/{}/{}", cfg.url, bucket, object_path);
             let resp = self

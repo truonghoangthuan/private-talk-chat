@@ -12,9 +12,9 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 ### 1.1 Helper Security Functions (RPCs)
 
 1. **`public.is_conversation_member(conv_id uuid, uid uuid) RETURNS boolean`** (`SECURITY DEFINER`):
-   - Returns `true` if `(conv_id, uid)` exists in `public.conversation_members`.
+   - Revoked from `PUBLIC` and `anon`; granted only to `authenticated`. Enforces `auth.uid() IS NOT NULL` and `uid IS NOT DISTINCT FROM auth.uid()` (`42501` otherwise) and returns `true` if `(conv_id, uid)` exists in `public.conversation_members`.
 2. **`public.is_blocked_between(a uuid, b uuid) RETURNS boolean`** (`SECURITY DEFINER`):
-   - Verifies `auth.uid()` is either `a` or `b` (`42501: FORBIDDEN` otherwise) and returns `true` if either user has blocked the other in `public.blocked_users`.
+   - Revoked from `PUBLIC`, `anon`, and `authenticated` (`0016` lockdown); callable only internally by `SECURITY DEFINER` RPCs. (`is_direct_conversation_blocked(conv_id, uid)` is revoked from `PUBLIC`/`anon`, granted to `authenticated`, enforces `uid = auth.uid()`, and checks active membership before returning block status.)
    - Contact lifecycle RPCs (`SECURITY DEFINER`): `send_contact_request(target_username text)`, `respond_contact_request(p_requester_id uuid, p_accept boolean)`, `remove_contact(p_contact_id uuid)`, `block_user(p_target_id uuid)`, and `unblock_user(p_target_id uuid)` replace the dropped `public.add_mutual_contact(text)` RPC.
 3. **`public.remove_or_leave_group_member(conv_id uuid, target_user_id uuid, new_epoch integer DEFAULT NULL, new_wrapped_keys jsonb DEFAULT '[]'::jsonb)`** (`SECURITY DEFINER`):
    - Locks `conversations` `FOR UPDATE`, verifies `auth.uid()` is either `target_user_id` (leaving) or `conversations.host_id` (host removing another member), and raises `NOT_A_MEMBER` (`42501`) if target row was not deleted.
@@ -50,12 +50,12 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 | `blocked_users` | `SELECT` | `auth.uid() = blocker_id` (mutations via `SECURITY DEFINER` RPCs) |
 | `conversations` | `SELECT` | `public.is_conversation_member(id, auth.uid())` only (direct `INSERT`/`UPDATE` dropped; RPCs + `messages` trigger only) |
 | `conversation_members` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
-| `conversation_members` | `INSERT` | Active group member adding a non-blocked contact (`is_conversation_member(conversation_id, auth.uid())` AND `is_group = true` AND target in `contacts` AND `NOT public.is_blocked_between(auth.uid(), user_id)`) |
+| `conversation_members` | `INSERT` | Dropped (`0016`); all additions flow through `create_conversation_with_keys` / `add_group_member_with_keys` |
 | `conversation_member_keys` | `SELECT` | `recipient_id = auth.uid()` |
-| `conversation_member_keys` | `INSERT` | `distributor_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND public.is_conversation_member(conversation_id, recipient_id)` |
+| `conversation_member_keys` | `INSERT` | Dropped (`0016`); all key distributions flow through `create_conversation_with_keys` / `add_group_member_with_keys` / `rotate_group_epoch_key` |
 | `messages` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
 | `messages` | `INSERT` | `sender_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND NOT needs_rekey` |
-| `messages` | `UPDATE` | `sender_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` |
+| `messages` | `UPDATE` | `sender_id = auth.uid() AND is_conversation_member(...) AND NOT is_removed AND (expires_at IS NULL OR expires_at > now()) AND NOT is_direct_conversation_blocked(...) AND NOT needs_rekey` (`0016` + immutable-columns trigger) |
 | `message_reads` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
 | `message_reads` | `INSERT` / `UPDATE` | `user_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` (client upserts send `Prefer: resolution=ignore-duplicates` so already-read rows emit zero `UPDATE` broadcasts) |
 | `pinned_messages` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
@@ -141,3 +141,4 @@ Subscribed by the Rust Realtime manager upon login:
     - Extends `public.conversations` with nullable `bg_id`, `bg_epoch`, `bg_updated_by`, `bg_object_path`, `bg_nonce`, `bg_ciphertext`, `bg_signature`, `bg_updated_at` plus tuple/length/path CHECK constraints (`conversations_bg_tuple`, `conversations_bg_path_valid`).
     - Hardens `chat_media_delete_member` storage RLS with `NOT public.is_direct_conversation_blocked(...)`.
     - Adds `SECURITY DEFINER` RPC `public.set_conversation_background(...)` (membership, block check, `NOT needs_rekey`, no-op reset guard, atomic `conversations` update + `messages` notice insert) and replaces `rename_group_conversation` / `update_group_avatar` with optional trailing `DEFAULT NULL` atomic notice parameters and no-op suppression guards, mirrored in `LocalLoopbackStore` (see `specs/018-chat-customization-controls/contracts/supabase-schema-and-realtime.md`).
+    - **Audit Remediation v2 (`0016_audit_remediation_hardening_v2.sql`)**: Enforces `chk_messages_media_object_path` (`<conversation_id>/<id>.enc`), regex-guarded `storage.objects` `chat-media` policies, drops obsolete direct `INSERT` policies on `conversation_members`/`conversation_member_keys`, upserts former-member re-adds in `add_group_member_with_keys`, hardens `messages_update_sender` + `trg_messages_enforce_immutable_fields`, revokes/hardens `is_blocked_between`, `is_conversation_member`, and `is_direct_conversation_blocked`, and paginates multi-row PostgREST queries via `Range` (`1000`-row pages). See `specs/021-remediate-audit-findings/contracts/supabase-security-and-rpc-contract.md`.

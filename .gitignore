@@ -28,3 +28,8 @@ playwright/.cache/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local agent skills, PR screenshots & index artifacts
+.agents/
+.pr-screenshots/
+.codegraph/

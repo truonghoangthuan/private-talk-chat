@@ -61,3 +61,23 @@ pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), Platform
 pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), PlatformError> {
     std::fs::rename(src, dst).map_err(|_| PlatformError::IoError)
 }
+
+pub(crate) fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| PlatformError::IoError)?;
+    }
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file.tmp"),
+        uuid::Uuid::new_v4()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    std::fs::write(&tmp_path, bytes).map_err(|_| PlatformError::IoError)?;
+    if let Err(err) = atomic_replace_file(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}

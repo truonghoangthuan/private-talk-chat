@@ -1,20 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
-  Bold,
-  Code,
   CornerDownLeft,
-  EyeOff,
-  Film,
-  Image as ImageIcon,
-  Italic,
   Paperclip,
-  Quote,
-  Reply,
   Send,
   Smile,
-  SquareCode,
-  Strikethrough,
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
@@ -23,8 +13,6 @@ import type { EmojiCatalogEntry } from "../../lib/emoji-catalog";
 const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
 );
-import { resolveUserDisplayName } from "../../lib/conversations";
-import { formatSpoilerMediaLabel, maskSpoilersInText } from "../../lib/formatting";
 import type {
   ConversationMemberDto,
   LinkPreviewDto,
@@ -45,7 +33,6 @@ import {
   extractPastedImageFiles,
   type FailedSendRecoveryState,
   filterMentionCandidates,
-  formatFileSize,
   INLINE_FORMAT_MARKERS,
   insertTextAtCursor,
   loadComposerFormattingOpen,
@@ -69,6 +56,12 @@ import {
   toggleInlineFormatMarker,
   validateAttachmentPath,
 } from "../../lib/ui-polish";
+
+import { ComposerEmojiShortcodeList } from "./ComposerEmojiShortcodeList";
+import { ComposerFormattingToolbar } from "./ComposerFormattingToolbar";
+import { ComposerMentionList } from "./ComposerMentionList";
+import { ComposerReplyPreview } from "./ComposerReplyPreview";
+import { ComposerStagedAttachments } from "./ComposerStagedAttachments";
 
 interface MessageComposerProps {
   replyingTo: MessageDto | null;
@@ -293,9 +286,21 @@ export function MessageComposer({
       if (emojiButtonRef.current?.contains(target)) return;
       setShowEmojiPicker(false);
     };
+    const onBlur = () => setShowEmojiPicker(false);
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [showEmojiPicker]);
+
+  useEffect(() => {
+    if (!showQuickSendCustomizer) return;
+    const onBlur = () => setShowQuickSendCustomizer(false);
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [showQuickSendCustomizer]);
 
   // Close the "@mention" dropdown on an outside click, same convention as
   // the emoji picker above (selection itself happens via onMouseDown so it
@@ -308,8 +313,13 @@ export function MessageComposer({
       if (textareaRef.current?.contains(target)) return;
       setMentionState(null);
     };
+    const onBlur = () => setMentionState(null);
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [mentionState]);
 
   const mentionCandidates = useMemo(
@@ -328,8 +338,13 @@ export function MessageComposer({
       if (textareaRef.current?.contains(target)) return;
       setEmojiShortcodeState(null);
     };
+    const onBlur = () => setEmojiShortcodeState(null);
     document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [emojiShortcodeState]);
 
   const [emojiShortcodeSearchFn, setEmojiShortcodeSearchFn] = useState<
@@ -936,40 +951,7 @@ export function MessageComposer({
       )}
 
       {replyingTo && (
-        <div className="animate-slide-up-fade mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[var(--accent-primary)]/10 border-l-2 border-[var(--accent-primary)] text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <Reply className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
-            <div className="min-w-0">
-              <span className="font-medium text-[var(--accent-text)]">
-                Replying to{" "}
-                {resolveUserDisplayName(
-                  replyingTo.sender_id,
-                  replyingTo.sender_display_name,
-                  contactNicknames
-                )}
-              </span>
-              <p className="truncate text-[var(--text-muted)]">
-                {replyQuoteText
-                  ? `“${maskSpoilersInText(replyQuoteText)}”`
-                  : (replyingTo.text ? maskSpoilersInText(replyingTo.text) : null) ||
-                    (replyingTo.attachment
-                      ? replyingTo.attachment.is_spoiler
-                        ? formatSpoilerMediaLabel(replyingTo.attachment.mime_type)
-                        : `Attachment: ${replyingTo.attachment.file_name}`
-                      : "Encrypted message")}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onCancelReply}
-            className="ui-icon-btn-sm shrink-0"
-            aria-label="Cancel reply"
-            title="Cancel reply"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <ComposerReplyPreview replyingTo={replyingTo} replyQuoteText={replyQuoteText} contactNicknames={contactNicknames} onCancelReply={onCancelReply} />
       )}
 
       {error && (
@@ -1023,207 +1005,17 @@ export function MessageComposer({
       )}
 
       {stagedAttachments.length > 0 && (
-        <div className="animate-slide-up-fade mb-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 p-2">
-          <div className="mb-1.5 flex items-center justify-between text-xs text-[var(--text-muted)]">
-            <span className="font-medium tabular-nums">
-              Staged attachments ({stagedAttachments.length} / {MAX_STAGED_ATTACHMENTS})
-            </span>
-            <button
-              type="button"
-              onClick={() => clearAttachment(true)}
-              className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
-            >
-              Clear all
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {stagedAttachments.map((item) => {
-              const ext = item.fileName.includes(".")
-                ? item.fileName.split(".").pop()?.toUpperCase() ?? "FILE"
-                : "FILE";
-              return (
-                <div
-                  key={item.id}
-                  className="group relative flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-1.5 pr-2 py-1 text-xs"
-                >
-                  {item.kind === "image" && item.previewUrl ? (
-                    <img
-                      src={item.previewUrl}
-                      alt={item.fileName}
-                      className="w-10 h-10 rounded-md object-cover shrink-0 bg-[var(--bg-canvas)]"
-                    />
-                  ) : (
-                    <span className="w-9 h-9 rounded-md bg-[var(--accent-primary)]/15 text-[var(--accent-text)] flex flex-col items-center justify-center shrink-0">
-                      {item.kind === "video" ? (
-                        <Film className="w-4 h-4" />
-                      ) : item.kind === "image" ? (
-                        <ImageIcon className="w-4 h-4" />
-                      ) : (
-                        <span className="text-[0.625rem] font-bold tracking-tight">{ext.slice(0, 4)}</span>
-                      )}
-                    </span>
-                  )}
-                  <div className="min-w-0 max-w-[160px]">
-                    <p className="truncate font-medium text-[var(--text-primary)]">{item.fileName}</p>
-                    <p className="text-xs tabular-nums text-[var(--text-muted)]">
-                      {item.sizeBytes > 0 ? formatFileSize(item.sizeBytes) : ext}
-                    </p>
-                  </div>
-                  {(item.kind === "image" || item.kind === "video") && (
-                    <button
-                      type="button"
-                      onClick={() => toggleStagedAttachmentSpoiler(item.id)}
-                      aria-pressed={Boolean(item.isSpoiler)}
-                      aria-label={
-                        item.isSpoiler
-                          ? `Unmark ${item.fileName} as spoiler`
-                          : `Mark ${item.fileName} as spoiler`
-                      }
-                      title={item.isSpoiler ? "Spoiler enabled" : "Mark as spoiler"}
-                      className={`px-2 py-0.5 min-h-7 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-all ui-focus-ring motion-safe:active:scale-[0.97] ${
-                        item.isSpoiler
-                          ? "bg-[var(--accent-primary)] text-white"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      <EyeOff className="w-3 h-3" />
-                      <span>Spoiler</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => removeStagedAttachment(item.id)}
-                    className="ui-icon-btn-sm"
-                    aria-label={`Remove ${item.fileName}`}
-                    title={`Remove ${item.fileName}`}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <ComposerStagedAttachments items={stagedAttachments} onClearAll={() => clearAttachment(true)} onToggleSpoiler={toggleStagedAttachmentSpoiler} onRemove={removeStagedAttachment} />
       )}
 
-      {showFormattingToolbar && (
-        <div
-          className="mb-1.5 flex items-center gap-1 text-[var(--text-muted)]"
-          role="toolbar"
-          aria-label="Message formatting"
-        >
-          {(
-            [
-              { style: "bold", label: "Bold", title: "Bold (Ctrl+B)", Icon: Bold },
-              { style: "italic", label: "Italic", title: "Italic (Ctrl+I)", Icon: Italic },
-              {
-                style: "strikethrough",
-                label: "Strikethrough",
-                title: "Strikethrough (Ctrl+Shift+X)",
-                Icon: Strikethrough,
-              },
-              {
-                style: "spoiler",
-                label: "Spoiler",
-                title: "Spoiler (||text||)",
-                Icon: EyeOff,
-              },
-              {
-                style: "inline_code",
-                label: "Inline Code",
-                title: "Inline Code (Ctrl+E)",
-                Icon: Code,
-              },
-              { style: "code_block", label: "Code Block", title: "Code Block", Icon: SquareCode },
-              { style: "quote", label: "Quote", title: "Quote", Icon: Quote },
-            ] as const
-          ).map(({ style, label, title, Icon }) => (
-            <button
-              key={style}
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => handleApplyFormat(style)}
-              aria-label={label}
-              title={title}
-              className="ui-icon-btn-sm"
-            >
-              <Icon className="w-3.5 h-3.5" />
-            </button>
-          ))}
-        </div>
-      )}
+      {showFormattingToolbar && <ComposerFormattingToolbar onApplyFormat={handleApplyFormat} />}
 
       <form onSubmit={handleSubmit} className="flex items-end gap-2 relative">
         {mentionState && mentionCandidates.length > 0 && (
-          <div
-            ref={mentionListRef}
-            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-64 max-h-56 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
-          >
-            {mentionCandidates.map((member, index) => {
-              const resolvedName =
-                member.user_id === "__all__"
-                  ? member.display_name
-                  : resolveUserDisplayName(member.user_id, member.display_name, contactNicknames);
-              return (
-              <button
-                key={member.user_id}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  selectMention(member);
-                }}
-                onMouseEnter={() => setMentionActiveIndex(index)}
-                className={`ui-focus-ring-inset w-full flex items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
-                  index === mentionActiveIndex
-                    ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
-                    : "hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                <span className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/20 flex items-center justify-center text-[0.6875rem] font-semibold text-[var(--accent-text)] shrink-0">
-                  {resolvedName.charAt(0).toUpperCase()}
-                </span>
-                <span className="truncate font-medium">{resolvedName}</span>
-                <span className="text-xs text-[var(--text-muted)] truncate">
-                  @{member.username}
-                </span>
-              </button>
-              );
-            })}
-          </div>
+          <ComposerMentionList candidates={mentionCandidates} listRef={mentionListRef} activeIndex={mentionActiveIndex} contactNicknames={contactNicknames} onSelect={selectMention} onHover={setMentionActiveIndex} />
         )}
         {emojiShortcodeState && emojiShortcodeCandidates.length > 0 && (
-          <div
-            ref={emojiShortcodeListRef}
-            role="listbox"
-            aria-label="Emoji shortcode suggestions"
-            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
-          >
-            {emojiShortcodeCandidates.map((entry, index) => (
-              <button
-                key={`${entry.emoji}-${entry.name}`}
-                type="button"
-                role="option"
-                aria-selected={index === emojiShortcodeActiveIndex}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  selectEmojiShortcode(entry);
-                }}
-                onMouseEnter={() => setEmojiShortcodeActiveIndex(index)}
-                className={`ui-focus-ring-inset w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-sm transition-colors ${
-                  index === emojiShortcodeActiveIndex
-                    ? "bg-[var(--accent-primary)]/10 text-[var(--accent-text)]"
-                    : "hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                <span className="text-base leading-none shrink-0" aria-hidden="true">
-                  {entry.emoji}
-                </span>
-                <span className="truncate font-medium">
-                  :{entry.name.replace(/\s+/g, "_")}:
-                </span>
-              </button>
-            ))}
-          </div>
+          <ComposerEmojiShortcodeList candidates={emojiShortcodeCandidates} listRef={emojiShortcodeListRef} activeIndex={emojiShortcodeActiveIndex} onSelect={selectEmojiShortcode} onHover={setEmojiShortcodeActiveIndex} />
         )}
         <div className="relative">
           <button

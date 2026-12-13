@@ -13,7 +13,7 @@
 // then again after implementing the change (--out .../after.png).
 
 import { createServer } from "vite";
-import { chromium } from "playwright";
+import { chromium } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

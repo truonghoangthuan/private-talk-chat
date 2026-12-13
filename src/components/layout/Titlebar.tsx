@@ -12,6 +12,7 @@ interface TitlebarProps {
   onOpenSearch?: () => void;
   sidebarCollapsed?: boolean;
   unreadConversationCount?: number;
+  isWindowFocused?: boolean;
   onToggleSidebar?: () => void;
 }
 
@@ -20,6 +21,7 @@ export function Titlebar({
   onOpenSearch,
   sidebarCollapsed = false,
   unreadConversationCount = 0,
+  isWindowFocused = true,
   onToggleSidebar,
 }: TitlebarProps) {
   const [maximized, setMaximized] = useState(false);
@@ -94,7 +96,7 @@ export function Titlebar({
             ) : (
               <PanelLeftClose className="w-3.5 h-3.5" />
             )}
-            {sidebarCollapsed && unreadConversationCount > 0 && (
+            {isWindowFocused && sidebarCollapsed && unreadConversationCount > 0 && (
               <span
                 aria-label={`${unreadConversationCount} unread conversations`}
                 className="min-w-4 h-4 px-1 rounded-full bg-[var(--accent-primary)] text-white text-xs font-bold inline-flex items-center justify-center tabular-nums"

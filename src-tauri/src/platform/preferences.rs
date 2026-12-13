@@ -98,22 +98,6 @@ pub fn save_preferences_to_path(
     path: &Path,
     prefs: &DesktopPreferences,
 ) -> Result<(), PlatformError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| PlatformError::IoError)?;
-    }
     let json = serde_json::to_vec_pretty(prefs).map_err(|_| PlatformError::IoError)?;
-    let tmp_name = format!(
-        "{}.tmp.{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("preferences.json"),
-        Uuid::new_v4()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, json).map_err(|_| PlatformError::IoError)?;
-    if let Err(err) = super::atomic_replace_file(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    super::write_bytes_atomically(path, &json)
 }

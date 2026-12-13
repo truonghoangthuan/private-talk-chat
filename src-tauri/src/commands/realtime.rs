@@ -8,7 +8,6 @@ use uuid::Uuid;
 use crate::platform::dpapi::{AvailabilityStatus, ConversationAlertMode, DpapiProtectedSession};
 use crate::platform::notifications::dispatch_message_notification;
 use crate::platform::preferences::NotificationPrivacyMode;
-use crate::supabase::auth::jwt_is_expiring;
 
 use super::{
     conversations, messages, outbox, schedule_taskbar_badge_refresh,
@@ -90,10 +89,12 @@ pub async fn reconcile_expired_messages_core(
         state.media_descriptor_cache.remove(*cid, *mid);
         state.search_index.remove_message(*cid, *mid);
         if let Some(ref obj_path) = media_object_path {
-            let _ = state
-                .supabase
-                .delete_storage_object(&sess.supabase_access_token, "chat-media", obj_path)
-                .await;
+            if crate::supabase::storage::is_canonical_message_media_path(*cid, *mid, obj_path) {
+                let _ = state
+                    .supabase
+                    .delete_storage_object(&sess.supabase_access_token, "chat-media", obj_path)
+                    .await;
+            }
         }
         if !all_pairs.contains(&(*cid, *mid)) {
             all_pairs.push((*cid, *mid));
@@ -321,6 +322,12 @@ pub fn apply_live_message_to_summary_cache_with_digest(
     let Ok(mid) = Uuid::parse_str(&dto.id) else {
         return;
     };
+    if crate::commands::messages::is_message_expired(dto.expires_at, chrono::Utc::now()) {
+        state
+            .conversation_summary_cache
+            .remove_unread_attention_id(cid, mid);
+        return;
+    }
     let sid = Uuid::parse_str(&dto.sender_id).unwrap_or_default();
     let preview_str = if dto.is_removed {
         "Message removed".to_string()
@@ -429,33 +436,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
             let h = provider_app.clone();
             Box::pin(async move {
                 let st = h.state::<AppState>();
-                let sess = st.active_session().ok()?;
-                if !jwt_is_expiring(&sess.supabase_access_token, 60) {
-                    return Some(sess.supabase_access_token.clone());
-                }
-                if sess.is_locked {
-                    let _guard = st.refresh_lock.lock().await;
-                    let latest = st.active_session().ok()?;
-                    if !jwt_is_expiring(&latest.supabase_access_token, 60) {
-                        return Some(latest.supabase_access_token.clone());
-                    }
-                    let tokens = st
-                        .supabase
-                        .auth_refresh(&latest.supabase_refresh_token)
-                        .await
-                        .ok()?;
-                    let new_access = tokens.access_token.clone();
-                    let new_refresh = tokens.refresh_token;
-                    let updated = st
-                        .mutate_session_for_user(latest.user_id, move |cur| {
-                            cur.supabase_access_token = new_access;
-                            cur.supabase_refresh_token = new_refresh;
-                        })
-                        .await
-                        .ok()??;
-                    return Some(updated.supabase_access_token.clone());
-                }
-                st.ensure_active_session()
+                st.refresh_session_tokens_coordinated(current_user, true)
                     .await
                     .ok()
                     .map(|s| s.supabase_access_token.clone())
@@ -546,12 +527,38 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                         prune_bookmarks_for_messages(&st, current_user, &[(cid, mid)]).await;
                                         emit_messages_expired(&app_clone, &[(cid, vec![mid])]);
                                         let _ = app_clone.emit(
+                                            "realtime:message_deleted",
+                                            serde_json::json!({
+                                                "message_id": mid.to_string(),
+                                                "conversation_id": cid.to_string()
+                                            }),
+                                        );
+                                        let _ = app_clone.emit(
                                             "realtime:pins_changed",
                                             serde_json::json!({ "conversation_id": cid.to_string() }),
                                         );
                                         if let Ok(conv) = conversations::load_conversation_dto(&st, cid).await {
                                             let _ = app_clone.emit("realtime:conversation_updated", &conv);
                                         }
+                                    } else if let Some(mid) = msg_id_opt {
+                                        st.media_cache.remove_by_message_id(mid);
+                                        st.media_descriptor_cache.remove_by_message_id(mid);
+                                        st.search_index.remove_by_message_id(mid);
+                                        st.conversation_summary_cache.remove_by_message_id(mid);
+                                        let _ = st
+                                            .mutate_session_if_dirty(current_user, move |cur| {
+                                                let before = cur.saved_bookmarks.len();
+                                                cur.saved_bookmarks.retain(|b| b.message_id != mid);
+                                                cur.saved_bookmarks.len() != before
+                                            })
+                                            .await;
+                                        let _ = app_clone.emit(
+                                            "realtime:message_deleted",
+                                            serde_json::json!({
+                                                "message_id": mid.to_string(),
+                                                "conversation_id": serde_json::Value::Null
+                                            }),
+                                        );
                                     }
                                     schedule_taskbar_badge_refresh(app_clone.clone());
                                 });
@@ -1010,8 +1017,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                             .await
                                             .unwrap_or(false);
                                         if outbox_changed {
-                                            let _ = app_clone
-                                                .emit("outbox:updated", serde_json::json!({}));
+                                            super::outbox::emit_current_outbox_updated(&app_clone, &st);
                                         }
                                         let _ = app_clone.emit(
                                             "realtime:conversation_removed",

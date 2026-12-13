@@ -82,7 +82,7 @@ export function getPresenceMeta(availability: AvailabilityStatus): {
   }
 }
 
-export interface ConversationPreviewLabel {
+interface ConversationPreviewLabel {
   text: string;
   isDraft: boolean;
 }

@@ -428,7 +428,13 @@ pub async fn load_verified_media_bytes(
                 s,
             )
             .map_err(|_| AppError::new("VERIFICATION_FAILED", "Attachment message failed verification."))?;
-            if envelope.expires_at != row.expires_at {
+            if envelope.expires_at != row.expires_at
+                || !crate::supabase::storage::is_canonical_message_media_path(
+                    conversation_id,
+                    message_id,
+                    obj_path,
+                )
+            {
                 return Err(AppError::new("VERIFICATION_FAILED", "Attachment message failed verification."));
             }
             let att_meta = envelope
@@ -470,6 +476,14 @@ pub async fn load_verified_media_bytes(
                     return Err(AppError::new("NOT_FOUND", "Attachment expired."));
                 }
                 return Ok((entry, desc.attachment.file_name.clone()));
+            }
+            if !crate::supabase::storage::is_canonical_message_media_path(
+                conversation_id,
+                message_id,
+                &desc.media_object_path,
+            ) {
+                state.media_descriptor_cache.remove(conversation_id, message_id);
+                return Err(AppError::new("VERIFICATION_FAILED", "Attachment message failed verification."));
             }
             let epoch_key = ensure_epoch_key(state, conversation_id, desc.epoch).await?;
             let enc_blob = state

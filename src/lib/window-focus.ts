@@ -5,7 +5,7 @@ import type {
   UserProfileDto,
 } from "./types";
 
-export interface FocusTransitionResult {
+interface FocusTransitionResult {
   nextFocused: boolean;
   shouldResetSpoilers: boolean;
 }
@@ -20,7 +20,7 @@ export function nextFocusTransition(
   };
 }
 
-export interface HydratedSessionSetters {
+interface HydratedSessionSetters {
   setUser: (profile: UserProfileDto) => void;
   setContactNicknames: (nicknames: Record<string, string>) => void;
   setQuickSendEmojis: (emojis: Record<string, string>) => void;

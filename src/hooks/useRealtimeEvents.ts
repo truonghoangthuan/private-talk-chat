@@ -61,6 +61,10 @@ interface UseRealtimeEventsOptions {
     conversation_id: string;
     message_ids: string[];
   }) => void;
+  onMessageDeleted?: (payload: {
+    message_id: string;
+    conversation_id: string | null;
+  }) => void;
   onLiveMessageArrived?: (messageId: string) => void;
 }
 
@@ -104,6 +108,7 @@ export function useRealtimeEvents({
   onHistoricalNewMessage,
   onConversationOrganizationUpdated,
   onMessagesExpired,
+  onMessageDeleted,
   onLiveMessageArrived,
 }: UseRealtimeEventsOptions) {
   const countedUnreadIdsRef = useRef<Set<string>>(new Set());
@@ -281,6 +286,9 @@ export function useRealtimeEvents({
       }),
       tauriClient.onMessagesExpired((payload) => {
         onMessagesExpired?.(payload);
+      }),
+      tauriClient.onMessageDeleted((payload) => {
+        onMessageDeleted?.(payload);
       }),
     ]);
 

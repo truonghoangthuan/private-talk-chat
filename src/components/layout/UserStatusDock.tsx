@@ -70,8 +70,13 @@ export function UserStatusDock({
         setStatusOpen(false);
       }
     };
+    const onBlur = () => setStatusOpen(false);
     document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [statusOpen]);
 
   const presenceMeta = getPresenceMeta(myAvailability);

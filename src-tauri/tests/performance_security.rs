@@ -1085,7 +1085,7 @@ async fn us4_media_avatar_arc_single_flight_and_zeroization() {
         width: Some(1280),
         height: Some(720),
     };
-    let obj_path = format!("{}/{}.bin", f.cid, mid_miss);
+    let obj_path = format!("{}/{}.enc", f.cid, mid_miss);
     let sign_priv = f
         .state
         .session

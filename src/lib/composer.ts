@@ -1,64 +1,54 @@
 import type { ComposerSendShortcut } from "./preferences";
 import type { AttachmentKind, PastedAttachmentInput } from "./types";
 
-export const COMPOSER_SOFT_CHAR_LIMIT = 4000;
+const COMPOSER_SOFT_CHAR_LIMIT = 4000;
 
-export interface ComposerCharacterState {
+interface ComposerCharacterState {
   show: boolean;
   remaining: number;
   isNearLimit: boolean;
   isOverLimit: boolean;
 }
 
-export type ComposerEscapeAction =
+type ComposerEscapeAction =
   | "close_emoji_picker"
   | "cancel_reply"
   | "clear_attachment"
   | "none";
 
-export type MessageBubbleEscapeAction = "cancel_edit" | "cancel_remove_confirm" | "none";
-export type AttachmentPreviewKind = "image" | "video" | "file";
+type MessageBubbleEscapeAction = "cancel_edit" | "cancel_remove_confirm" | "none";
+type AttachmentPreviewKind = "image" | "video" | "file";
 
-export const ALLOWED_ATTACHMENT_EXTENSIONS = [
-  "png",
-  "jpg",
-  "jpeg",
-  "webp",
-  "gif",
-  "mp4",
-  "webm",
-] as const;
-
-export const ALLOWED_AVATAR_EXTENSIONS = ["png", "jpg", "jpeg", "webp"] as const;
+const ALLOWED_AVATAR_EXTENSIONS = ["png", "jpg", "jpeg", "webp"] as const;
 
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
-export const ALLOWED_PASTE_IMAGE_MIME_TYPES = [
+const ALLOWED_PASTE_IMAGE_MIME_TYPES = [
   "image/png",
   "image/jpeg",
   "image/webp",
   "image/gif",
 ] as const;
 
-export type PastedImageMimeType = (typeof ALLOWED_PASTE_IMAGE_MIME_TYPES)[number];
+type PastedImageMimeType = (typeof ALLOWED_PASTE_IMAGE_MIME_TYPES)[number];
 
-export interface ClipboardItemLike {
+interface ClipboardItemLike {
   kind: string;
   type: string;
   getAsFile: () => File | null;
 }
 
-export interface ClipboardDataLike {
+interface ClipboardDataLike {
   items?: ArrayLike<ClipboardItemLike>;
   files?: ArrayLike<File>;
   getData?: (format: string) => string;
 }
 
-export type PastedImageExtractionResult =
+type PastedImageExtractionResult =
   | { ok: true; file: File; fileName: string; mimeType: PastedImageMimeType }
   | { ok: false; error: string }
   | null;
 
-export function normalizePasteImageMimeType(mime: string): string {
+function normalizePasteImageMimeType(mime: string): string {
   const normalized = mime.trim().toLowerCase();
   return normalized === "image/jpg" ? "image/jpeg" : normalized;
 }
@@ -126,25 +116,25 @@ export function encodeBytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export type AttachmentValidationResult =
+type AttachmentValidationResult =
   | { ok: true }
   | { ok: false; error: string };
 
-export type AttachmentPathValidationResult =
+type AttachmentPathValidationResult =
   | { ok: true; fileName: string; previewKind: AttachmentPreviewKind }
   | { ok: false; error: string };
 
-export interface KeyboardShortcutEntry {
+interface KeyboardShortcutEntry {
   keys: string;
   description: string;
 }
 
-export interface TextInsertionResult {
+interface TextInsertionResult {
   text: string;
   cursor: number;
 }
 
-export interface MentionTriggerState {
+interface MentionTriggerState {
   query: string;
   start: number;
 }
@@ -154,7 +144,7 @@ export interface EmojiShortcodeTriggerState {
   start: number;
 }
 
-export interface MentionCandidate {
+interface MentionCandidate {
   user_id: string;
   username: string;
   display_name: string;
@@ -203,9 +193,9 @@ export const INLINE_FORMAT_MARKERS = {
   inline_code: "`",
 } as const;
 
-export type ComposerFormatShortcut = keyof typeof INLINE_FORMAT_MARKERS;
+type ComposerFormatShortcut = keyof typeof INLINE_FORMAT_MARKERS;
 
-export interface FormatToggleResult {
+interface FormatToggleResult {
   text: string;
   selectionStart: number;
   selectionEnd: number;
@@ -871,7 +861,7 @@ export function extractFirstHttpUrl(text: string): string | null {
   return null;
 }
 
-export const MAX_REPLY_QUOTE_CHARS = 300;
+const MAX_REPLY_QUOTE_CHARS = 300;
 
 export function sanitizeReplyQuoteText(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -948,7 +938,7 @@ export interface FailedSendRecoveryState {
   errorMessage: string;
 }
 
-export type FailedSendRecoveryResolution =
+type FailedSendRecoveryResolution =
   | { restoreDirect: true; text: string; recovery: null; errorMessage: string }
   | { restoreDirect: false; text: null; recovery: FailedSendRecoveryState; errorMessage: string };
 

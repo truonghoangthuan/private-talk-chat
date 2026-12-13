@@ -62,7 +62,7 @@ const ALICE_MEMBER = {
   user_id: ALICE.id,
   username: ALICE.username,
   display_name: ALICE.display_name,
-  avatar_url: null,
+  avatar_url: null as string | null,
   is_online: true,
   is_host: true,
   joined_at: "2026-01-01T00:00:00.000Z",
