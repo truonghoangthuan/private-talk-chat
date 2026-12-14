@@ -373,29 +373,20 @@ pub fn dpapi_unprotect(_ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, Platfor
     Err(PlatformError::DpapiUnprotectFailed)
 }
 
+fn protect_and_save_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<(), PlatformError> {
+    let json = Zeroizing::new(serde_json::to_vec(value).map_err(|_| PlatformError::IoError)?);
+    let protected = dpapi_protect(&json)?;
+    super::write_bytes_atomically(path, &protected)
+}
+
 pub fn save_session_to_path(
     path: &Path,
     session: &DpapiProtectedSession,
 ) -> Result<(), PlatformError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| PlatformError::IoError)?;
-    }
-    let json = Zeroizing::new(serde_json::to_vec(session).map_err(|_| PlatformError::IoError)?);
-    let protected = dpapi_protect(&json)?;
-    let tmp_name = format!(
-        "{}.tmp.{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("session.dpapi"),
-        Uuid::new_v4()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, &protected).map_err(|_| PlatformError::IoError)?;
-    if let Err(err) = super::atomic_replace_file(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    protect_and_save_json(path, session)
 }
 
 pub fn load_session_from_path(
@@ -436,25 +427,7 @@ pub fn save_contact_nicknames(
     payload: &DpapiProtectedNicknames,
 ) -> Result<(), PlatformError> {
     let path = contact_nicknames_path(session_path, payload.user_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| PlatformError::IoError)?;
-    }
-    let json = Zeroizing::new(serde_json::to_vec(payload).map_err(|_| PlatformError::IoError)?);
-    let protected = dpapi_protect(&json)?;
-    let tmp_name = format!(
-        "{}.tmp.{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("nicknames.dpapi"),
-        Uuid::new_v4()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, &protected).map_err(|_| PlatformError::IoError)?;
-    if let Err(err) = super::atomic_replace_file(&tmp_path, &path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    protect_and_save_json(&path, payload)
 }
 
 pub fn load_contact_nicknames(
@@ -487,25 +460,7 @@ pub fn save_emoji_prefs(
     payload: &DpapiProtectedEmojiPreferences,
 ) -> Result<(), PlatformError> {
     let path = emoji_prefs_path(session_path, payload.user_id);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| PlatformError::IoError)?;
-    }
-    let json = Zeroizing::new(serde_json::to_vec(payload).map_err(|_| PlatformError::IoError)?);
-    let protected = dpapi_protect(&json)?;
-    let tmp_name = format!(
-        "{}.tmp.{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("emoji-prefs.dpapi"),
-        Uuid::new_v4()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, &protected).map_err(|_| PlatformError::IoError)?;
-    if let Err(err) = super::atomic_replace_file(&tmp_path, &path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    protect_and_save_json(&path, payload)
 }
 
 pub fn load_emoji_prefs(

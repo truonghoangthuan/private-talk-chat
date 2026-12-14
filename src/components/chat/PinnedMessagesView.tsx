@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { ArrowUpRight, Pin, PinOff, Search } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Download, FileText, Pin, PinOff, Search } from "lucide-react";
 import type { PinnedMessageDto } from "../../lib/types";
 import { resolveUserDisplayName } from "../../lib/conversations";
-import { formatPinnedTimestamp } from "../../lib/formatting";
+import { formatFileSize, formatPinnedTimestamp } from "../../lib/formatting";
+import { getPinnedMessageBlockReason } from "../../lib/timeline";
+import { tauriClient } from "../../lib/tauri-client";
 import { filterPinnedMessages } from "../../lib/ui-polish";
 import { MediaViewer } from "./MediaViewer";
 import { FormattedMessageText } from "./FormattedMessageText";
@@ -74,6 +76,7 @@ export function PinnedMessagesView({
       {filteredMessages.map((entry) => {
         const { message } = entry;
         const sentAt = formatPinnedTimestamp(message.created_at, use24Hour);
+        const blockReason = getPinnedMessageBlockReason(entry);
 
         return (
           <div
@@ -90,7 +93,7 @@ export function PinnedMessagesView({
                   )}
                 </span>
                 <span className="text-[var(--text-muted)] tabular-nums">{sentAt}</span>
-                {message.is_edited && (
+                {!blockReason && message.is_edited && (
                   <span className="italic text-[var(--text-muted)]">Edited</span>
                 )}
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)]/10 text-[var(--accent-text)] font-medium">
@@ -107,14 +110,16 @@ export function PinnedMessagesView({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onJumpToMessage(entry.message_id)}
-                  className="ui-btn-secondary !min-h-7 gap-1 px-2.5 py-1 text-xs hover:border-[var(--accent-primary)]/50"
-                >
-                  Jump to message
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
+                {!blockReason && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToMessage(entry.message_id)}
+                    className="ui-btn-secondary !min-h-7 gap-1 px-2.5 py-1 text-xs hover:border-[var(--accent-primary)]/50"
+                  >
+                    Jump to message
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void onUnpinMessage(entry.message_id)}
@@ -127,24 +132,70 @@ export function PinnedMessagesView({
               </div>
             </div>
 
-            {message.text && (
-              <div className="text-sm leading-relaxed text-[var(--text-primary)]">
-                <FormattedMessageText
-                  text={message.text}
-                  isOwn={false}
-                  spoilerResetVersion={spoilerResetVersion}
-                />
+            {blockReason ? (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-xl border border-[var(--status-alert)]/30 bg-[var(--status-alert)]/10 px-3 py-2 text-xs text-[var(--status-alert-text)]"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {blockReason === "removed"
+                    ? "Message removed — pinned content hidden."
+                    : blockReason === "expired"
+                      ? "Disappearing message expired — content hidden."
+                      : "Verification failed — pinned content blocked."}
+                </span>
               </div>
-            )}
+            ) : (
+              <>
+                {message.text && (
+                  <div className="text-sm leading-relaxed text-[var(--text-primary)]">
+                    <FormattedMessageText
+                      text={message.text}
+                      isOwn={false}
+                      spoilerResetVersion={spoilerResetVersion}
+                    />
+                  </div>
+                )}
 
-            {message.attachment && (
-              <MediaViewer
-                conversationId={message.conversation_id}
-                messageId={message.id}
-                attachment={message.attachment}
-                isOwn={message.sender_id === currentUserId}
-                spoilerResetVersion={spoilerResetVersion}
-              />
+                {message.attachment &&
+                  (message.attachment.kind === "file" ? (
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)]/70 px-3 py-2.5 text-xs">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <FileText className="w-4 h-4 shrink-0 text-[var(--accent-text)]" />
+                        <div className="min-w-0">
+                          <div className="font-medium text-[var(--text-primary)] truncate">
+                            {message.attachment.file_name}
+                          </div>
+                          <div className="text-[var(--text-muted)] tabular-nums">
+                            {formatFileSize(message.attachment.size_bytes)}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void tauriClient.messageSaveAttachment(
+                            message.conversation_id,
+                            message.id
+                          )
+                        }
+                        className="ui-btn-secondary !min-h-7 gap-1 px-2.5 py-1 text-xs shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Save
+                      </button>
+                    </div>
+                  ) : (
+                    <MediaViewer
+                      conversationId={message.conversation_id}
+                      messageId={message.id}
+                      attachment={message.attachment}
+                      isOwn={message.sender_id === currentUserId}
+                      spoilerResetVersion={spoilerResetVersion}
+                    />
+                  ))}
+              </>
             )}
           </div>
         );

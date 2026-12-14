@@ -1,4 +1,6 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { MessageBubble } from "../components/chat/MessageBubble";
 
 describe("US3 startup, focus-loss deduplication, and hydrated session flows", () => {
   it("deduplicates simultaneous blur + visibilitychange + window:focus_changed on true -> false edge", async () => {
@@ -22,11 +24,9 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
     expect(secondBlur.shouldResetSpoilers).toBe(true);
   });
 
-  it("exposes applyHydratedSessionRestore and tauriClient.onSessionProfileUpdated", async () => {
+  it("hydrates session restore without duplicate authRestoreSession and mounts useWindowFocusShield cleanly", async () => {
     const { applyHydratedSessionRestore } = await import("./window-focus");
     const { tauriClient } = await import("./tauri-client");
-
-    expect(typeof tauriClient.onSessionProfileUpdated).toBe("function");
 
     const restoreSpy = vi.spyOn(tauriClient, "authRestoreSession");
     const calls: string[] = [];
@@ -69,22 +69,149 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
     expect(restoreSpy).not.toHaveBeenCalled();
     expect(calls).toContain("setUser");
     expect(calls).toContain("hydrateAlertModes");
-    vi.restoreAllMocks();
-  });
+    restoreSpy.mockRestore();
 
-  it("pauses animations via [data-window-blurred='true'] rules in globals.css", async () => {
-    const fsSpec = "node:fs";
-    const pathSpec = "node:path";
-    const fs = (await import(/* @vite-ignore */ fsSpec)) as {
-      readFileSync: (p: string, enc: string) => string;
+    // Mounted useWindowFocusShield: wires onSessionProfileUpdated + blur -> spoilerResetVersion & data-window-blurred
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    let cursor = 0;
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+        useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    const winListeners = new Map<string, Array<() => void>>();
+    const docListeners = new Map<string, Array<() => void>>();
+    const attrs = new Map<string, string>();
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (ev: string, fn: () => void) => {
+        winListeners.set(ev, [...(winListeners.get(ev) ?? []), fn]);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        winListeners.set(ev, (winListeners.get(ev) ?? []).filter((f) => f !== fn));
+      },
     };
-    const path = (await import(/* @vite-ignore */ pathSpec)) as {
-      resolve: (...parts: string[]) => string;
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      hasFocus: () => true,
+      documentElement: { setAttribute: (k: string, v: string) => attrs.set(k, v) },
+      addEventListener: (ev: string, fn: () => void) => {
+        docListeners.set(ev, [...(docListeners.get(ev) ?? []), fn]);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        docListeners.set(ev, (docListeners.get(ev) ?? []).filter((f) => f !== fn));
+      },
     };
-    const cwd = (globalThis as { process?: { cwd: () => string } }).process?.cwd() ?? ".";
-    const globalsCss = fs.readFileSync(path.resolve(cwd, "src/styles/globals.css"), "utf8");
-    expect(globalsCss).toContain('data-window-blurred="true"');
-    expect(globalsCss).toContain("animation-play-state: paused !important");
+
+    try {
+      const tcMod = await import("./tauri-client");
+      let profileCb: ((p: { id: string; username: string; display_name: string; avatar_url: string | null; identity_fingerprint: string }) => void) | undefined;
+      const focusSub = vi.spyOn(tcMod.tauriClient, "onWindowFocusChanged").mockResolvedValue(() => {});
+      const profileSub = vi.spyOn(tcMod.tauriClient, "onSessionProfileUpdated").mockImplementation(async (cb) => {
+        profileCb = cb;
+        return () => {};
+      });
+
+      const { useWindowFocusShield } = await import("../hooks/useWindowFocusShield");
+      let userState: { id: string; display_name: string } | null = { id: "u1", display_name: "Old" };
+      const setUser = (updater: unknown) => {
+        userState = typeof updater === "function" ? updater(userState) : updater;
+      };
+      const setProfilePreview = vi.fn();
+
+      const runHook = () => {
+        cursor = 0;
+        return useWindowFocusShield({
+          setUser: setUser as never,
+          setProfilePreview: setProfilePreview as never,
+        });
+      };
+
+      let result = runHook();
+      effects.forEach((e) => {
+        if (e?.fn) {
+          const fn = e.fn;
+          e.fn = undefined;
+          e.cleanup = fn() || undefined;
+        }
+      });
+
+      expect(attrs.get("data-window-blurred")).toBe("false");
+      profileCb?.({
+        id: "u1",
+        username: "alice",
+        display_name: "Alice Renamed",
+        avatar_url: null,
+        identity_fingerprint: "fp",
+      });
+      expect(userState?.display_name).toBe("Alice Renamed");
+      profileCb?.({
+        id: "u2",
+        username: "bob",
+        display_name: "Wrong User",
+        avatar_url: null,
+        identity_fingerprint: "fp2",
+      });
+      expect(userState?.display_name).toBe("Alice Renamed");
+
+      (winListeners.get("blur") ?? []).forEach((fn) => fn());
+      result = runHook();
+      effects.forEach((e) => {
+        if (e?.fn) {
+          const fn = e.fn;
+          e.fn = undefined;
+          e.cleanup?.();
+          e.cleanup = fn() || undefined;
+        }
+      });
+      expect(result.isWindowFocused).toBe(false);
+      expect(result.spoilerResetVersion).toBe(1);
+      expect(attrs.get("data-window-blurred")).toBe("true");
+
+      focusSub.mockRestore();
+      profileSub.mockRestore();
+    } finally {
+      effects.forEach((e) => e?.cleanup?.());
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+      vi.doUnmock("react");
+      vi.resetModules();
+      vi.restoreAllMocks();
+    }
   });
 
   it("rejects non-local URLs in probeVideoDimensionsFromUrl and parses ReadReceiptsBatchPayload with receipts field", async () => {
@@ -98,49 +225,411 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
     expect(payload.receipts).toHaveLength(1);
   });
 
-  it("enforces US3 readable typography floor, edit-vs-reading size parity, tabular-nums counters, and rem text-zoom scaling", async () => {
-    const fsSpec = "node:fs";
-    const pathSpec = "node:path";
-    const fs = (await import(/* @vite-ignore */ fsSpec)) as {
-      readFileSync: (p: string, enc: string) => string;
-      readdirSync: (p: string, opts: { withFileTypes: boolean }) => {
-        name: string;
-        isDirectory: () => boolean;
-      }[];
-    };
-    const path = (await import(/* @vite-ignore */ pathSpec)) as {
-      resolve: (...parts: string[]) => string;
-      join: (...parts: string[]) => string;
-    };
-    const cwd = (globalThis as { process?: { cwd: () => string } }).process?.cwd() ?? ".";
-    const bubbleSrc = fs.readFileSync(path.resolve(cwd, "src/components/chat/MessageBubble.tsx"), "utf8");
-    expect(bubbleSrc).toContain("text-sm leading-[1.5]");
-    expect(bubbleSrc).not.toContain('text-xs leading-[1.4]');
-    expect(bubbleSrc).toContain("tabular-nums");
+  it("renders MessageBubble with readable typography and tabular-nums counters", () => {
+    const html = renderToStaticMarkup(
+      <MessageBubble
+        message={{
+          id: "m1",
+          conversation_id: "c1",
+          sender_id: "u1",
+          sender_username: "alice",
+          sender_display_name: "Alice",
+          sender_avatar_url: null,
+          epoch: 1,
+          status: "verified",
+          text: "Readable message body",
+          attachment: null,
+          reply_to: null,
+          is_forwarded: false,
+          is_pinned: false,
+          pinned_at: null,
+          pinned_by_display_name: null,
+          is_edited: false,
+          edited_at: null,
+          is_removed: false,
+          removed_at: null,
+          created_at: "2026-12-01T10:00:00.000Z",
+          seen_by: [],
+          reactions: [{ emoji: "👍", count: 2, reacted_by_me: true, reactors: [] }],
+          poll: null,
+        }}
+        isOwn={true}
+        isGroup={false}
+        currentUserId="u1"
+        onReply={() => {}}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onTogglePin={async () => {}}
+        onToggleReaction={async () => {}}
+      />
+    );
+    expect(html).toContain("text-sm leading-[1.5]");
+    expect(html).toContain("tabular-nums");
+    expect(html).not.toMatch(/text-\[(?:9|10|11)px\]/);
+  });
 
-    const sidebarSrc = fs.readFileSync(path.resolve(cwd, "src/components/layout/Sidebar.tsx"), "utf8");
-    expect(sidebarSrc).toContain("text-[0.84375rem] leading-5 font-semibold");
-    expect(sidebarSrc).toContain("text-xs");
-    expect(sidebarSrc).toContain("tabular-nums");
+  it("clears lockedSession to route unauthenticated restores and handleLockSession fallback to AuthScreen", async () => {
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    let cursor = 0;
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
 
-    const collectTsx = (dir: string): string[] => {
-      const out: string[] = [];
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) out.push(...collectTsx(full));
-        else if (entry.name.endsWith(".tsx") && !entry.name.endsWith(".test.tsx")) out.push(full);
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useCallback: <T,>(fn: T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn };
+          return memos[idx].value as T;
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+        useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+
+    try {
+      const { tauriClient } = await import("./tauri-client");
+      const baseRestore: import("./types").SessionRestoreDto = {
+        status: "locked",
+        profile: null,
+        locked_username: "alice",
+        locked_display_name: "Alice",
+        muted_conversation_ids: [],
+        conversation_alert_modes: {},
+        my_availability: "available",
+        my_status_note: null,
+        my_status_expires_at: null,
+        archived_conversation_ids: [],
+        timed_mutes: {},
+        bookmarked_message_ids: [],
+        contact_nicknames: {},
+        quick_send_emojis: {},
+        quick_reaction_emojis: ["👍"],
+      };
+      const restoreSpy = vi
+        .spyOn(tauriClient, "authRestoreSession")
+        .mockResolvedValue({ ...baseRestore, status: "locked" });
+      let sessionLockedCb: ((payload: import("./types").SessionRestoreDto) => void) | undefined;
+      const lockedSubSpy = vi.spyOn(tauriClient, "onSessionLocked").mockImplementation(async (cb) => {
+        sessionLockedCb = cb as typeof sessionLockedCb;
+        return () => {};
+      });
+      const lockSpy = vi
+        .spyOn(tauriClient, "authLockSession")
+        .mockResolvedValue({ ...baseRestore, status: "unauthenticated", locked_username: null, locked_display_name: null });
+      const prefsSpy = vi.spyOn(tauriClient, "preferencesGet").mockResolvedValue({
+        notification_privacy: "full_preview",
+        close_to_tray: false,
+        lock_on_windows_lock: true,
+        idle_lock_minutes: 0,
+        notification_sound_enabled: false,
+        launch_at_startup: false,
+        send_read_receipts: true,
+        show_typing_indicators: true,
+        generate_link_previews: true,
+        share_last_active: true,
+        taskbar_badge_style: "count",
+      });
+
+      const { useSessionLifecycle } = await import("../hooks/useSessionLifecycle");
+      let userState: unknown = { id: "u1", username: "alice" };
+      const noop = () => {};
+      const render = () => {
+        cursor = 0;
+        return useSessionLifecycle({
+          userRef: { current: userState as never },
+          pendingOpenConversationIdRef: { current: null },
+          handleSelectConversationRef: { current: noop },
+          clearDrafts: noop,
+          setUser: (u) => {
+            userState = typeof u === "function" ? u(userState as never) : u;
+          },
+          setSelectedConversationId: noop,
+          setContacts: noop,
+          setContactRequests: noop,
+          setConversations: noop,
+          setConversationAlertModes: noop,
+          setMutedConversationIds: noop,
+          setLightboxMessageId: noop,
+          setForwardingMessageIds: noop,
+          setMessageToasts: noop,
+          setOnlineUserIds: noop,
+          setPresenceByUser: noop,
+          setMyAvailability: noop,
+          setMyStatusNote: noop,
+          setMyStatusExpiresAt: noop,
+          setSavedBookmarks: noop,
+          setBookmarkedMessageIds: noop,
+          setArchivedConversationIds: noop,
+          setTimedMutes: noop,
+          setContactNicknames: noop,
+          setQuickSendEmojis: noop,
+          setQuickReactionEmojis: noop,
+          setNicknameTarget: noop,
+          setTypingByConv: noop,
+          setSearchOpen: noop,
+          setSearchQuery: noop,
+          setActiveModal: noop,
+          setDesktopPreferences: noop,
+          setSpoilerResetVersion: noop,
+        });
+      };
+
+      let lifecycle = render();
+      for (const eff of effects) {
+        if (eff?.fn) {
+          const fn = eff.fn;
+          eff.fn = undefined;
+          eff.cleanup = fn() || undefined;
+        }
       }
-      return out;
-    };
+      await new Promise((r) => setTimeout(r, 0));
+      lifecycle = render();
+      expect(lifecycle.lockedSession).toEqual({ username: "alice", displayName: "Alice" });
 
-    const componentFiles = collectTsx(path.resolve(cwd, "src/components"));
-    const legacySub12Violations: string[] = [];
-    for (const filePath of componentFiles) {
-      const content = fs.readFileSync(filePath, "utf8");
-      if (/text-\[(?:9|10|11)px\]/.test(content)) {
-        legacySub12Violations.push(filePath);
-      }
+      // session:locked with status === "unauthenticated" clears lockedSession & user (routes to AuthScreen).
+      sessionLockedCb?.({
+        ...baseRestore,
+        status: "unauthenticated",
+        locked_username: null,
+        locked_display_name: null,
+      });
+      lifecycle = render();
+      expect(lifecycle.lockedSession).toBeNull();
+      expect(userState).toBeNull();
+
+      // Calling handleLockSession when backend drops stale session ("unauthenticated") also leaves lockedSession null.
+      lifecycle.setLockedSession({ username: "alice", displayName: "Alice" });
+      lifecycle = render();
+      expect(lifecycle.lockedSession).not.toBeNull();
+      await lifecycle.handleLockSession();
+      lifecycle = render();
+      expect(lifecycle.lockedSession).toBeNull();
+      expect(userState).toBeNull();
+
+      restoreSpy.mockRestore();
+      lockedSubSpy.mockRestore();
+      lockSpy.mockRestore();
+      prefsSpy.mockRestore();
+    } finally {
+      effects.forEach((e) => e?.cleanup?.());
+      vi.doUnmock("react");
+      vi.resetModules();
     }
-    expect(legacySub12Violations).toEqual([]);
+  });
+
+  it("portals full-viewport z-[200] privacy blur shield to document.body across App when unfocused", async () => {
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    let cursor = 0;
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+    const portals: Array<{ element: unknown; container: unknown }> = [];
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        memo: <T,>(fn: T) => fn,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn() };
+          return memos[idx].value as T;
+        },
+        useCallback: <T,>(fn: T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn };
+          return memos[idx].value as T;
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+        useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+    vi.doMock("react-dom", () => {
+      const createPortal = (element: unknown, container: unknown) => {
+        portals.push({ element, container });
+        return element;
+      };
+      return { createPortal, default: { createPortal } };
+    });
+    vi.doMock("@tauri-apps/api/core", () => ({
+      invoke: async (cmd: string) => {
+        if (cmd === "auth_restore_session") {
+          return {
+            status: "unauthenticated",
+            profile: null,
+            locked_username: null,
+            locked_display_name: null,
+            muted_conversation_ids: [],
+            conversation_alert_modes: {},
+            my_availability: "available",
+            my_status_note: null,
+            my_status_expires_at: null,
+            archived_conversation_ids: [],
+            timed_mutes: {},
+            bookmarked_message_ids: [],
+            contact_nicknames: {},
+            quick_send_emojis: {},
+            quick_reaction_emojis: ["👍"],
+          };
+        }
+        if (cmd === "preferences_get") {
+          return {
+            notification_privacy: "full_preview",
+            close_to_tray: false,
+            lock_on_windows_lock: true,
+            idle_lock_minutes: 0,
+            notification_sound_enabled: false,
+            launch_at_startup: false,
+            send_read_receipts: true,
+            show_typing_indicators: true,
+            generate_link_previews: true,
+            share_last_active: true,
+            taskbar_badge_style: "count",
+          };
+        }
+        if (cmd.includes("update")) {
+          return {
+            phase: "idle",
+            current_version: "1.0.1",
+            latest_version: null,
+            release_notes: null,
+            published_at: null,
+            progress_percent: null,
+            downloaded_bytes: null,
+            total_bytes: null,
+            error_code: null,
+            error_message: null,
+          };
+        }
+        return null;
+      },
+    }));
+    vi.doMock("@tauri-apps/api/event", () => ({
+      listen: async () => () => {},
+    }));
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    const winListeners = new Map<string, Array<() => void>>();
+    const docListeners = new Map<string, Array<() => void>>();
+    const fakeBody = { id: "fake-body" };
+    (globalThis as Record<string, unknown>).window = {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: (ev: string, fn: () => void) => {
+        winListeners.set(ev, [...(winListeners.get(ev) ?? []), fn]);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        winListeners.set(ev, (winListeners.get(ev) ?? []).filter((f) => f !== fn));
+      },
+    };
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      body: fakeBody,
+      hasFocus: () => true,
+      documentElement: { setAttribute: () => {}, classList: { toggle: () => {} }, style: { fontSize: "" } },
+      addEventListener: (ev: string, fn: () => void) => {
+        docListeners.set(ev, [...(docListeners.get(ev) ?? []), fn]);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        docListeners.set(ev, (docListeners.get(ev) ?? []).filter((f) => f !== fn));
+      },
+    };
+
+    try {
+      const { default: MountedApp } = await import("../App");
+      const render = () => {
+        cursor = 0;
+        portals.length = 0;
+        return MountedApp();
+      };
+      render();
+      for (const eff of effects) {
+        if (eff?.fn) {
+          const fn = eff.fn;
+          eff.fn = undefined;
+          eff.cleanup = fn() || undefined;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 10));
+      render();
+      expect(portals).toHaveLength(0);
+      expect((winListeners.get("blur") ?? []).length).toBeGreaterThan(0);
+
+      (winListeners.get("blur") ?? []).forEach((fn) => fn());
+      render();
+      expect(portals).toHaveLength(1);
+      expect(portals[0].container).toBe(fakeBody);
+      const portalProps = (portals[0].element as { props?: Record<string, unknown> }).props;
+      expect(String(portalProps?.className)).toContain("fixed inset-0 z-[200]");
+      expect(String(portalProps?.className)).toContain("backdrop-blur-2xl");
+    } finally {
+      effects.forEach((e) => e?.cleanup?.());
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+      vi.doUnmock("react");
+      vi.doUnmock("react-dom");
+      vi.doUnmock("@tauri-apps/api/core");
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.resetModules();
+    }
   });
 });

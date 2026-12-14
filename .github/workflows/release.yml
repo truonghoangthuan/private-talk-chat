@@ -26,7 +26,7 @@ jobs:
         id: meta
         shell: pwsh
         run: |
-          $rawTag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $rawTag = if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
           if ($rawTag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
             throw "Invalid release tag '$rawTag'. Expected strict vMAJOR.MINOR.PATCH."
           }
@@ -40,9 +40,6 @@ jobs:
             throw "Version mismatch: tag=$ver package.json=$pkg tauri.conf.json=$tauriConf Cargo.toml=$cargoToml"
           }
 
-          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_TALK_UPDATER_SIGNING_KEY)) {
-            throw "Missing required repository secret PRIVATE_TALK_UPDATER_SIGNING_KEY."
-          }
           if ([string]::IsNullOrWhiteSpace($env:PRIVATE_TALK_UPDATER_PUBKEY)) {
             throw "Missing required repository variable PRIVATE_TALK_UPDATER_PUBKEY."
           }
@@ -53,7 +50,9 @@ jobs:
           "tag=$rawTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
         env:
-          PRIVATE_TALK_UPDATER_SIGNING_KEY: ${{ secrets.PRIVATE_TALK_UPDATER_SIGNING_KEY }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
           PRIVATE_TALK_UPDATER_PUBKEY: ${{ vars.PRIVATE_TALK_UPDATER_PUBKEY }}
           PRIVATE_TALK_SUPABASE_URL: ${{ vars.PRIVATE_TALK_SUPABASE_URL }}
           PRIVATE_TALK_SUPABASE_ANON_KEY: ${{ vars.PRIVATE_TALK_SUPABASE_ANON_KEY }}
@@ -86,6 +85,9 @@ jobs:
       - name: Frontend TypeScript & Vite build gate
         run: npm run build
 
+      - name: Frontend unit & behavioral test gate
+        run: npm test
+
       - name: Rust security & unit test gate
         run: cargo test --manifest-path src-tauri/Cargo.toml
         env:
@@ -104,8 +106,12 @@ jobs:
         id: sign
         shell: pwsh
         run: |
-          $ver = "${{ steps.meta.outputs.version }}"
-          $tag = "${{ steps.meta.outputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_TALK_UPDATER_SIGNING_KEY)) {
+            throw "Missing required repository secret PRIVATE_TALK_UPDATER_SIGNING_KEY."
+          }
+          $ver = $env:RELEASE_VERSION
+          $tag = $env:RELEASE_TAG
+          $repo = $env:GITHUB_REPOSITORY
           $nsisDir = "src-tauri/target/release/bundle/nsis"
           $installer = Get-ChildItem -Path $nsisDir -Filter "*_${ver}_x64-setup.exe" | Select-Object -First 1
           if (-not $installer) {
@@ -117,7 +123,7 @@ jobs:
           $stagedExe = Join-Path "release-assets" $targetName
           Copy-Item -Path $installer.FullName -Destination $stagedExe -Force
 
-          $downloadUrl = "https://github.com/${{ github.repository }}/releases/download/${tag}/${targetName}"
+          $downloadUrl = "https://github.com/${repo}/releases/download/${tag}/${targetName}"
           $notes = "Private Talk ${tag} stable Windows desktop release."
 
           cargo run --manifest-path src-tauri/Cargo.toml --bin sign_release -- `
@@ -127,6 +133,9 @@ jobs:
             --notes $notes `
             --out-dir release-assets
         env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           PRIVATE_TALK_UPDATER_SIGNING_KEY: ${{ secrets.PRIVATE_TALK_UPDATER_SIGNING_KEY }}
           PRIVATE_TALK_UPDATER_PUBKEY: ${{ vars.PRIVATE_TALK_UPDATER_PUBKEY }}
 

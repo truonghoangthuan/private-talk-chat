@@ -293,6 +293,9 @@ async fn load_verified_group_poll(
     if msg.conversation_id != cid || msg.is_removed {
         return Err(AppError::new("NOT_FOUND", "Poll message not found"));
     }
+    if super::is_message_expired(msg.expires_at, Utc::now()) {
+        return Err(AppError::new("MESSAGE_EXPIRED", "Poll message has expired."));
+    }
 
     let (Some(ct), Some(n), Some(s)) = (&msg.ciphertext, &msg.nonce, &msg.signature) else {
         return Err(AppError::new("VERIFICATION_FAILED", "Poll integrity check failed"));
@@ -308,6 +311,9 @@ async fn load_verified_group_poll(
         .map_err(|_| AppError::new("VERIFICATION_FAILED", "Invalid sender key"))?;
     let env = verify_and_decrypt_message(cid, mid, msg.epoch, &epoch_key, &sender_pub, n, ct, s)
         .map_err(|_| AppError::new("VERIFICATION_FAILED", "Poll failed integrity verification"))?;
+    if env.expires_at != msg.expires_at {
+        return Err(AppError::new("VERIFICATION_FAILED", "Poll failed integrity verification"));
+    }
     let poll_def = env
         .poll
         .ok_or_else(|| AppError::new("INVALID_STATE", "Target message is not a poll"))?;

@@ -3,7 +3,7 @@ import type { ReactionReactorDto } from "./types";
 
 // Keep curated reaction emojis decoupled from `emoji-catalog.ts` metadata so
 // search keywords/names stay inside the lazy emoji picker chunk.
-export const CURATED_REACTION_EMOJIS: readonly string[] =
+const CURATED_REACTION_EMOJIS: readonly string[] =
   "👍 👎 ❤️ 😂 😮 😢 😡 🎉 🔥 👀 🙏 ✨ 💯 🚀 👏 🤔 🫡 ✅ ❓ 💙 😀 😃 😄 😁 😅 🤣 😊 😇 🙂 😉 😍 🥰 😘 😋 😜 🤪 🤨 🧐 🤓 😎 🥳 😏 😒 😞 😔 😟 😕 🥺 😭 😤 🤯 😳 🥵 🥶 😱 😨 😴 🤤 🤢 🤮 🤧 😷 🤒 🤠 🤡 👌 🤌 🤏 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ 👋 🤚 🖐️ ✋ 🖖 🤝 💪 🫶 🙌 👐 🤲 ✍️ 🧡 💛 💚 💜 🖤 🤍 🤎 💔 ❤️‍🔥 💕 💞 💓 💗 💖 💘 💝 💟 ❗ ‼️ ⁉️ ❎ ❌ ⭕ 🚫 ⚠️ 🔔 🔕 💬 💭 🗯️ 🎊 🎈 🎁 🎂 🍰 🥂 🍾 🍻 🏆 🥇 🥈 🥉 🏅 🎖️ 🎗️ 🎫 🎭 🎨 🎬 🎤 🎧 🎵 🎶 🎸 🥁 💻 🖥️ ⌨️ 🖱️ 📱 ☎️ 📧 📨 📩 📝 📋 📌 📍 📎 🔒 🔓 🔑 🔐 🛡️ ⚙️ 🔧 🔨 🛠️ 🧪 🔬 📊 📈 📉 🗂️ 📁 💡 🔦 🕯️ 📚 📖 🔖 🏷️ 💰 💳 💎 ⚖️ ⏱️ ⏰ ⏳ 📅 🗓️ 🗑️ 📦 📫 ✏️ 🖊️ 🔍 🔎 🧲 💣 🧨 🪄 🎯 🎲 🧩 🌟 ⭐ 🌙 ☀️ ⛅ ⛈️ 🌈 ❄️ 💧 🌊 ⚡ 🌪️ 🌸 🌺 🌻 🌹 🌷 🌱 🌲 🍀 🍁 🍂 🐾 🦋 🐝 ☕ 🍵 🧋 🍺 🍷 🍕 🍔 🍟 🌮 🍣 🍜 🍩 🍪 🍫 🍎 🍓 🥑 🍋 🌶️ 🚗 🚕 ✈️ 🛸 🚂 🚢 🚲 🏠 🏢 🌍 🗺️".split(
     " "
   );
@@ -17,11 +17,9 @@ export const DEFAULT_QUICK_REACTION_EMOJIS = [
   "🔥",
 ] as const;
 
-export const QUICK_REACTION_EMOJIS = DEFAULT_QUICK_REACTION_EMOJIS;
-
 const CATALOG_SET = new Set<string>(CURATED_REACTION_EMOJIS);
 
-export function isCuratedReactionEmoji(emoji: string): boolean {
+function isCuratedReactionEmoji(emoji: string): boolean {
   return CATALOG_SET.has(emoji);
 }
 

@@ -228,6 +228,9 @@ pub fn wrap_epoch_key_for_recipient(
 
     let recipient_pub = X25519PublicKey::from(*recipient_x25519_pub);
     let shared_secret = eph_secret.diffie_hellman(&recipient_pub);
+    if !shared_secret.was_contributory() {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let hk = Hkdf::<Sha256>::new(Some(&eph_pub), shared_secret.as_bytes());
     let mut wrap_aead_key = Zeroizing::new([0u8; 32]);
@@ -307,6 +310,9 @@ pub fn unwrap_epoch_key_for_recipient(
     let recipient_secret = X25519StaticSecret::from(*recipient_x25519_priv);
     let eph_pub = X25519PublicKey::from(bundle.ephemeral_pub_key);
     let shared_secret = recipient_secret.diffie_hellman(&eph_pub);
+    if !shared_secret.was_contributory() {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let hk = Hkdf::<Sha256>::new(Some(&bundle.ephemeral_pub_key), shared_secret.as_bytes());
     let mut wrap_aead_key = Zeroizing::new([0u8; 32]);

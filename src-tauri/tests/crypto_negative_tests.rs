@@ -378,3 +378,105 @@ fn authentic_identity_and_channel_fingerprints_are_deterministic_and_key_sensiti
     assert_ne!(ch1, ch_key2);
     assert_ne!(ch1, ch_other_conv);
 }
+
+#[test]
+fn group_epoch_key_wrap_and_unwrap_reject_all_zero_and_low_order_x25519_keys() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use private_talk_lib::crypto::keys::{
+        unwrap_epoch_key_for_recipient, wrap_epoch_key_for_recipient, WrappedEpochKeyBundle,
+    };
+    use private_talk_lib::crypto::CryptoError;
+
+    let distributor = IdentityKeyPair::generate();
+    let recipient = IdentityKeyPair::generate();
+    let distributor_id = Uuid::new_v4();
+    let recipient_id = Uuid::new_v4();
+    let conv_id = Uuid::new_v4();
+    let epoch = 1i32;
+    let epoch_key = generate_epoch_key();
+
+    // All-zero and RFC 7748 low-order X25519 points
+    let low_order_points: [[u8; 32]; 3] = [
+        [0u8; 32],
+        {
+            let mut p = [0u8; 32];
+            p[0] = 1;
+            p
+        },
+        [
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
+        ],
+    ];
+
+    let signing_key = SigningKey::from_bytes(&distributor.ed25519_private);
+    for bad_pub in low_order_points {
+        let wrap_res = wrap_epoch_key_for_recipient(
+            conv_id,
+            epoch,
+            &epoch_key,
+            recipient_id,
+            &bad_pub,
+            distributor_id,
+            &distributor.ed25519_private,
+        );
+        assert!(matches!(wrap_res, Err(CryptoError::VerificationFailed)));
+
+        use chacha20poly1305::{aead::{Aead, Payload}, ChaCha20Poly1305, KeyInit, Nonce};
+        use hkdf::Hkdf;
+        use sha2::Sha256;
+
+        let nonce = [7u8; 12];
+        // Encrypt a valid epoch_key under the all-zero ECDH secret so Ed25519 + AEAD would pass
+        // if was_contributory() were omitted.
+        let hk = Hkdf::<Sha256>::new(Some(&bad_pub), &[0u8; 32]);
+        let mut wrap_aead_key = [0u8; 32];
+        hk.expand(b"privatetalk-epoch-wrap-v1", &mut wrap_aead_key)
+            .expect("hkdf expand");
+        let mut aad = Vec::with_capacity(36);
+        aad.extend_from_slice(conv_id.as_bytes());
+        aad.extend_from_slice(&epoch.to_be_bytes());
+        aad.extend_from_slice(recipient_id.as_bytes());
+        let cipher = ChaCha20Poly1305::new_from_slice(&wrap_aead_key).expect("cipher");
+        let ct = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &*epoch_key,
+                    aad: &aad,
+                },
+            )
+            .expect("encrypt");
+        let mut wrapped_key = [0u8; 48];
+        wrapped_key.copy_from_slice(&ct);
+
+        let mut sig_payload = Vec::new();
+        sig_payload.extend_from_slice(b"privatetalk-epoch-key-v1");
+        sig_payload.extend_from_slice(conv_id.as_bytes());
+        sig_payload.extend_from_slice(&epoch.to_be_bytes());
+        sig_payload.extend_from_slice(recipient_id.as_bytes());
+        sig_payload.extend_from_slice(distributor_id.as_bytes());
+        sig_payload.extend_from_slice(&bad_pub);
+        sig_payload.extend_from_slice(&nonce);
+        sig_payload.extend_from_slice(&wrapped_key);
+        let signature = signing_key.sign(&sig_payload).to_bytes();
+
+        let bundle = WrappedEpochKeyBundle {
+            ephemeral_pub_key: bad_pub,
+            nonce,
+            wrapped_key,
+            signature,
+        };
+        let unwrap_res = unwrap_epoch_key_for_recipient(
+            conv_id,
+            epoch,
+            recipient_id,
+            &recipient.x25519_private,
+            distributor_id,
+            &distributor.ed25519_public,
+            &bundle,
+        );
+        assert!(matches!(unwrap_res, Err(CryptoError::VerificationFailed)));
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/vite-env.d.ts",
+    "scripts/tools-env.d.ts",
+    "e2e",
+    "scripts/harness-main.tsx",
+    "vite.config.ts",
+    "playwright.config.ts"
+  ]
+}

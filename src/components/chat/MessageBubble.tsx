@@ -1,10 +1,10 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, AtSign, BarChart3, Bookmark, Check, Copy, Download, FileText, Forward, Image as ImageIcon, MoreHorizontal, Pencil, Pin, PinOff, Quote, Reply, ShieldAlert, SmilePlus, Timer, Trash2, Users, X } from "lucide-react";
-import { extractErrorMessage, handleExternalLinkClick, tauriClient } from "../../lib/tauri-client";
+import { AtSign, Check, Copy, Forward, Image as ImageIcon, MoreHorizontal, Pencil, Pin, Quote, Reply, ShieldAlert, SmilePlus, Timer, Users, X } from "lucide-react";
+import { handleExternalLinkClick } from "../../lib/tauri-client";
 import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
-import { formatReactionTooltip, resolveQuickReactionEmojis } from "../../lib/reactions";
+import { resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
 
 const EmojiPickerPopover = lazy(() =>
@@ -12,11 +12,9 @@ const EmojiPickerPopover = lazy(() =>
 );
 import { formatDisappearingTimerLongLabel, formatRemainingExpiryLabel, formatSpoilerMediaLabel, maskSpoilersInText, messageMentionsAll } from "../../lib/formatting";
 import {
-  formatAttachmentSize,
   formatClockTime,
   formatFullMessageTimestamp,
   formatMessageTimestamp,
-  getAttachmentExtensionBadge,
   getBubbleRadiusClass,
   getMessageCopyText,
   messageMentionsUser,
@@ -29,6 +27,13 @@ import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 import { FormattedMessageText } from "./FormattedMessageText";
 import { MediaViewer } from "./MediaViewer";
+import { buildMessageContextMenuItems } from "./MessageBubbleContextMenu";
+import { MessageBubblePoll } from "./MessageBubblePoll";
+import { MessageFileAttachment } from "./MessageFileAttachment";
+import { MessageReactionChips } from "./MessageReactionChips";
+
+export { buildMessageContextMenuItems, type BuildMessageContextMenuParams } from "./MessageBubbleContextMenu";
+
 
 interface MessageBubbleProps {
   message: MessageDto;
@@ -74,133 +79,6 @@ interface MessageBubbleProps {
   spoilerResetVersion?: number;
   contactNicknames?: Record<string, string>;
   onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
-}
-
-export interface BuildMessageContextMenuParams {
-  menuOpen: boolean;
-  isOwn: boolean;
-  message: MessageDto;
-  isBookmarked?: boolean;
-  isSelected?: boolean;
-  selectedQuote?: string | null;
-  copyText?: string | null;
-  hasReactionHandler?: boolean;
-  onReact?: () => void;
-  onReply?: (message: MessageDto, quotedText?: string | null) => void;
-  onQuoteReply?: () => void;
-  onCopy?: () => void;
-  onTogglePin?: (message: MessageDto) => Promise<void> | void;
-  onToggleBookmark?: (message: MessageDto) => Promise<void> | void;
-  onForwardMessage?: (message: MessageDto) => void;
-  onToggleSelect?: (messageId: string) => void;
-  onEditStart?: () => void;
-  onConfirmRemove?: () => void;
-}
-
-export function buildMessageContextMenuItems({
-  menuOpen,
-  isOwn,
-  message,
-  isBookmarked = false,
-  isSelected = false,
-  selectedQuote = null,
-  copyText = null,
-  hasReactionHandler = false,
-  onReact,
-  onReply,
-  onQuoteReply,
-  onCopy,
-  onTogglePin,
-  onToggleBookmark,
-  onForwardMessage,
-  onToggleSelect,
-  onEditStart,
-  onConfirmRemove,
-}: BuildMessageContextMenuParams): ContextMenuItem[] {
-  if (!menuOpen) return [];
-  const items: ContextMenuItem[] = [];
-  if (hasReactionHandler && onReact) {
-    items.push({
-      id: "react",
-      label: "Add reaction",
-      icon: <SmilePlus className="w-3.5 h-3.5" />,
-      onSelect: onReact,
-    });
-  }
-  if (onReply) {
-    items.push({
-      id: "reply",
-      label: "Reply",
-      icon: <Reply className="w-3.5 h-3.5" />,
-      onSelect: () => onReply(message),
-    });
-  }
-  if (selectedQuote && onQuoteReply) {
-    items.push({
-      id: "quote_reply",
-      label: "Quote & Reply",
-      icon: <Quote className="w-3.5 h-3.5" />,
-      onSelect: onQuoteReply,
-    });
-  }
-  if (copyText && onCopy) {
-    items.push({
-      id: "copy",
-      label: "Copy text",
-      icon: <Copy className="w-3.5 h-3.5" />,
-      onSelect: onCopy,
-    });
-  }
-  if (onTogglePin) {
-    items.push({
-      id: "pin",
-      label: message.is_pinned ? "Unpin message" : "Pin message",
-      icon: message.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />,
-      onSelect: () => void onTogglePin(message),
-    });
-  }
-  if (onToggleBookmark) {
-    items.push({
-      id: "bookmark",
-      label: isBookmarked ? "Unsave message" : "Save message",
-      icon: <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? "fill-current" : ""}`} />,
-      onSelect: () => void onToggleBookmark(message),
-    });
-  }
-  if (onForwardMessage && !message.poll) {
-    items.push({
-      id: "forward",
-      label: "Forward",
-      icon: <Forward className="w-3.5 h-3.5" />,
-      onSelect: () => onForwardMessage(message),
-    });
-  }
-  if (onToggleSelect) {
-    items.push({
-      id: "select",
-      label: isSelected ? "Deselect" : "Select",
-      icon: <Check className="w-3.5 h-3.5" />,
-      onSelect: () => onToggleSelect(message.id),
-    });
-  }
-  if (isOwn && message.text && !message.poll && onEditStart) {
-    items.push({
-      id: "edit",
-      label: "Edit message",
-      icon: <Pencil className="w-3.5 h-3.5" />,
-      onSelect: onEditStart,
-    });
-  }
-  if (isOwn && onConfirmRemove) {
-    items.push({
-      id: "remove",
-      label: "Remove message",
-      icon: <Trash2 className="w-3.5 h-3.5" />,
-      danger: true,
-      onSelect: onConfirmRemove,
-    });
-  }
-  return items;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -313,11 +191,13 @@ export const MessageBubble = memo(function MessageBubble({
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("scroll", handleDismiss, true);
     window.addEventListener("resize", handleDismiss);
+    window.addEventListener("blur", handleDismiss);
     return () => {
       document.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleDismiss, true);
       window.removeEventListener("resize", handleDismiss);
+      window.removeEventListener("blur", handleDismiss);
     };
   }, [reactionPickerOpen]);
 
@@ -985,258 +865,12 @@ export const MessageBubble = memo(function MessageBubble({
                     )}
                   </a>
                 )}
-              {message.poll && (() => {
-                const poll = message.poll;
-                const canClose =
-                  !poll.is_closed &&
-                  (message.sender_id === currentUserId || groupHostId === currentUserId);
-                const myIndices = poll.options
-                  .filter((o) => o.voted_by_me)
-                  .map((o) => o.index);
-                const handleOptionClick = async (optIndex: number, votedByMe: boolean) => {
-                  if (poll.is_closed || busy || !onVotePoll) return;
-                  const next = poll.allow_multiple
-                    ? votedByMe
-                      ? myIndices.filter((i) => i !== optIndex)
-                      : [...myIndices, optIndex].sort((a, b) => a - b)
-                    : votedByMe
-                      ? []
-                      : [optIndex];
-                  setBusy(true);
-                  try {
-                    await onVotePoll(message.id, next);
-                  } finally {
-                    setBusy(false);
-                  }
-                };
-                return (
-                  <div
-                    className={`mt-1 w-72 max-w-full rounded-xl border p-3 space-y-2.5 ${
-                      isOwn
-                        ? "border-white/25 bg-black/20 text-white"
-                        : "border-[var(--border-default)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2 min-w-0">
-                        <BarChart3 className="w-4 h-4 shrink-0 mt-0.5 opacity-80" />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold break-words">{poll.question}</p>
-                          <p className="text-xs opacity-75">
-                            {poll.allow_multiple ? "Multiple choice" : "Single choice"}
-                          </p>
-                        </div>
-                      </div>
-                      {poll.is_closed && (
-                        <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold bg-black/25">
-                          Closed
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="space-y-1.5">
-                      {poll.options.map((opt) => {
-                        const pct =
-                          poll.total_voters > 0
-                            ? Math.round((opt.vote_count / poll.total_voters) * 100)
-                            : 0;
-                        const voterNames = opt.voters
-                          .map((v) =>
-                            v.user_id === currentUserId
-                              ? "You"
-                              : resolveUserDisplayName(v.user_id, v.display_name, contactNicknames)
-                          )
-                          .join(", ");
-                        return (
-                          <div key={opt.index} className="space-y-0.5">
-                            <button
-                              type="button"
-                              disabled={poll.is_closed || busy || !onVotePoll}
-                              onClick={() => void handleOptionClick(opt.index, opt.voted_by_me)}
-                              className={`relative w-full overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ui-focus-ring disabled:cursor-default ${
-                                opt.voted_by_me
-                                  ? isOwn
-                                    ? "border-white/60 bg-white/15"
-                                    : "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10"
-                                  : isOwn
-                                    ? "border-white/20 hover:bg-white/10"
-                                    : "border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
-                              }`}
-                            >
-                              <div
-                                className={`absolute inset-y-0 left-0 transition-all duration-200 ${
-                                  isOwn ? "bg-white/20" : "bg-[var(--accent-primary)]/20"
-                                }`}
-                                style={{ width: `${pct}%` }}
-                              />
-                              <div className="relative flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 font-medium truncate">
-                                  {opt.voted_by_me && <Check className="w-3.5 h-3.5 shrink-0" />}
-                                  <span className="truncate">{opt.label}</span>
-                                </span>
-                                <span className="shrink-0 text-xs tabular-nums opacity-85">
-                                  {opt.vote_count} ({pct}%)
-                                </span>
-                              </div>
-                            </button>
-                            {voterNames && (
-                              <p className="px-1 text-xs opacity-75 truncate" title={voterNames}>
-                                {voterNames}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 pt-1 text-xs tabular-nums opacity-80">
-                      <span>
-                        {poll.total_voters} {poll.total_voters === 1 ? "voter" : "voters"}
-                        {poll.is_closed && poll.closed_by_display_name
-                          ? ` • Closed by ${resolveUserDisplayName(
-                              poll.closed_by_id,
-                              poll.closed_by_display_name,
-                              contactNicknames
-                            )}`
-                          : ""}
-                      </span>
-                      {canClose && onClosePoll && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={async () => {
-                            setBusy(true);
-                            try {
-                              await onClosePoll(message.id);
-                            } finally {
-                              setBusy(false);
-                            }
-                          }}
-                          className="min-h-7 px-1.5 rounded font-semibold underline hover:opacity-100 disabled:opacity-50 ui-focus-ring motion-safe:active:scale-[0.97]"
-                        >
-                          Close Poll
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
+              {message.poll && (
+                <MessageBubblePoll message={message} isOwn={isOwn} currentUserId={currentUserId} groupHostId={groupHostId} contactNicknames={contactNicknames} busy={busy} setBusy={setBusy} onVotePoll={onVotePoll} onClosePoll={onClosePoll} />
+              )}
               {message.attachment &&
                 (message.attachment.kind === "file" ? (
-                  <div
-                    className={`mt-1.5 rounded-xl border px-3 py-2.5 max-w-xs ${
-                      isOwn
-                        ? "border-white/25 bg-black/20 text-white"
-                        : "border-[var(--border-default)] bg-[var(--bg-canvas)]/80 text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                          isOwn ? "bg-white/15" : "bg-[var(--bg-surface)] border border-[var(--border-default)]"
-                        }`}
-                      >
-                        <FileText className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium truncate" title={message.attachment.file_name}>
-                          {message.attachment.file_name}
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-0.5 text-xs tabular-nums opacity-85">
-                          <span className="px-1.5 py-0.5 rounded bg-black/15 font-mono text-[0.6875rem] uppercase">
-                            {getAttachmentExtensionBadge(message.attachment.file_name)}
-                          </span>
-                          <span>{formatAttachmentSize(message.attachment.size_bytes)}</span>
-                          {message.attachment.is_executable && (
-                            <span
-                              className={`inline-flex items-center gap-0.5 font-semibold ${
-                                isOwn ? "text-[var(--status-warning-on-bubble)]" : "text-[var(--status-warning-text)]"
-                              }`}
-                            >
-                              <AlertTriangle className="w-3 h-3" />
-                              Executable
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={savingFile}
-                        onClick={async () => {
-                          if (message.attachment?.is_executable && !confirmExecSave) {
-                            setConfirmExecSave(true);
-                            return;
-                          }
-                          setConfirmExecSave(false);
-                          setFileSaveError(null);
-                          setSavingFile(true);
-                          try {
-                            await tauriClient.messageSaveAttachment(message.conversation_id, message.id);
-                          } catch (err) {
-                            setFileSaveError(extractErrorMessage(err));
-                          } finally {
-                            setSavingFile(false);
-                          }
-                        }}
-                        className={`px-2.5 py-1.5 min-h-7 rounded-lg text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-all ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-50 ${
-                          isOwn
-                            ? "bg-white/20 hover:bg-white/30 text-white"
-                            : "bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white"
-                        }`}
-                        title="Save encrypted file to disk"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>{savingFile ? "Saving..." : "Save"}</span>
-                      </button>
-                    </div>
-                    {confirmExecSave && (
-                      <div className="mt-2 pt-2 border-t border-white/15 text-xs flex flex-col gap-1.5">
-                        <span
-                          className={`font-medium ${
-                            isOwn ? "text-[var(--status-warning-on-bubble)]" : "text-[var(--status-warning-text)]"
-                          }`}
-                        >
-                          Executable file ({message.attachment.file_name}). Only save files from trusted senders.
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setConfirmExecSave(false);
-                              setFileSaveError(null);
-                              setSavingFile(true);
-                              try {
-                                await tauriClient.messageSaveAttachment(message.conversation_id, message.id);
-                              } catch (err) {
-                                setFileSaveError(extractErrorMessage(err));
-                              } finally {
-                                setSavingFile(false);
-                              }
-                            }}
-                            className="px-2.5 py-1 min-h-7 rounded-lg bg-[var(--status-warning)] text-[#111322] font-semibold hover:opacity-90 ui-focus-ring motion-safe:active:scale-[0.97]"
-                          >
-                            Confirm Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmExecSave(false)}
-                            className="px-2.5 py-1 min-h-7 rounded-lg bg-black/20 hover:bg-black/30 ui-focus-ring motion-safe:active:scale-[0.97]"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {fileSaveError && (
-                      <div
-                        className={`mt-1.5 text-xs ${
-                          isOwn ? "text-[var(--status-alert-on-bubble)]" : "text-[var(--status-alert-text)]"
-                        }`}
-                      >
-                        {fileSaveError}
-                      </div>
-                    )}
-                  </div>
+                  <MessageFileAttachment message={message} isOwn={isOwn} savingFile={savingFile} setSavingFile={setSavingFile} confirmExecSave={confirmExecSave} setConfirmExecSave={setConfirmExecSave} fileSaveError={fileSaveError} setFileSaveError={setFileSaveError} />
                 ) : (
                   <MediaViewer
                     conversationId={message.conversation_id}
@@ -1321,45 +955,7 @@ export const MessageBubble = memo(function MessageBubble({
         )}
 
       {message.reactions.length > 0 && (
-        <div
-          data-no-dblclick-reply="true"
-          className={`mt-1.5 flex flex-wrap items-center gap-1 ${!isOwn ? "ml-9" : ""}`}
-        >
-          {message.reactions.map((r) => {
-            const reactorText = formatReactionTooltip(
-              r.reactors ?? [],
-              currentUserId,
-              contactNicknames
-            );
-            return (
-              <div key={r.emoji} className="relative group">
-                <button
-                  type="button"
-                  onClick={() => onToggleReaction && void onToggleReaction(message.id, r.emoji)}
-                  aria-pressed={r.reacted_by_me}
-                  aria-label={reactorText ? `${r.emoji} ${r.count}: ${reactorText}` : `${r.emoji} ${r.count}`}
-                  title={reactorText || undefined}
-                  className={`inline-flex items-center gap-1 px-2 min-h-7 rounded-full text-xs border transition-all ui-focus-ring motion-safe:active:scale-[0.97] ${
-                    r.reacted_by_me
-                      ? "bg-[var(--accent-primary)]/18 border-[var(--accent-primary)]/60 text-[var(--accent-text)] font-medium"
-                      : "bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  }`}
-                >
-                  <span>{r.emoji}</span>
-                  <span className="tabular-nums">{r.count}</span>
-                </button>
-                {reactorText && (
-                  <div
-                    role="tooltip"
-                    className="pointer-events-none hidden group-hover:block group-focus-within:block absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-30 whitespace-nowrap rounded-lg border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] px-2 py-1 text-xs text-[var(--text-primary)] shadow-[var(--shadow-elevated)]"
-                  >
-                    {reactorText}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <MessageReactionChips message={message} isOwn={isOwn} currentUserId={currentUserId} contactNicknames={contactNicknames} onToggleReaction={onToggleReaction} />
       )}
 
       {(!isGroupedWithNext ||

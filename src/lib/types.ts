@@ -1,10 +1,10 @@
-export type DecryptionStatus =
+type DecryptionStatus =
   | "verified"
   | "verification_failed"
   | "removed"
   | "expired";
 
-export type SystemNoticeDto =
+type SystemNoticeDto =
   | { kind: "disappearing_timer_changed"; ttl_seconds: number | null }
   | { kind: "chat_background_changed"; is_reset: boolean }
   | { kind: "group_name_changed"; new_name: string }
@@ -43,14 +43,14 @@ export interface ContactDto {
   last_active_at?: string | null;
 }
 
-export type ContactRequestStatus = "pending" | "accepted";
+type ContactRequestStatus = "pending" | "accepted";
 
 export interface ContactRequestResultDto {
   status: ContactRequestStatus;
   contact: ContactDto;
 }
 
-export interface ContactRequestDto {
+interface ContactRequestDto {
   user_id: string;
   username: string;
   display_name: string;
@@ -139,7 +139,7 @@ export interface BatchRemoveMessagesDto {
   updated_messages: MessageDto[];
 }
 
-export interface ReadReceiptItemPayload {
+interface ReadReceiptItemPayload {
   message_id: string;
   seen_by: SeenReceiptDto[];
 }
@@ -163,7 +163,7 @@ export interface SeenReceiptDto {
   seen_at: string;
 }
 
-export interface MessageReplyPreviewDto {
+interface MessageReplyPreviewDto {
   message_id: string;
   sender_id: string;
   sender_display_name: string;
@@ -188,7 +188,7 @@ export interface ReactionSummaryDto {
   reactors: ReactionReactorDto[];
 }
 
-export type SessionRestoreStatus = "unauthenticated" | "locked" | "unlocked";
+type SessionRestoreStatus = "unauthenticated" | "locked" | "unlocked";
 
 export type ConversationAlertMode = "all" | "mentions_only" | "muted";
 
@@ -235,12 +235,12 @@ export interface DesktopPreferencesDto {
   taskbar_badge_style?: TaskbarBadgeStyle;
 }
 
-export interface PollVoterDto {
+interface PollVoterDto {
   user_id: string;
   display_name: string;
 }
 
-export interface PollOptionStateDto {
+interface PollOptionStateDto {
   index: number;
   label: string;
   vote_count: number;
@@ -361,7 +361,7 @@ export interface SharedLinkItemDto {
   url: string;
 }
 
-export interface ConversationLeaderboardEntryDto {
+interface ConversationLeaderboardEntryDto {
   rank: number;
   user_id: string;
   username: string;
@@ -418,7 +418,7 @@ export interface SearchResultsDto {
   invalid_filters?: string[];
 }
 
-export type OutboxStatus = "queued" | "sending" | "failed";
+type OutboxStatus = "queued" | "sending" | "failed";
 
 export interface OutboxItemDto {
   client_id: string;
@@ -464,12 +464,7 @@ export interface TypingUserDto {
   display_name: string;
 }
 
-export interface AppError {
-  code: string;
-  message: string;
-}
-
-export type UpdatePhase =
+type UpdatePhase =
   | "idle"
   | "checking"
   | "up_to_date"

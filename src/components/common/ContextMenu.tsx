@@ -88,9 +88,11 @@ export function ContextMenu({
 
     window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onClose);
     return () => {
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onClose);
     };
   }, [onClose]);
 

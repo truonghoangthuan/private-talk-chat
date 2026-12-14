@@ -88,9 +88,11 @@ export function UserProfileCard({
     };
     document.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onClose);
     return () => {
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onClose);
     };
   }, [user.userId, currentUserId, onClose]);
 

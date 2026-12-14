@@ -506,3 +506,207 @@ async fn hung_refresh_times_out_releases_refresh_lock_preserves_dpapi_and_recove
     assert_eq!(recovered.supabase_access_token, fresh_jwt);
     assert_eq!(recovered.supabase_refresh_token, "refresh-recovered");
 }
+
+#[tokio::test]
+async fn lock_mid_refresh_never_resurrects_keys_and_user_a_reject_never_wipes_user_b() {
+    use tokio::sync::Notify;
+
+    let dir = tempdir().expect("tempdir");
+    let session_path = dir.path().join("session.dpapi");
+    let user_a = Uuid::new_v4();
+    let user_b = Uuid::new_v4();
+    let expired_jwt = make_test_jwt(1_000);
+    let fresh_jwt = make_test_jwt(Utc::now().timestamp() + 3600);
+    let fresh_jwt_srv = fresh_jwt.clone();
+
+    let refresh_started = Arc::new(Notify::new());
+    let release_refresh = Arc::new(Notify::new());
+    let refresh_started_srv = Arc::clone(&refresh_started);
+    let release_refresh_srv = Arc::clone(&release_refresh);
+    let mode = Arc::new(AtomicUsize::new(0)); // 0 = 200 ok, 1 = 400 invalid_grant
+    let mode_srv = Arc::clone(&mode);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let refresh_started_srv = Arc::clone(&refresh_started_srv);
+            let release_refresh_srv = Arc::clone(&release_refresh_srv);
+            let fresh_jwt_srv = fresh_jwt_srv.clone();
+            let mode_srv = Arc::clone(&mode_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                refresh_started_srv.notify_one();
+                release_refresh_srv.notified().await;
+                let (status_line, body) = if mode_srv.load(Ordering::SeqCst) == 0 {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "access_token": fresh_jwt_srv,
+                            "refresh_token": "refresh-new",
+                            "user": { "id": user_a }
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    ("400 Bad Request", r#"{"error":"invalid_grant"}"#.to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".to_string(),
+    }));
+    let state = Arc::new(AppState::new_for_test(session_path.clone(), client));
+    let initial_a = sample_session(user_a, expired_jwt.clone(), "refresh-a".to_string());
+    save_session_to_path(&session_path, &initial_a).expect("save");
+    *state.session.lock().expect("session") = Some(initial_a);
+
+    // 1. Start refresh for User A, then lock before HTTP response returns.
+    let st_clone = Arc::clone(&state);
+    let task = tokio::spawn(async move { st_clone.ensure_active_session().await });
+    refresh_started.notified().await;
+
+    {
+        let _fg = state.session_file_lock.lock().expect("file lock");
+        let mut guard = state.session.lock().expect("session");
+        if let Some(s) = guard.as_mut() {
+            use zeroize::Zeroize;
+            s.is_locked = true;
+            s.x25519_private_key.zeroize();
+            s.ed25519_private_key.zeroize();
+            s.cached_epoch_keys.clear();
+            save_session_to_path(&session_path, s).expect("save locked");
+        }
+    }
+    release_refresh.notify_one();
+
+    let res = task.await.expect("join");
+    assert_eq!(res.err().map(|e| e.code), Some("SESSION_LOCKED".to_string()));
+    let persisted = load_session_from_path(&session_path).expect("load").expect("exists");
+    assert!(persisted.is_locked);
+    assert_eq!(persisted.x25519_private_key, [0u8; 32]);
+    assert_eq!(persisted.ed25519_private_key, [0u8; 32]);
+
+    // 2. Allowed locked refresh updates tokens in-place without restoring private keys.
+    let mut locked_exp = persisted.clone();
+    locked_exp.supabase_access_token = expired_jwt.clone();
+    *state.session.lock().expect("session") = Some(locked_exp);
+    let rt_task = {
+        let st = Arc::clone(&state);
+        tokio::spawn(async move { st.refresh_session_tokens_coordinated(user_a, true).await })
+    };
+    refresh_started.notified().await;
+    release_refresh.notify_one();
+    let refreshed_locked = rt_task.await.expect("join").expect("locked refresh ok");
+    assert!(refreshed_locked.is_locked);
+    assert_eq!(refreshed_locked.supabase_access_token, fresh_jwt);
+    assert_eq!(refreshed_locked.x25519_private_key, [0u8; 32]);
+
+    // 3. User A refresh gets AuthRejected right after User B signed in -> User B untouched.
+    mode.store(1, Ordering::SeqCst);
+    let mut sess_a_exp = sample_session(user_a, expired_jwt, "refresh-a2".to_string());
+    sess_a_exp.is_locked = false;
+    *state.session.lock().expect("session") = Some(sess_a_exp);
+
+    let st_clone2 = Arc::clone(&state);
+    let task2 = tokio::spawn(async move { st_clone2.ensure_active_session().await });
+    refresh_started.notified().await;
+
+    let user_b_sess = sample_session(user_b, fresh_jwt.clone(), "refresh-b".to_string());
+    {
+        let _fg = state.session_file_lock.lock().expect("file lock");
+        save_session_to_path(&session_path, &user_b_sess).expect("save user b");
+        *state.session.lock().expect("session") = Some(user_b_sess);
+    }
+    release_refresh.notify_one();
+
+    let _ = task2.await.expect("join");
+    let active_after = state.active_session().expect("user B must remain active");
+    assert_eq!(active_after.user_id, user_b);
+    let disk_after = load_session_from_path(&session_path).expect("load").expect("exists");
+    assert_eq!(disk_after.user_id, user_b);
+}
+
+#[tokio::test]
+async fn auth_restore_session_mid_restore_lock_returns_locked_not_unlocked() {
+    use private_talk_lib::commands::auth::{
+        auth_lock_session_core, auth_restore_session_state_core,
+    };
+    use private_talk_lib::commands::SessionRestoreStatus;
+    use tokio::sync::Notify;
+
+    let dir = tempdir().expect("tempdir");
+    let session_path = dir.path().join("session.dpapi");
+    let user_id = Uuid::new_v4();
+    let expired_jwt = make_test_jwt(Utc::now().timestamp() - 60);
+    let fresh_jwt = make_test_jwt(Utc::now().timestamp() + 3600);
+    let fresh_jwt_srv = fresh_jwt.clone();
+
+    let refresh_started = Arc::new(Notify::new());
+    let release_refresh = Arc::new(Notify::new());
+    let refresh_started_srv = Arc::clone(&refresh_started);
+    let release_refresh_srv = Arc::clone(&release_refresh);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            refresh_started_srv.notify_one();
+            release_refresh_srv.notified().await;
+            let body = serde_json::json!({
+                "access_token": fresh_jwt_srv,
+                "refresh_token": "refresh-new",
+                "user": { "id": user_id }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".to_string(),
+    }));
+    let state = Arc::new(AppState::new_for_test(session_path.clone(), client));
+    let initial = sample_session(user_id, expired_jwt, "refresh-mid-lock".to_string());
+    save_session_to_path(&session_path, &initial).expect("save");
+
+    let st_restore = Arc::clone(&state);
+    let restore_task =
+        tokio::spawn(async move { auth_restore_session_state_core(&st_restore).await });
+    refresh_started.notified().await;
+
+    auth_lock_session_core(&state)
+        .await
+        .expect("lock mid-restore");
+    release_refresh.notify_one();
+
+    let dto = restore_task
+        .await
+        .expect("join")
+        .expect("restore returns locked dto");
+    assert!(
+        matches!(dto.status, SessionRestoreStatus::Locked),
+        "mid-restore lock must return Locked, not Unlocked"
+    );
+}

@@ -1,6 +1,6 @@
 import type { ConversationAlertMode } from "./types";
 
-export interface UserIdListStorage {
+interface UserIdListStorage {
   toggle: (ids: string[], conversationId: string) => string[];
   load: (userId: string) => string[];
   save: (userId: string, ids: string[]) => void;
@@ -124,7 +124,7 @@ const VAULT_INSPECTOR_STORAGE_KEY = "bloop:vault-inspector-open";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "bloop:sidebar-collapsed";
 const COMPOSER_FORMATTING_OPEN_STORAGE_KEY = "bloop:composer-formatting-open";
 
-export type ClockFormatPreference = "12h" | "24h";
+type ClockFormatPreference = "12h" | "24h";
 export type ComposerSendShortcut = "enter" | "ctrl_enter";
 
 export const MIN_SIDEBAR_WIDTH = 220;

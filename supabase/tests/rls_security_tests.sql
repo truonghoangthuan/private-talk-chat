@@ -168,6 +168,7 @@ BEGIN
         )
     );
 
+    RESET ROLE;
     WITH inserted AS (
         INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
         SELECT gen_random_uuid(), dm_id, alice_id, 1, decode(repeat('44', 12), 'hex'), '\x01'::bytea, decode(repeat('66', 64), 'hex')
@@ -176,6 +177,7 @@ BEGIN
     )
     INSERT INTO public.message_reads (conversation_id, message_id, user_id)
     SELECT dm_id, id, bob_id FROM inserted;
+    SET LOCAL ROLE authenticated;
 
     -- Add 1 unread message from Alice to Bob
     INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
@@ -216,7 +218,7 @@ BEGIN
 
         BEGIN
             INSERT INTO storage.objects (bucket_id, name, owner)
-            VALUES ('chat-media', dm_id::text || '/' || gen_random_uuid()::text || '/x.bin', bob_id);
+            VALUES ('chat-media', dm_id::text || '/' || gen_random_uuid()::text || '.enc', bob_id);
             RAISE EXCEPTION 'FR-003 FAILED: blocked DM chat-media upload succeeded';
         EXCEPTION WHEN SQLSTATE '42501' THEN
         END;
@@ -256,7 +258,9 @@ BEGIN
         END IF;
 
         -- 012 FR-002: Atomic change_account_password
+        RESET ROLE;
         UPDATE auth.users SET encrypted_password = extensions.crypt(old_pw, extensions.gen_salt('bf', 10)) WHERE id = alice_id;
+        SET LOCAL ROLE authenticated;
         BEGIN
             PERFORM public.change_account_password(wrong_tok, new_pw, dummy_wrapped, dummy_salt);
             RAISE EXCEPTION 'FR-002 FAILED: wrong current password accepted';
@@ -291,6 +295,503 @@ BEGIN
             )
         );
     END;
+END;
+$$;
+
+-- 021 US1: Adversarial RLS, Constraint, Trigger & Helper Lockdown Tests
+DO $$
+DECLARE
+    alice_id uuid := '11111111-1111-4111-8111-111111111111';
+    bob_id   uuid := '22222222-2222-4222-8222-222222222222';
+    eve_id   uuid := '33333333-3333-4333-8333-333333333333';
+    group_id uuid := '44444444-4444-4444-8444-444444444444';
+    dm_id    uuid := '55555555-5555-4555-8555-555555555555';
+    msg_id      uuid := gen_random_uuid();
+    dm_edit_id  uuid := gen_random_uuid();
+    exp_upd_id  uuid := gen_random_uuid();
+    bg_obj_id   uuid := gen_random_uuid();
+    cur_epoch   integer;
+    row_cnt     integer;
+    dummy_key     bytea := decode(repeat('11', 32), 'hex');
+    dummy_nonce   bytea := decode(repeat('22', 12), 'hex');
+    dummy_ct      bytea := decode(repeat('33', 32), 'hex');
+    dummy_sig     bytea := decode(repeat('44', 64), 'hex');
+    dummy_wrapped bytea := decode(repeat('55', 48), 'hex');
+    alice_key_item jsonb := jsonb_build_object(
+        'recipient_id', alice_id,
+        'ephemeral_pub_key_b64', encode(dummy_key, 'base64'),
+        'nonce_b64', encode(dummy_nonce, 'base64'),
+        'wrapped_key_b64', encode(dummy_wrapped, 'base64'),
+        'signature_b64', encode(dummy_sig, 'base64')
+    );
+BEGIN
+    -- 1. Anon role denial on helper functions
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', '{}', true);
+    SET LOCAL ROLE anon;
+
+    BEGIN
+        PERFORM public.is_blocked_between(alice_id, bob_id);
+        RAISE EXCEPTION '021 FAILED: anon must not call is_blocked_between';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        PERFORM public.is_conversation_member(group_id, alice_id);
+        RAISE EXCEPTION '021 FAILED: anon must not call is_conversation_member';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        PERFORM public.is_direct_conversation_blocked(dm_id, alice_id);
+        RAISE EXCEPTION '021 FAILED: anon must not call is_direct_conversation_blocked';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- 2. Authenticated helper lockdown: is_blocked_between & third-party probes denied
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    BEGIN
+        PERFORM public.is_blocked_between(alice_id, bob_id);
+        RAISE EXCEPTION '021 FAILED: authenticated must not call is_blocked_between';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        PERFORM public.is_conversation_member(group_id, bob_id);
+        RAISE EXCEPTION '021 FAILED: third-party is_conversation_member probe accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        PERFORM public.is_direct_conversation_blocked(dm_id, bob_id);
+        RAISE EXCEPTION '021 FAILED: third-party is_direct_conversation_blocked probe accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    IF NOT public.is_conversation_member(group_id, alice_id) THEN
+        RAISE EXCEPTION '021 FAILED: own is_conversation_member check returned false';
+    END IF;
+
+    -- Outsider Eve calling is_direct_conversation_blocked with own uid gets false (no block-status leak)
+    PERFORM public.block_user(bob_id);
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', eve_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    IF public.is_direct_conversation_blocked(dm_id, eve_id) THEN
+        RAISE EXCEPTION '021 FAILED: outsider is_direct_conversation_blocked returned true';
+    END IF;
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.unblock_user(bob_id);
+
+    -- 3. Direct INSERT into conversation_members & conversation_member_keys blocked
+    BEGIN
+        INSERT INTO public.conversation_members (conversation_id, user_id, added_by)
+        VALUES (group_id, bob_id, alice_id);
+        RAISE EXCEPTION '021 FAILED: direct conversation_members INSERT accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        INSERT INTO public.conversation_member_keys (
+            conversation_id, epoch, recipient_id, distributor_id,
+            ephemeral_pub_key, nonce, wrapped_key, signature
+        )
+        VALUES (group_id, 99, eve_id, alice_id, dummy_key, dummy_nonce, dummy_wrapped, dummy_sig);
+        RAISE EXCEPTION '021 FAILED: direct conversation_member_keys INSERT accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- 4. Canonical messages.media_object_path check constraint & storage.objects chat-media regex
+    SELECT c.current_epoch INTO cur_epoch FROM public.conversations c WHERE c.id = group_id;
+
+    BEGIN
+        INSERT INTO public.messages (
+            id, conversation_id, sender_id, epoch, nonce, ciphertext, signature, media_object_path
+        )
+        VALUES (
+            msg_id, group_id, alice_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig,
+            dm_id::text || '/' || msg_id::text || '.enc'
+        );
+        RAISE EXCEPTION '021 FAILED: non-canonical media_object_path accepted';
+    EXCEPTION WHEN SQLSTATE '23514' THEN
+    END;
+
+    BEGIN
+        INSERT INTO storage.objects (bucket_id, name, owner)
+        VALUES ('chat-media', group_id::text || '/../../evil.enc', alice_id);
+        RAISE EXCEPTION '021 FAILED: traversal chat-media object accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        INSERT INTO storage.objects (bucket_id, name, owner)
+        VALUES ('chat-media', group_id::text || '/' || msg_id::text || '.enc?tamper=1', alice_id);
+        RAISE EXCEPTION '021 FAILED: query-string chat-media object accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    INSERT INTO storage.objects (bucket_id, name, owner)
+    VALUES
+        ('chat-media', group_id::text || '/' || msg_id::text || '.enc', alice_id),
+        ('chat-media', group_id::text || '/bg_' || bg_obj_id::text || '.enc', alice_id);
+
+    DELETE FROM storage.objects
+    WHERE bucket_id = 'chat-media'
+      AND name IN (
+          group_id::text || '/' || msg_id::text || '.enc',
+          group_id::text || '/bg_' || bg_obj_id::text || '.enc'
+      );
+
+    -- 5. Immutable columns trigger & messages_update_sender hardening
+    INSERT INTO public.messages (
+        id, conversation_id, sender_id, epoch, nonce, ciphertext, signature, media_object_path
+    )
+    VALUES (
+        msg_id, group_id, alice_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig,
+        group_id::text || '/' || msg_id::text || '.enc'
+    );
+
+    BEGIN
+        UPDATE public.messages SET is_removed = true WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct is_removed update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.messages SET media_object_path = NULL WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct media_object_path update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.messages SET expires_at = now() + interval '1 hour' WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct expires_at update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.messages SET id = gen_random_uuid() WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct id update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    BEGIN
+        UPDATE public.messages SET conversation_id = dm_id WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct conversation_id update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    BEGIN
+        UPDATE public.messages SET sender_id = bob_id WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct sender_id update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    BEGIN
+        UPDATE public.messages SET epoch = cur_epoch + 1 WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct epoch update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    BEGIN
+        UPDATE public.messages SET created_at = now() - interval '1 day' WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct created_at update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    BEGIN
+        UPDATE public.messages SET removed_at = now() WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: direct removed_at update accepted';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    BEGIN
+        PERFORM set_config('privatetalk.allow_message_removal', '1', true);
+        UPDATE public.messages SET is_removed = true WHERE id = msg_id;
+        RAISE EXCEPTION '021 FAILED: authenticated GUC spoof bypassed removal trigger';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    PERFORM set_config('privatetalk.allow_message_removal', '0', true);
+
+    -- Legitimate sender edit succeeds
+    UPDATE public.messages
+    SET ciphertext = decode(repeat('77', 32), 'hex'), is_edited = true, edited_at = now()
+    WHERE id = msg_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 1 THEN
+        RAISE EXCEPTION '021 FAILED: valid message edit did not update row';
+    END IF;
+
+    -- Blocked DM update rejected
+    INSERT INTO public.messages (
+        id, conversation_id, sender_id, epoch, nonce, ciphertext, signature
+    )
+    VALUES (dm_edit_id, dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig);
+
+    PERFORM public.block_user(bob_id);
+    BEGIN
+        UPDATE public.messages SET ciphertext = decode(repeat('88', 32), 'hex') WHERE id = dm_edit_id;
+        GET DIAGNOSTICS row_cnt = ROW_COUNT;
+        IF row_cnt <> 0 THEN
+            RAISE EXCEPTION '021 FAILED: blocked DM message update succeeded';
+        END IF;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    PERFORM public.unblock_user(bob_id);
+
+    -- Expired message update rejected
+    INSERT INTO public.messages (
+        id, conversation_id, sender_id, epoch, nonce, ciphertext, signature, expires_at
+    )
+    VALUES (
+        exp_upd_id, group_id, alice_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig,
+        now() - interval '10 seconds'
+    );
+    BEGIN
+        UPDATE public.messages SET ciphertext = decode(repeat('88', 32), 'hex') WHERE id = exp_upd_id;
+        GET DIAGNOSTICS row_cnt = ROW_COUNT;
+        IF row_cnt <> 0 THEN
+            RAISE EXCEPTION '021 FAILED: expired message update succeeded';
+        END IF;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- needs_rekey = true update rejected (Eve self-leaves -> needs_rekey = true)
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', eve_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.remove_or_leave_group_member(group_id, eve_id, NULL, '[]'::jsonb);
+
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    BEGIN
+        UPDATE public.messages SET ciphertext = decode(repeat('88', 32), 'hex') WHERE id = msg_id;
+        GET DIAGNOSTICS row_cnt = ROW_COUNT;
+        IF row_cnt <> 0 THEN
+            RAISE EXCEPTION '021 FAILED: message update succeeded while needs_rekey = true';
+        END IF;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- Rotate epoch to clear needs_rekey
+    PERFORM public.rotate_group_epoch_key(
+        group_id,
+        cur_epoch,
+        jsonb_build_array(alice_key_item)
+    );
+    cur_epoch := cur_epoch + 1;
+
+    -- Removed message update rejected
+    PERFORM public.remove_sent_message(msg_id);
+    BEGIN
+        UPDATE public.messages SET ciphertext = decode(repeat('88', 32), 'hex') WHERE id = msg_id;
+        GET DIAGNOSTICS row_cnt = ROW_COUNT;
+        IF row_cnt <> 0 THEN
+            RAISE EXCEPTION '021 FAILED: removed message update succeeded';
+        END IF;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- 6. Former member re-add succeeds cleanly without 23505 (epochs 1..=cur_epoch), then 4-arg host removal
+    PERFORM public.add_group_member_with_keys(
+        group_id,
+        eve_id,
+        jsonb_build_array(
+            alice_key_item || jsonb_build_object('epoch', 1, 'recipient_id', eve_id),
+            alice_key_item || jsonb_build_object('epoch', 2, 'recipient_id', eve_id),
+            alice_key_item || jsonb_build_object('epoch', 3, 'recipient_id', eve_id)
+        )
+    );
+
+    PERFORM public.remove_or_leave_group_member(
+        group_id,
+        eve_id,
+        cur_epoch + 1,
+        jsonb_build_array(alice_key_item)
+    );
+
+    RESET ROLE;
+END;
+$$;
+
+-- 021 US5: Coverage for migrations 0002, 0008, 0010, 0011, 0012, 0013, 0014, 0015
+DO $$
+DECLARE
+    alice_id uuid := '11111111-1111-4111-8111-111111111111';
+    bob_id   uuid := '22222222-2222-4222-8222-222222222222';
+    eve_id   uuid := '33333333-3333-4333-8333-333333333333';
+    group_id uuid := '44444444-4444-4444-8444-444444444444';
+    msg_id      uuid := gen_random_uuid();
+    poll_msg_id uuid := gen_random_uuid();
+    exp_msg_id  uuid := gen_random_uuid();
+    note_id     uuid := gen_random_uuid();
+    bg_id       uuid := gen_random_uuid();
+    cur_epoch   integer;
+    cnt         integer;
+    rec_has_key boolean;
+    rec_status  text;
+    rec_uid     uuid;
+    note_conv   public.conversations%ROWTYPE;
+    dummy_key     bytea := decode(repeat('11', 32), 'hex');
+    dummy_salt    bytea := decode(repeat('22', 16), 'hex');
+    dummy_wrapped bytea := decode(repeat('33', 92), 'hex');
+    dummy_key_wrap bytea := decode(repeat('55', 48), 'hex');
+    dummy_nonce   bytea := decode(repeat('22', 12), 'hex');
+    dummy_ct      bytea := decode(repeat('33', 32), 'hex');
+    dummy_sig     bytea := decode(repeat('44', 64), 'hex');
+BEGIN
+    -- Reset Alice's block-1 lockout so complete_account_recovery can be exercised end-to-end
+    UPDATE public.profile_key_backups
+    SET recovery_failed_attempts = 0,
+        recovery_locked_until = NULL
+    WHERE id = alice_id;
+
+    -- 0008: complete_account_recovery as anon (invalid token + valid token)
+    PERFORM set_config('request.jwt.claims', '{}', true);
+    SET LOCAL ROLE anon;
+    SELECT c.status, c.user_id INTO rec_status, rec_uid
+    FROM public.complete_account_recovery('alice_rls', repeat('b', 64), repeat('e', 64), dummy_wrapped, dummy_salt) c;
+    IF rec_status <> 'invalid_key' OR rec_uid IS NOT NULL THEN
+        RAISE EXCEPTION '021 FAILED: complete_account_recovery accepted wrong token';
+    END IF;
+
+    SELECT c.status, c.user_id INTO rec_status, rec_uid
+    FROM public.complete_account_recovery('alice_rls', repeat('a', 64), repeat('e', 64), dummy_wrapped, dummy_salt) c;
+    IF rec_status <> 'ok' OR rec_uid <> alice_id THEN
+        RAISE EXCEPTION '021 FAILED: complete_account_recovery valid token failed (got %, %)', rec_status, rec_uid;
+    END IF;
+
+    -- 0008: cancel_contact_request (Bob sends to Eve then cancels)
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.send_contact_request('eve_rls');
+    PERFORM public.cancel_contact_request(eve_id);
+
+    -- Alice in group_id
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    SELECT c.current_epoch INTO cur_epoch FROM public.conversations c WHERE c.id = group_id;
+
+    -- 0008: get_recovery_key_status
+    SELECT s.has_recovery_key INTO rec_has_key FROM public.get_recovery_key_status() s;
+    IF NOT COALESCE(rec_has_key, false) THEN
+        RAISE EXCEPTION '021 FAILED: expected has_recovery_key = true';
+    END IF;
+
+    -- 0002: pinned_messages RLS (member can pin)
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
+    VALUES (msg_id, group_id, alice_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig);
+    INSERT INTO public.pinned_messages (conversation_id, message_id, pinned_by)
+    VALUES (group_id, msg_id, alice_id)
+    ON CONFLICT (conversation_id, message_id) DO NOTHING;
+
+    -- 0010: poll_votes, poll_closures & remove_sent_message
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
+    VALUES (poll_msg_id, group_id, alice_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig);
+    INSERT INTO public.poll_votes (conversation_id, message_id, user_id, epoch, nonce, ciphertext, signature)
+    VALUES (group_id, poll_msg_id, alice_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig);
+
+    -- Non-member Bob denied on pinned_messages & poll_votes (SELECT + INSERT) while poll_msg_id is active
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    SELECT count(*) INTO cnt FROM public.poll_votes WHERE message_id = poll_msg_id;
+    IF cnt <> 0 THEN
+        RAISE EXCEPTION '021 FAILED: outsider read poll_votes';
+    END IF;
+    BEGIN
+        INSERT INTO public.poll_votes (conversation_id, message_id, user_id, epoch, nonce, ciphertext, signature)
+        VALUES (group_id, poll_msg_id, bob_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig);
+        RAISE EXCEPTION '021 FAILED: outsider inserted poll_vote';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    BEGIN
+        INSERT INTO public.pinned_messages (conversation_id, message_id, pinned_by)
+        VALUES (group_id, msg_id, bob_id);
+        RAISE EXCEPTION '021 FAILED: outsider pinned message';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- Back to Alice: close poll and remove poll message
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    INSERT INTO public.poll_closures (conversation_id, message_id, closed_by, epoch, signature)
+    VALUES (group_id, poll_msg_id, alice_id, cur_epoch, dummy_sig);
+    PERFORM public.remove_sent_message(poll_msg_id);
+
+    -- 0011: group avatar, topic & last_active controls
+    PERFORM public.update_group_avatar(group_id, 'groups/' || group_id::text || '/avatar.png');
+    PERFORM public.update_group_topic(group_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig);
+    PERFORM public.set_last_active_sharing(true);
+    PERFORM public.touch_last_active();
+
+    -- 0012: Note to Self via 1-member create_conversation_with_keys
+    note_conv := public.create_conversation_with_keys(
+        note_id,
+        false,
+        NULL,
+        NULL,
+        ARRAY[alice_id],
+        jsonb_build_array(
+            jsonb_build_object(
+                'recipient_id', alice_id,
+                'ephemeral_pub_key_b64', encode(dummy_key, 'base64'),
+                'nonce_b64', encode(dummy_nonce, 'base64'),
+                'wrapped_key_b64', encode(dummy_key_wrap, 'base64'),
+                'signature_b64', encode(dummy_sig, 'base64')
+            )
+        )
+    );
+    IF note_conv.direct_pair_key <> (alice_id::text || ':' || alice_id::text) THEN
+        RAISE EXCEPTION '021 FAILED: Note to Self canonical direct_pair_key mismatch';
+    END IF;
+
+    -- 0013: Disappearing timer + purge_expired_messages
+    PERFORM public.set_conversation_disappearing_timer(
+        group_id, 3600, gen_random_uuid(), cur_epoch, dummy_nonce, dummy_ct, dummy_sig
+    );
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature, expires_at)
+    VALUES (exp_msg_id, group_id, alice_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig, now() - interval '10 seconds');
+    SELECT count(*) INTO cnt FROM public.purge_expired_messages(group_id);
+    IF cnt < 1 THEN
+        RAISE EXCEPTION '021 FAILED: purge_expired_messages did not purge expired message';
+    END IF;
+
+    -- 0014: list_conversations_for_user, mark_conversation_read_up_to, mark_all_conversations_read, remove_sent_messages_batch
+    SELECT count(*) INTO cnt FROM public.list_conversations_for_user();
+    IF cnt < 1 THEN
+        RAISE EXCEPTION '021 FAILED: list_conversations_for_user returned empty';
+    END IF;
+    PERFORM public.mark_conversation_read_up_to(group_id, msg_id);
+    PERFORM public.mark_all_conversations_read();
+    SELECT count(*) INTO cnt FROM public.remove_sent_messages_batch(group_id, ARRAY[msg_id]);
+    IF cnt <> 1 THEN
+        RAISE EXCEPTION '021 FAILED: remove_sent_messages_batch expected 1 row, got %', cnt;
+    END IF;
+
+    -- 0015: set_conversation_background (set + reset)
+    PERFORM public.set_conversation_background(
+        group_id, bg_id, cur_epoch, group_id::text || '/bg_' || bg_id::text || '.enc',
+        dummy_nonce, dummy_ct, dummy_sig,
+        gen_random_uuid(), cur_epoch, dummy_nonce, dummy_ct, dummy_sig
+    );
+    IF NOT EXISTS (SELECT 1 FROM public.conversations c WHERE c.id = group_id AND c.bg_id = bg_id) THEN
+        RAISE EXCEPTION '021 FAILED: set_conversation_background did not set bg_id';
+    END IF;
+    PERFORM public.set_conversation_background(
+        group_id, NULL, NULL, NULL, NULL, NULL, NULL,
+        gen_random_uuid(), cur_epoch, dummy_nonce, dummy_ct, dummy_sig
+    );
+    IF EXISTS (SELECT 1 FROM public.conversations c WHERE c.id = group_id AND c.bg_id IS NOT NULL) THEN
+        RAISE EXCEPTION '021 FAILED: set_conversation_background reset did not clear bg_id';
+    END IF;
+
+    RESET ROLE;
 END;
 $$;
 

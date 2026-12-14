@@ -531,6 +531,14 @@ impl ConversationSummaryCache {
             .clear();
     }
 
+    pub fn remove_by_message_id(&self, message_id: Uuid) {
+        let mut guard = self.inner.lock().expect("summary cache mutex");
+        guard.previews.retain(|_, p| p.message_id != message_id);
+        for set in guard.unread_attention.values_mut() {
+            set.remove(&message_id);
+        }
+    }
+
     pub fn remove_conversation(&self, conversation_id: Uuid) {
         let mut guard = self.inner.lock().expect("summary cache mutex");
         guard.meta.remove(&conversation_id);

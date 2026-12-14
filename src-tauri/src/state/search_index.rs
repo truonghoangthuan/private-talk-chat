@@ -371,7 +371,10 @@ impl SearchIndex {
         let Ok(mid) = Uuid::parse_str(&dto.id) else {
             return;
         };
-        if dto.status != DecryptionStatus::Verified || dto.is_removed {
+        if dto.status != DecryptionStatus::Verified
+            || dto.is_removed
+            || dto.expires_at.is_some_and(|exp| exp <= Utc::now())
+        {
             self.remove_message(cid, mid);
             return;
         }
@@ -548,6 +551,19 @@ impl SearchIndex {
     pub fn remove_message(&self, conversation_id: Uuid, message_id: Uuid) {
         let mut guard = self.inner.lock().expect("search index mutex");
         guard.remove_entry(conversation_id, message_id);
+    }
+
+    pub fn remove_by_message_id(&self, message_id: Uuid) {
+        let mut guard = self.inner.lock().expect("search index mutex");
+        let cids: Vec<Uuid> = guard
+            .by_conv
+            .iter()
+            .filter(|(_, mids)| mids.contains(&message_id))
+            .map(|(cid, _)| *cid)
+            .collect();
+        for cid in cids {
+            guard.remove_entry(cid, message_id);
+        }
     }
 
     pub fn remove_conversation(&self, conversation_id: Uuid) {
@@ -869,10 +885,20 @@ fn build_snippet(
     let masked_lower = masked.to_lowercase();
     if !query_lower.is_empty() {
         if let Some(byte_idx) = masked_lower.find(query_lower) {
-            // Slice safely on char boundaries around the match.
-            let char_idx = masked_lower[..byte_idx].chars().count();
-            let start_char = char_idx.saturating_sub(32);
+            // Map lowered char offset back to original masked char index safely.
+            let lower_char_idx = masked_lower[..byte_idx].chars().count();
+            let mut orig_char_idx = 0usize;
+            let mut acc_lower_chars = 0usize;
+            for ch in masked.chars() {
+                if acc_lower_chars >= lower_char_idx {
+                    break;
+                }
+                acc_lower_chars += ch.to_lowercase().count();
+                orig_char_idx += 1;
+            }
             let chars: Vec<char> = masked.chars().collect();
+            let clamped_idx = orig_char_idx.min(chars.len());
+            let start_char = clamped_idx.saturating_sub(32);
             let end_char = (start_char + 120).min(chars.len());
             let mut out: String = chars[start_char..end_char].iter().collect();
             if start_char > 0 {

@@ -285,7 +285,8 @@ describe("VaultInspector", () => {
     expect(rev3).not.toBe(rev2);
   });
 
-  it("renders empty when closed and preserves messageRemoveBatch IPC contract", async () => {
+  it("renders empty when closed, loads IPC shared items + leaderboard on open, and dispatches disappearing timer", async () => {
+    const { vi } = await import("vitest");
     const closedHtml = renderToStaticMarkup(
       <VaultInspector
         open={false}
@@ -302,13 +303,135 @@ describe("VaultInspector", () => {
     );
     expect(closedHtml).toBe("");
 
-    const { tauriClient } = await import("../../lib/tauri-client");
-    expect(typeof tauriClient.messageRemoveBatch).toBe("function");
-    expect(typeof tauriClient.messageToggleReaction).toBe("function");
-    expect(typeof tauriClient.pollVote).toBe("function");
-    expect(typeof tauriClient.openExternalUrl).toBe("function");
-    expect(typeof tauriClient.conversationSetBackground).toBe("function");
-    expect(typeof tauriClient.pickBackgroundImageFile).toBe("function");
+    const states: unknown[] = [];
+    const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    let cursor = 0;
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+        useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn() };
+          return memos[idx].value as T;
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+
+    const walk = (node: unknown, visit: (el: { type: unknown; props: Record<string, unknown> }) => void): void => {
+      if (Array.isArray(node)) {
+        node.forEach((child) => walk(child, visit));
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (el.props) {
+        visit({ type: el.type, props: el.props });
+        walk(el.props.children, visit);
+      }
+    };
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      const { tauriClient } = await import("../../lib/tauri-client");
+      const leaderboardSpy = vi.spyOn(tauriClient, "conversationLeaderboard").mockResolvedValue({
+        conversation_id: "c1",
+        total_messages: 4,
+        entries: [
+          {
+            rank: 1,
+            user_id: "u1",
+            username: "alice",
+            display_name: "Alice",
+            avatar_url: null,
+            message_count: 4,
+          },
+        ],
+      });
+      const sharedSpy = vi.spyOn(tauriClient, "conversationListSharedItems").mockResolvedValue({
+        conversation_id: "c1",
+        media: [],
+        files: [],
+        links: [],
+      });
+      const onSetDisappearingTimer = vi.fn(async () => {});
+      const { VaultInspector: MountedInspector } = await import("./VaultInspector");
+      const InspectorFn = MountedInspector as unknown as (props: Record<string, unknown>) => unknown;
+
+      const render = () => {
+        cursor = 0;
+        return InspectorFn({
+          open: true,
+          conversation: baseConv,
+          currentUserId: "u1",
+          onlineUserIds: new Set(["u1"]),
+          messages: [makeMediaMsg(1)],
+          pinnedMessages: [],
+          onClose: () => {},
+          onJumpToMessage: () => {},
+          onUnpinMessage: async () => {},
+          onOpenGroupDrawer: () => {},
+          onSetDisappearingTimer,
+        });
+      };
+
+      let tree = render();
+      for (const eff of effects) {
+        if (eff?.fn) {
+          const fn = eff.fn;
+          eff.fn = undefined;
+          eff.cleanup = fn() || undefined;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(leaderboardSpy).toHaveBeenCalledWith("c1");
+      expect(sharedSpy).toHaveBeenCalledWith("c1");
+
+      tree = render();
+      let timerSelectOnChange: ((e: { target: { value: string } }) => Promise<void>) | undefined;
+      walk(tree, (el) => {
+        if (el.type === "select" && el.props["aria-label"] === "Disappearing messages timer") {
+          timerSelectOnChange = el.props.onChange as (e: { target: { value: string } }) => Promise<void>;
+        }
+      });
+      expect(timerSelectOnChange).toBeTypeOf("function");
+      await timerSelectOnChange!({ target: { value: "3600" } });
+      expect(onSetDisappearingTimer).toHaveBeenCalledWith(3600);
+
+      leaderboardSpy.mockRestore();
+      sharedSpy.mockRestore();
+    } finally {
+      effects.forEach((e) => e?.cleanup?.());
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      vi.doUnmock("react");
+      vi.resetModules();
+    }
   });
 
   it("renders Chat background Set/Change/Reset controls for direct, group, and Saved Notes conversations", () => {

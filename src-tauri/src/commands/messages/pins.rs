@@ -83,6 +83,12 @@ pub async fn message_pin_core(
             "Removed messages cannot be pinned.",
         ));
     }
+    if super::is_message_expired(row.expires_at, chrono::Utc::now()) {
+        return Err(AppError::new(
+            "MESSAGE_EXPIRED",
+            "Expired messages cannot be pinned.",
+        ));
+    }
 
     let pre_dto = decrypt_message_row(state, row.clone()).await?;
     if pre_dto.status != DecryptionStatus::Verified {
@@ -181,9 +187,14 @@ pub async fn message_list_pinned_core(
         .supabase
         .get_messages_by_ids(&sess.supabase_access_token, &pin_msg_ids)
         .await?;
+    let now = chrono::Utc::now();
     let rows: Vec<MessageRow> = rows_all
         .into_iter()
-        .filter(|r| r.conversation_id == cid && !r.is_removed)
+        .filter(|r| {
+            r.conversation_id == cid
+                && !r.is_removed
+                && !super::is_message_expired(r.expires_at, now)
+        })
         .collect();
 
     let mut user_ids: HashSet<Uuid> = rows.iter().map(|r| r.sender_id).collect();

@@ -13,7 +13,7 @@ impl SupabaseClient {
         access_token: &str,
         profile: &ProfileRow,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let body = serde_json::json!({
                 "id": profile.id,
                 "username": profile.username,
@@ -22,16 +22,10 @@ impl SupabaseClient {
                 "public_enc_key": vec_to_pg_bytea(&profile.public_enc_key),
                 "public_sign_key": vec_to_pg_bytea(&profile.public_sign_key),
             });
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/profiles", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
+            let (status, _) = self
+                .postgrest_request(reqwest::Method::POST, "profiles", access_token, Some(&body), &[])
+                .await?;
+            if !status.is_success() {
                 return Err(SupabaseError::Conflict("profile creation failed"));
             }
             return Ok(());
@@ -47,22 +41,22 @@ impl SupabaseClient {
         access_token: &str,
         backup: &ProfileKeyBackupRow,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let body = serde_json::json!({
                 "id": backup.id,
                 "wrapped_priv_keys": vec_to_pg_bytea(&backup.wrapped_priv_keys),
                 "kdf_salt": vec_to_pg_bytea(&backup.kdf_salt),
             });
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/profile_key_backups", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
+            let (status, _) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "profile_key_backups",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
                 return Err(SupabaseError::Conflict("key backup creation failed"));
             }
             return Ok(());
@@ -78,32 +72,19 @@ impl SupabaseClient {
         access_token: &str,
         user_id: Uuid,
     ) -> Result<ProfileKeyBackupRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/profile_key_backups?id=eq.{}",
-                    cfg.url, user_id
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::NotFound("key backup"));
-            }
-            let mut rows: Vec<RemoteProfileKeyBackupDto> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+        if self.config.is_some() {
+            let text = self
+                .postgrest_exec(
+                    reqwest::Method::GET,
+                    &format!("profile_key_backups?id=eq.{user_id}"),
+                    access_token,
+                    None,
+                    &[],
+                    SupabaseError::NotFound("key backup"),
+                )
+                .await?;
+            let mut rows: Vec<RemoteProfileKeyBackupDto> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             let row = rows.pop().ok_or(SupabaseError::NotFound("key backup"))?;
             return row.try_into();
         }
@@ -123,32 +104,21 @@ impl SupabaseClient {
         wrapped_priv_keys: &[u8],
         kdf_salt: &[u8],
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let body = serde_json::json!({
                 "wrapped_priv_keys": vec_to_pg_bytea(wrapped_priv_keys),
                 "kdf_salt": vec_to_pg_bytea(kdf_salt),
                 "updated_at": Utc::now(),
             });
-            let resp = self
-                .http
-                .patch(format!(
-                    "{}/rest/v1/profile_key_backups?id=eq.{}",
-                    cfg.url, user_id
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected("session expired"));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
+            self.postgrest_exec(
+                reqwest::Method::PATCH,
+                &format!("profile_key_backups?id=eq.{user_id}"),
+                access_token,
+                Some(&body),
+                &[],
+                SupabaseError::InvalidResponse,
+            )
+            .await?;
             return Ok(());
         }
 
@@ -171,32 +141,24 @@ impl SupabaseClient {
         recovery_kdf_salt: &[u8],
         recovery_auth_token: &str,
     ) -> Result<chrono::DateTime<Utc>, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/set_recovery_key_backup", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_recovery_wrapped_priv_keys": vec_to_pg_bytea(recovery_wrapped_priv_keys),
-                    "p_recovery_kdf_salt": vec_to_pg_bytea(recovery_kdf_salt),
-                    "p_recovery_auth_token": recovery_auth_token,
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected("session expired"));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
-            let ts: chrono::DateTime<Utc> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "p_recovery_wrapped_priv_keys": vec_to_pg_bytea(recovery_wrapped_priv_keys),
+                "p_recovery_kdf_salt": vec_to_pg_bytea(recovery_kdf_salt),
+                "p_recovery_auth_token": recovery_auth_token,
+            });
+            let text = self
+                .postgrest_exec(
+                    reqwest::Method::POST,
+                    "rpc/set_recovery_key_backup",
+                    access_token,
+                    Some(&body),
+                    &[],
+                    SupabaseError::InvalidResponse,
+                )
+                .await?;
+            let ts: chrono::DateTime<Utc> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return Ok(ts);
         }
 
@@ -220,33 +182,24 @@ impl SupabaseClient {
         access_token: &str,
         user_id: Uuid,
     ) -> Result<(bool, Option<chrono::DateTime<Utc>>), SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             #[derive(Deserialize)]
             struct StatusRow {
                 has_recovery_key: bool,
                 updated_at: Option<chrono::DateTime<Utc>>,
             }
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/get_recovery_key_status", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({}))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected("session expired"));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
-            let mut rows: Vec<StatusRow> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let text = self
+                .postgrest_exec(
+                    reqwest::Method::POST,
+                    "rpc/get_recovery_key_status",
+                    access_token,
+                    Some(&serde_json::json!({})),
+                    &[],
+                    SupabaseError::InvalidResponse,
+                )
+                .await?;
+            let mut rows: Vec<StatusRow> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             return Ok(rows
                 .pop()
                 .map(|r| (r.has_recovery_key, r.updated_at))
@@ -271,7 +224,7 @@ impl SupabaseClient {
         username: &str,
         recovery_auth_token: &str,
     ) -> Result<(Uuid, Vec<u8>, Vec<u8>), SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             #[derive(Deserialize)]
             struct FetchRow {
                 status: String,
@@ -279,29 +232,26 @@ impl SupabaseClient {
                 recovery_wrapped_priv_keys: Option<String>,
                 recovery_kdf_salt: Option<String>,
             }
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/fetch_recovery_backup", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(&cfg.anon_key)
-                .json(&serde_json::json!({
-                    "p_username": username,
-                    "p_recovery_auth_token": recovery_auth_token,
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let text = resp.text().await.unwrap_or_default();
+            let body = serde_json::json!({
+                "p_username": username,
+                "p_recovery_auth_token": recovery_auth_token,
+            });
+            let (status, text) = self
+                .postgrest_anon_request(
+                    reqwest::Method::POST,
+                    "rpc/fetch_recovery_backup",
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
                 if text.contains("RECOVERY_RATE_LIMITED") {
                     return Err(SupabaseError::Forbidden("recovery rate limited"));
                 }
                 return Err(SupabaseError::AuthRejected("invalid recovery key"));
             }
-            let mut rows: Vec<FetchRow> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let mut rows: Vec<FetchRow> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             let row = rows
                 .pop()
                 .ok_or(SupabaseError::AuthRejected("invalid recovery key"))?;
@@ -369,38 +319,35 @@ impl SupabaseClient {
         new_wrapped_priv_keys: &[u8],
         new_kdf_salt: &[u8],
     ) -> Result<Uuid, SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             #[derive(Deserialize)]
             struct CompleteRow {
                 status: String,
                 user_id: Option<Uuid>,
             }
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/complete_account_recovery", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(&cfg.anon_key)
-                .json(&serde_json::json!({
-                    "p_username": username,
-                    "p_recovery_auth_token": recovery_auth_token,
-                    "p_new_auth_password": new_auth_password,
-                    "p_new_wrapped_priv_keys": vec_to_pg_bytea(new_wrapped_priv_keys),
-                    "p_new_kdf_salt": vec_to_pg_bytea(new_kdf_salt),
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let text = resp.text().await.unwrap_or_default();
+            let body = serde_json::json!({
+                "p_username": username,
+                "p_recovery_auth_token": recovery_auth_token,
+                "p_new_auth_password": new_auth_password,
+                "p_new_wrapped_priv_keys": vec_to_pg_bytea(new_wrapped_priv_keys),
+                "p_new_kdf_salt": vec_to_pg_bytea(new_kdf_salt),
+            });
+            let (status, text) = self
+                .postgrest_anon_request(
+                    reqwest::Method::POST,
+                    "rpc/complete_account_recovery",
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
                 if text.contains("RECOVERY_RATE_LIMITED") {
                     return Err(SupabaseError::Forbidden("recovery rate limited"));
                 }
                 return Err(SupabaseError::AuthRejected("invalid recovery key"));
             }
-            let mut rows: Vec<CompleteRow> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let mut rows: Vec<CompleteRow> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             let row = rows
                 .pop()
                 .ok_or(SupabaseError::AuthRejected("invalid recovery key"))?;
@@ -461,30 +408,29 @@ impl SupabaseClient {
         new_wrapped_priv_keys: &[u8],
         new_kdf_salt: &[u8],
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/change_account_password", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_current_auth_password": current_auth_password,
-                    "p_new_auth_password": new_auth_password,
-                    "p_new_wrapped_priv_keys": vec_to_pg_bytea(new_wrapped_priv_keys),
-                    "p_new_kdf_salt": vec_to_pg_bytea(new_kdf_salt),
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "p_current_auth_password": current_auth_password,
+                "p_new_auth_password": new_auth_password,
+                "p_new_wrapped_priv_keys": vec_to_pg_bytea(new_wrapped_priv_keys),
+                "p_new_kdf_salt": vec_to_pg_bytea(new_kdf_salt),
+            });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/change_account_password",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                if is_auth_error(status.as_u16(), &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
                 }
-                if text.contains("INVALID_CREDENTIALS") || status == 403 {
+                if text.contains("INVALID_CREDENTIALS") || status.as_u16() == 403 {
                     return Err(SupabaseError::AuthRejected(
                         "current password is incorrect",
                     ));
@@ -534,29 +480,19 @@ impl SupabaseClient {
         access_token: &str,
         user_id: Uuid,
     ) -> Result<ProfileRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .get(format!("{}/rest/v1/profiles?id=eq.{}", cfg.url, user_id))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::NotFound("profile"));
-            }
-            let mut rows: Vec<RemoteProfileDto> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+        if self.config.is_some() {
+            let text = self
+                .postgrest_exec(
+                    reqwest::Method::GET,
+                    &format!("profiles?id=eq.{user_id}"),
+                    access_token,
+                    None,
+                    &[],
+                    SupabaseError::NotFound("profile"),
+                )
+                .await?;
+            let mut rows: Vec<RemoteProfileDto> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             let row = rows.pop().ok_or(SupabaseError::NotFound("profile"))?;
             return row.try_into();
         }
@@ -576,7 +512,7 @@ impl SupabaseClient {
         display_name: Option<&str>,
         avatar_path: Option<&str>,
     ) -> Result<ProfileRow, SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             let mut patch = serde_json::Map::new();
             if let Some(dn) = display_name {
                 patch.insert("display_name".into(), serde_json::json!(dn));
@@ -585,24 +521,21 @@ impl SupabaseClient {
                 patch.insert("avatar_path".into(), serde_json::json!(ap));
             }
             patch.insert("updated_at".into(), serde_json::json!(Utc::now()));
-
-            let resp = self
-                .http
-                .patch(format!("{}/rest/v1/profiles?id=eq.{}", cfg.url, user_id))
-                .header("apikey", &cfg.anon_key)
-                .header("Prefer", "return=representation")
-                .bearer_auth(access_token)
-                .json(&patch)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
+            let body = serde_json::Value::Object(patch);
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::PATCH,
+                    &format!("profiles?id=eq.{user_id}"),
+                    access_token,
+                    Some(&body),
+                    &[("Prefer", "return=representation")],
+                )
+                .await?;
+            if !status.is_success() {
                 return Err(SupabaseError::InvalidResponse);
             }
-            let mut rows: Vec<RemoteProfileDto> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let mut rows: Vec<RemoteProfileDto> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             let row = rows.pop().ok_or(SupabaseError::NotFound("profile"))?;
             return row.try_into();
         }
@@ -628,28 +561,28 @@ impl SupabaseClient {
         caller_id: Uuid,
         target_username: &str,
     ) -> Result<(bool, ProfileRow), SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             #[derive(Deserialize)]
             struct SendContactResp {
                 status: String,
                 profile: RemoteProfileDto,
             }
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/send_contact_request", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({ "target_username": target_username }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if resp.status().as_u16() == 404 {
+            let body = serde_json::json!({ "target_username": target_username });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/send_contact_request",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            let status_code = status.as_u16();
+            if status_code == 404 {
                 return Err(SupabaseError::NotFound("No user found"));
             }
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+            if !status.is_success() {
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
@@ -660,15 +593,13 @@ impl SupabaseClient {
                 if text.contains("CANNOT_ADD_SELF") {
                     return Err(SupabaseError::Conflict("cannot add yourself as a contact"));
                 }
-                if text.contains("CONTACT_BLOCKED") || status == 403 {
+                if text.contains("CONTACT_BLOCKED") || status_code == 403 {
                     return Err(SupabaseError::Forbidden("cannot send contact request"));
                 }
                 return Err(SupabaseError::InvalidResponse);
             }
-            let dto: SendContactResp = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let dto: SendContactResp =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
             let accepted = dto.status == "accepted";
             let profile: ProfileRow = dto.profile.try_into()?;
             return Ok((accepted, profile));
@@ -739,31 +670,31 @@ impl SupabaseClient {
         requester_id: Uuid,
         accept: bool,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/respond_contact_request", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_requester_id": requester_id,
-                    "p_action": if accept { "accept" } else { "decline" },
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+        if self.config.is_some() {
+            let body = serde_json::json!({
+                "p_requester_id": requester_id,
+                "p_action": if accept { "accept" } else { "decline" },
+            });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/respond_contact_request",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
                 }
-                if text.contains("REQUEST_NOT_FOUND") || status == 404 {
+                if text.contains("REQUEST_NOT_FOUND") || status_code == 404 {
                     return Err(SupabaseError::NotFound("contact request not found"));
                 }
-                if text.contains("CONTACT_BLOCKED") || status == 403 {
+                if text.contains("CONTACT_BLOCKED") || status_code == 403 {
                     return Err(SupabaseError::Forbidden("cannot accept contact request"));
                 }
                 return Err(SupabaseError::InvalidResponse);
@@ -805,27 +736,25 @@ impl SupabaseClient {
         caller_id: Uuid,
         recipient_id: Uuid,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/cancel_contact_request", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({
-                    "p_recipient_id": recipient_id,
-                }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+        if self.config.is_some() {
+            let body = serde_json::json!({ "p_recipient_id": recipient_id });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/cancel_contact_request",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                let status_code = status.as_u16();
+                if is_auth_error(status_code, &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
                 }
-                if text.contains("REQUEST_NOT_FOUND") || status == 404 {
+                if text.contains("REQUEST_NOT_FOUND") || status_code == 404 {
                     return Err(SupabaseError::NotFound("contact request not found"));
                 }
                 return Err(SupabaseError::InvalidResponse);
@@ -850,26 +779,16 @@ impl SupabaseClient {
         caller_id: Uuid,
         contact_id: Uuid,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/remove_contact", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({ "p_contact_id": contact_id }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
+        if self.config.is_some() {
+            self.postgrest_exec(
+                reqwest::Method::POST,
+                "rpc/remove_contact",
+                access_token,
+                Some(&serde_json::json!({ "p_contact_id": contact_id })),
+                &[],
+                SupabaseError::InvalidResponse,
+            )
+            .await?;
             return Ok(());
         }
 
@@ -893,20 +812,19 @@ impl SupabaseClient {
         caller_id: Uuid,
         target_user_id: Uuid,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/block_user", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({ "p_target_user_id": target_user_id }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
+        if self.config.is_some() {
+            let body = serde_json::json!({ "p_target_user_id": target_user_id });
+            let (status, text) = self
+                .postgrest_request(
+                    reqwest::Method::POST,
+                    "rpc/block_user",
+                    access_token,
+                    Some(&body),
+                    &[],
+                )
+                .await?;
+            if !status.is_success() {
+                if is_auth_error(status.as_u16(), &text) {
                     return Err(SupabaseError::AuthRejected(
                         "session expired, please log in again",
                     ));
@@ -953,26 +871,16 @@ impl SupabaseClient {
         caller_id: Uuid,
         target_user_id: Uuid,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/unblock_user", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({ "p_target_user_id": target_user_id }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
+        if self.config.is_some() {
+            self.postgrest_exec(
+                reqwest::Method::POST,
+                "rpc/unblock_user",
+                access_token,
+                Some(&serde_json::json!({ "p_target_user_id": target_user_id })),
+                &[],
+                SupabaseError::InvalidResponse,
+            )
+            .await?;
             return Ok(());
         }
 
@@ -988,32 +896,16 @@ impl SupabaseClient {
         access_token: &str,
         caller_id: Uuid,
     ) -> Result<Vec<ContactRequestRow>, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/contact_requests?or=(requester_id.eq.{},recipient_id.eq.{})&order=created_at.desc",
-                    cfg.url, caller_id, caller_id
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
-            return resp
-                .json::<Vec<ContactRequestRow>>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse);
+        if self.config.is_some() {
+            return self
+                .postgrest_get_json(
+                    &format!(
+                        "contact_requests?or=(requester_id.eq.{caller_id},recipient_id.eq.{caller_id})&order=created_at.desc"
+                    ),
+                    access_token,
+                    &[],
+                )
+                .await;
         }
 
         let store = self.local_store.lock().expect("local store lock");
@@ -1032,32 +924,14 @@ impl SupabaseClient {
         access_token: &str,
         caller_id: Uuid,
     ) -> Result<Vec<BlockedUserRow>, SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/blocked_users?blocker_id=eq.{}&order=created_at.desc",
-                    cfg.url, caller_id
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected(
-                        "session expired, please log in again",
-                    ));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
-            return resp
-                .json::<Vec<BlockedUserRow>>()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse);
+        if self.config.is_some() {
+            return self
+                .postgrest_get_json(
+                    &format!("blocked_users?blocker_id=eq.{caller_id}&order=created_at.desc"),
+                    access_token,
+                    &[],
+                )
+                .await;
         }
 
         let store = self.local_store.lock().expect("local store lock");
@@ -1076,50 +950,24 @@ impl SupabaseClient {
         access_token: &str,
         caller_id: Uuid,
     ) -> Result<Vec<ProfileRow>, SupabaseError> {
-        if let Some(cfg) = &self.config {
+        if self.config.is_some() {
             #[derive(Deserialize)]
             struct ContactJoin {
                 contact_id: Uuid,
             }
-            let resp = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/contacts?user_id=eq.{}&select=contact_id",
-                    cfg.url, caller_id
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                return Err(SupabaseError::InvalidResponse);
-            }
-            let joins: Vec<ContactJoin> = resp
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let joins: Vec<ContactJoin> = self
+                .postgrest_get_paginated(
+                    &format!(
+                        "contacts?user_id=eq.{caller_id}&select=contact_id&order=contact_id.asc"
+                    ),
+                    access_token,
+                )
+                .await?;
             if joins.is_empty() {
                 return Ok(vec![]);
             }
-            let ids: Vec<String> = joins.iter().map(|j| j.contact_id.to_string()).collect();
-            let resp2 = self
-                .http
-                .get(format!(
-                    "{}/rest/v1/profiles?id=in.({})",
-                    cfg.url,
-                    ids.join(",")
-                ))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            let rows: Vec<RemoteProfileDto> = resp2
-                .json()
-                .await
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            return rows.into_iter().map(TryInto::try_into).collect();
+            let ids: Vec<Uuid> = joins.into_iter().map(|j| j.contact_id).collect();
+            return self.get_profiles_by_ids(access_token, &ids).await;
         }
 
         let store = self.local_store.lock().expect("local store lock");
@@ -1136,24 +984,16 @@ impl SupabaseClient {
         caller_id: Uuid,
         enabled: bool,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/set_last_active_sharing", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({ "p_enabled": enabled }))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected("session expired"));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
+        if self.config.is_some() {
+            self.postgrest_exec(
+                reqwest::Method::POST,
+                "rpc/set_last_active_sharing",
+                access_token,
+                Some(&serde_json::json!({ "p_enabled": enabled })),
+                &[],
+                SupabaseError::InvalidResponse,
+            )
+            .await?;
             return Ok(());
         }
 
@@ -1174,24 +1014,16 @@ impl SupabaseClient {
         access_token: &str,
         caller_id: Uuid,
     ) -> Result<(), SupabaseError> {
-        if let Some(cfg) = &self.config {
-            let resp = self
-                .http
-                .post(format!("{}/rest/v1/rpc/touch_last_active", cfg.url))
-                .header("apikey", &cfg.anon_key)
-                .bearer_auth(access_token)
-                .json(&serde_json::json!({}))
-                .send()
-                .await
-                .map_err(|_| SupabaseError::NetworkError)?;
-            if !resp.status().is_success() {
-                let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
-                if is_auth_error(status, &text) {
-                    return Err(SupabaseError::AuthRejected("session expired"));
-                }
-                return Err(SupabaseError::InvalidResponse);
-            }
+        if self.config.is_some() {
+            self.postgrest_exec(
+                reqwest::Method::POST,
+                "rpc/touch_last_active",
+                access_token,
+                Some(&serde_json::json!({})),
+                &[],
+                SupabaseError::InvalidResponse,
+            )
+            .await?;
             return Ok(());
         }
 

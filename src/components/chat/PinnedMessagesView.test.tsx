@@ -192,4 +192,68 @@ describe("PinnedMessagesView nicknames", () => {
     expect(html).toContain("Pinned by Bob (Ops)");
     expect(html).not.toContain("Original Bob");
   });
+
+  it("blocks unverified, removed, and expired pins and renders file attachments as safe file cards", () => {
+    const html = renderToStaticMarkup(
+      <PinnedMessagesView
+        pinnedMessages={[
+          makePin("m-removed", "2026-11-30T10:00:00Z", {
+            is_removed: true,
+            text: "Secret removed text",
+          }),
+          makePin("m-expired", "2026-11-30T10:01:00Z", {
+            expires_at: "2020-01-01T00:00:00Z",
+            text: "Secret expired text",
+          }),
+          makePin("m-bad", "2026-11-30T10:02:00Z", {
+            status: "verification_failed",
+            text: "Secret tampered text",
+          }),
+          makePin("m-file", "2026-11-30T10:03:00Z", {
+            text: null,
+            attachment: {
+              file_name: "audit-report.pdf",
+              mime_type: "application/pdf",
+              size_bytes: 2048,
+              kind: "file",
+              is_executable: false,
+              is_spoiler: false,
+              width: null,
+              height: null,
+              media_url: "privatetalk-media://localhost/c1/m-file",
+            },
+          }),
+        ]}
+        currentUserId="u1"
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+      />
+    );
+    expect(html).not.toContain("Secret removed text");
+    expect(html).not.toContain("Secret expired text");
+    expect(html).not.toContain("Secret tampered text");
+    expect(html).toContain("Message removed — pinned content hidden.");
+    expect(html).toContain("Disappearing message expired — content hidden.");
+    expect(html).toContain("Verification failed — pinned content blocked.");
+    expect(html).toContain("audit-report.pdf");
+    expect(html).toContain("Save");
+    expect(html).not.toContain("privatetalk-media://");
+  });
+
+  it("excludes expired pins from PinnedMessageBanner", () => {
+    const html = renderToStaticMarkup(
+      <PinnedMessageBanner
+        conversationId="c1"
+        pinnedMessages={[
+          makePin("m-expired", "2026-11-30T10:01:00Z", {
+            expires_at: "2020-01-01T00:00:00Z",
+            text: "Secret expired text",
+          }),
+        ]}
+        onJumpToMessage={() => {}}
+        onOpenAllPins={() => {}}
+      />
+    );
+    expect(html).toBe("");
+  });
 });

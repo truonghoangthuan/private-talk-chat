@@ -831,3 +831,227 @@ async fn stalled_chat_media_download_and_upload_abort_at_inactivity_timeout() {
         .expect_err("stalled upload must abort cleanly");
     assert!(matches!(ul_err, SupabaseError::NetworkError));
 }
+
+#[tokio::test]
+async fn postgrest_paginates_past_1000_rows_and_batches_contact_profiles() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let cid = Uuid::new_v4();
+    let mid = Uuid::new_v4();
+    let uid = Uuid::new_v4();
+    let mut all_reads = Vec::new();
+    let mut all_reactions = Vec::new();
+    let mut all_votes = Vec::new();
+    let mut all_members = Vec::new();
+    let mut all_keys = Vec::new();
+    let mut all_contacts = Vec::new();
+
+    for i in 0..1050usize {
+        let u = Uuid::new_v4();
+        all_reads.push(serde_json::json!({
+            "conversation_id": cid,
+            "message_id": mid,
+            "user_id": u,
+            "seen_at": "2026-12-01T00:00:00Z"
+        }));
+        all_reactions.push(serde_json::json!({
+            "conversation_id": cid,
+            "message_id": mid,
+            "user_id": u,
+            "epoch": 1,
+            "nonce": "\\x0102",
+            "ciphertext": "\\x0304",
+            "signature": "\\x0506",
+            "updated_at": "2026-12-01T00:00:00Z"
+        }));
+        all_votes.push(serde_json::json!({
+            "conversation_id": cid,
+            "message_id": mid,
+            "user_id": u,
+            "epoch": 1,
+            "nonce": "\\x0102",
+            "ciphertext": "\\x0304",
+            "signature": "\\x0506",
+            "updated_at": "2026-12-01T00:00:00Z"
+        }));
+        all_members.push(serde_json::json!({
+            "conversation_id": cid,
+            "user_id": u,
+            "added_by": uid,
+            "joined_at": "2026-12-01T00:00:00Z"
+        }));
+        all_keys.push(serde_json::json!({
+            "conversation_id": cid,
+            "epoch": (i as i32) + 1,
+            "recipient_id": uid,
+            "distributor_id": uid,
+            "ephemeral_pub_key": "\\x0102",
+            "nonce": "\\x0304",
+            "wrapped_key": "\\x0506",
+            "signature": "\\x0708",
+            "created_at": "2026-12-01T00:00:00Z"
+        }));
+        all_contacts.push(serde_json::json!({ "contact_id": u }));
+    }
+
+    let profile_reqs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let profile_reqs_srv = Arc::clone(&profile_reqs);
+    let data = Arc::new((all_reads, all_reactions, all_votes, all_members, all_keys, all_contacts));
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let data = Arc::clone(&data);
+            let profile_reqs_srv = Arc::clone(&profile_reqs_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                let range_line = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .unwrap_or("");
+                let (start, end) = range_line
+                    .split_once(':')
+                    .map(|(_, v)| v.trim())
+                    .and_then(|v| v.split_once('-'))
+                    .and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)))
+                    .unwrap_or((0, 999));
+
+                let slice_json = |arr: &Vec<serde_json::Value>| -> String {
+                    let hi = (end + 1).min(arr.len());
+                    let lo = start.min(hi);
+                    serde_json::to_string(&arr[lo..hi]).unwrap()
+                };
+
+                let body = if first_line.contains("/rest/v1/message_reads") {
+                    slice_json(&data.0)
+                } else if first_line.contains("/rest/v1/message_reactions") {
+                    slice_json(&data.1)
+                } else if first_line.contains("/rest/v1/poll_votes") {
+                    slice_json(&data.2)
+                } else if first_line.contains("/rest/v1/conversation_members") {
+                    slice_json(&data.3)
+                } else if first_line.contains("/rest/v1/conversation_member_keys") {
+                    slice_json(&data.4)
+                } else if first_line.contains("/rest/v1/contacts") {
+                    slice_json(&data.5)
+                } else if first_line.contains("/rest/v1/profiles") {
+                    profile_reqs_srv.lock().unwrap().push(first_line.clone());
+                    // Return empty or dummy profiles matching requested batch
+                    "[]".to_string()
+                } else {
+                    "[]".to_string()
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".into(),
+    }));
+
+    assert_eq!(client.list_message_reads_for_messages("tok", cid, &[mid]).await.unwrap().len(), 1050);
+    assert_eq!(client.list_reactions_for_messages("tok", cid, &[mid]).await.unwrap().len(), 1050);
+    assert_eq!(client.list_poll_votes_for_messages("tok", cid, &[mid]).await.unwrap().len(), 1050);
+    assert_eq!(client.list_conversation_members("tok", cid).await.unwrap().len(), 1050);
+    assert_eq!(client.list_conversation_members_for_conversations("tok", &[cid]).await.unwrap().len(), 1050);
+    assert_eq!(client.list_member_keys_for_recipient("tok", cid, uid).await.unwrap().len(), 1050);
+    assert_eq!(client.list_member_keys_for_conversations("tok", &[cid], uid).await.unwrap().len(), 1050);
+    let _ = client.list_contacts("tok", uid).await.unwrap();
+    assert!(
+        profile_reqs.lock().unwrap().len() >= 11,
+        "1050 contacts must be chunked through get_profiles_by_ids"
+    );
+}
+
+#[tokio::test]
+async fn postgrest_paginates_exact_1000_rows_with_http_416_terminal_page() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let cid = Uuid::new_v4();
+    let mid = Uuid::new_v4();
+    let mut rows = Vec::with_capacity(1000);
+    for _ in 0..1000usize {
+        rows.push(serde_json::json!({
+            "conversation_id": cid,
+            "message_id": mid,
+            "user_id": Uuid::new_v4(),
+            "seen_at": "2026-12-01T00:00:00Z"
+        }));
+    }
+    let data = Arc::new(rows);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let data = Arc::clone(&data);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let range_line = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .unwrap_or("");
+                let (start, end) = range_line
+                    .split_once(':')
+                    .map(|(_, v)| v.trim())
+                    .and_then(|v| v.split_once('-'))
+                    .and_then(|(a, b)| Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)))
+                    .unwrap_or((0, 999));
+
+                if start >= data.len() {
+                    let body = r#"{"code":"PGRST103","details":"Requested range not satisfiable"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                let hi = (end + 1).min(data.len());
+                let body = serde_json::to_string(&data[start..hi]).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".into(),
+    }));
+    let got = client
+        .list_message_reads_for_messages("tok", cid, &[mid])
+        .await
+        .expect("exact 1000 rows must handle terminal 416 cleanly");
+    assert_eq!(got.len(), 1000);
+}

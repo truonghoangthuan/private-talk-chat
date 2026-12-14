@@ -253,17 +253,43 @@ impl AppState {
             .clear();
     }
 
-    pub async fn ensure_active_session(&self) -> Result<DpapiProtectedSession, AppError> {
-        let sess = self.active_session()?;
-        if sess.is_locked {
-            return Err(AppError::new("SESSION_LOCKED", "Session is locked."));
-        }
-        if !jwt_is_expiring(&sess.supabase_access_token, 60) {
-            return Ok(sess);
-        }
+    pub async fn clear_session_fail_closed_for_user(&self, expected_user_id: Uuid) -> bool {
+        let file_lock = Arc::clone(&self.session_file_lock);
+        let session_arc = Arc::clone(&self.session);
+        let session_path = self.session_path.clone();
+        let cleared = tokio::task::spawn_blocking(move || {
+            let _file_guard = file_lock.lock().expect("session file lock");
+            let mut guard = session_arc.lock().expect("session mutex");
+            if guard.as_ref().is_none_or(|s| s.user_id != expected_user_id) {
+                return false;
+            }
+            drop(guard.take());
+            let _ = delete_session_at_path(&session_path);
+            true
+        })
+        .await
+        .unwrap_or(false);
 
+        if cleared {
+            self.realtime.disconnect();
+            self.clear_ephemeral_caches();
+        }
+        cleared
+    }
+
+    pub async fn refresh_session_tokens_coordinated(
+        &self,
+        expected_user_id: Uuid,
+        allow_locked: bool,
+    ) -> Result<DpapiProtectedSession, AppError> {
         let _guard = self.refresh_lock.lock().await;
         let current = self.active_session()?;
+        if current.user_id != expected_user_id {
+            return Err(AppError::new("NOT_AUTHENTICATED", "No active session"));
+        }
+        if current.is_locked && !allow_locked {
+            return Err(AppError::new("SESSION_LOCKED", "Session is locked."));
+        }
         if !jwt_is_expiring(&current.supabase_access_token, 60) {
             return Ok(current);
         }
@@ -274,34 +300,56 @@ impl AppState {
             .await
         {
             Ok(tokens) => {
-                let updated = self
-                    .mutate_session_for_user(current.user_id, move |cur| {
+                let file_lock = Arc::clone(&self.session_file_lock);
+                let session_arc = Arc::clone(&self.session);
+                let session_path = self.session_path.clone();
+                let updated = tokio::task::spawn_blocking(move || {
+                    let _file_guard = file_lock.lock().expect("session file lock");
+                    let snapshot = {
+                        let mut guard = session_arc.lock().expect("session mutex");
+                        let Some(cur) = guard.as_mut() else {
+                            return Err(AppError::new("NOT_AUTHENTICATED", "No active session"));
+                        };
+                        if cur.user_id != expected_user_id {
+                            return Err(AppError::new("NOT_AUTHENTICATED", "No active session"));
+                        }
+                        if cur.is_locked && !allow_locked {
+                            return Err(AppError::new("SESSION_LOCKED", "Session is locked."));
+                        }
                         cur.supabase_access_token = tokens.access_token;
                         cur.supabase_refresh_token = tokens.refresh_token;
-                    })
-                    .await?
-                    .ok_or_else(|| AppError::new("NOT_AUTHENTICATED", "No active session"))?;
+                        cur.clone()
+                    };
+                    save_session_to_path(&session_path, &snapshot).map_err(|_| {
+                        AppError::new("DPAPI_ERROR", "Failed to persist Windows DPAPI session")
+                    })?;
+                    Ok(snapshot)
+                })
+                .await
+                .map_err(|_| AppError::new("DPAPI_ERROR", "Session persistence task failed"))??;
+
                 self.realtime.push_access_token(&updated.supabase_access_token);
                 Ok(updated)
             }
             Err(SupabaseError::AuthRejected(_)) => {
-                self.realtime.disconnect();
-                self.clear_ephemeral_caches();
-                let file_lock = Arc::clone(&self.session_file_lock);
-                let session_arc = Arc::clone(&self.session);
-                let session_path = self.session_path.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _file_guard = file_lock.lock().expect("session file lock");
-                    *session_arc.lock().expect("session mutex") = None;
-                    let _ = delete_session_at_path(&session_path);
-                })
-                .await;
+                self.clear_session_fail_closed_for_user(expected_user_id).await;
                 Err(AppError::from(SupabaseError::AuthRejected(
                     "session expired, please log in again",
                 )))
             }
             Err(err) => Err(AppError::from(err)),
         }
+    }
+
+    pub async fn ensure_active_session(&self) -> Result<DpapiProtectedSession, AppError> {
+        let sess = self.active_session()?;
+        if sess.is_locked {
+            return Err(AppError::new("SESSION_LOCKED", "Session is locked."));
+        }
+        if !jwt_is_expiring(&sess.supabase_access_token, 60) {
+            return Ok(sess);
+        }
+        self.refresh_session_tokens_coordinated(sess.user_id, false).await
     }
 }
 

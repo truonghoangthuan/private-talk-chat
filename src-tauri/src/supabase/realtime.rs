@@ -57,23 +57,31 @@ fn parse_availability_str(raw: Option<&str>) -> AvailabilityStatus {
     }
 }
 
-fn parse_presence_entry(val: &serde_json::Value) -> PresenceState {
-    let meta = val
-        .get("metas")
-        .and_then(|m| m.as_array())
-        .and_then(|arr| arr.first());
-    let availability = parse_availability_str(
-        meta.and_then(|m| m.get("availability"))
-            .and_then(|v| v.as_str()),
-    );
-    let status_note = sanitize_incoming_status_note(
-        meta.and_then(|m| m.get("status_note"))
-            .and_then(|v| v.as_str()),
-    );
-    PresenceState {
-        availability,
-        status_note,
-    }
+fn parse_presence_metas_with_refs(val: &serde_json::Value) -> Vec<(String, PresenceState)> {
+    let Some(arr) = val.get("metas").and_then(|m| m.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .enumerate()
+        .map(|(idx, meta)| {
+            let phx_ref = meta
+                .get("phx_ref")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("__idx_{idx}"));
+            let availability = parse_availability_str(meta.get("availability").and_then(|v| v.as_str()));
+            let status_note =
+                sanitize_incoming_status_note(meta.get("status_note").and_then(|v| v.as_str()));
+            (
+                phx_ref,
+                PresenceState {
+                    availability,
+                    status_note,
+                },
+            )
+        })
+        .collect()
 }
 
 fn parse_presence_share_last_active(val: &serde_json::Value) -> bool {
@@ -101,6 +109,7 @@ pub struct TypingEntry {
 /// supervised reconnection, token refresh push, and Phoenix WebSocket connection to Supabase Realtime.
 pub struct RealtimeManager {
     presence_by_user: Arc<Mutex<HashMap<Uuid, PresenceState>>>,
+    presence_refs_by_user: Arc<Mutex<HashMap<Uuid, HashMap<String, PresenceState>>>>,
     local_presence: Arc<Mutex<PresenceState>>,
     local_user_id: Arc<Mutex<Option<Uuid>>>,
     locked_away: Arc<AtomicBool>,
@@ -125,6 +134,7 @@ impl RealtimeManager {
     pub fn new() -> Self {
         Self {
             presence_by_user: Arc::new(Mutex::new(HashMap::new())),
+            presence_refs_by_user: Arc::new(Mutex::new(HashMap::new())),
             local_presence: Arc::new(Mutex::new(PresenceState::default())),
             local_user_id: Arc::new(Mutex::new(None)),
             locked_away: Arc::new(AtomicBool::new(false)),
@@ -473,6 +483,7 @@ impl RealtimeManager {
         );
 
         let presence_by_user = Arc::clone(&self.presence_by_user);
+        let presence_refs_by_user = Arc::clone(&self.presence_refs_by_user);
         let local_presence = Arc::clone(&self.local_presence);
         let locked_away = Arc::clone(&self.locked_away);
         let share_last_active = Arc::clone(&self.share_last_active);
@@ -495,7 +506,20 @@ impl RealtimeManager {
 
                 let token = if is_first_attempt {
                     is_first_attempt = false;
-                    initial_access_token.clone()
+                    if super::auth::jwt_is_expiring(&initial_access_token, 60) {
+                        if let Some(ref provider) = token_provider {
+                            if let Some(fresh) = provider().await {
+                                *current_token.lock().expect("token lock") = Some(fresh.clone());
+                                fresh
+                            } else {
+                                initial_access_token.clone()
+                            }
+                        } else {
+                            initial_access_token.clone()
+                        }
+                    } else {
+                        initial_access_token.clone()
+                    }
                 } else if let Some(ref provider) = token_provider {
                     match provider().await {
                         Some(fresh) => {
@@ -617,6 +641,37 @@ impl RealtimeManager {
                             if write.send(WsMessage::Text(hb.into())).await.is_err() {
                                 break false;
                             }
+                            let needs_refresh = current_token
+                                .lock()
+                                .expect("token lock")
+                                .as_deref()
+                                .is_some_and(|t| super::auth::jwt_is_expiring(t, 60));
+                            if needs_refresh {
+                                if let Some(ref provider) = token_provider {
+                                    if let Some(fresh) = provider().await {
+                                        *current_token.lock().expect("token lock") = Some(fresh.clone());
+                                        let mut topics = vec![
+                                            "realtime:public".to_string(),
+                                            "realtime:presence:global".to_string(),
+                                        ];
+                                        if let Some(cid) = *active_room.lock().expect("active_room lock") {
+                                            topics.push(format!("realtime:room:{cid}"));
+                                        }
+                                        for topic in topics {
+                                            let frame = serde_json::json!({
+                                                "topic": topic,
+                                                "event": "access_token",
+                                                "payload": { "access_token": fresh },
+                                                "ref": "tok"
+                                            })
+                                            .to_string();
+                                            if write.send(WsMessage::Text(frame.into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Some(msg) = out_rx.recv() => {
                             if write.send(WsMessage::Text(msg.into())).await.is_err() {
@@ -628,6 +683,17 @@ impl RealtimeManager {
                                 Some(Ok(WsMessage::Text(text))) => {
                                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                                         let event = val.get("event").and_then(|e| e.as_str()).unwrap_or("");
+                                        if event == "phx_error"
+                                            || event == "phx_close"
+                                            || (event == "phx_reply"
+                                                && val.pointer("/payload/status").and_then(|s| s.as_str())
+                                                    == Some("error"))
+                                            || (event == "system"
+                                                && val.pointer("/payload/status").and_then(|s| s.as_str())
+                                                    == Some("error"))
+                                        {
+                                            break false;
+                                        }
                                         if event == "presence_state" {
                                             if let Some(map) = val.get("payload").and_then(|v| v.as_object()) {
                                                 let eff_local = if locked_away.load(Ordering::SeqCst) {
@@ -639,14 +705,48 @@ impl RealtimeManager {
                                                     local_presence.lock().expect("local_presence lock").clone()
                                                 };
                                                 let mut guard = presence_by_user.lock().expect("presence_by_user");
+                                                let mut refs_guard = presence_refs_by_user.lock().expect("presence_refs_by_user");
                                                 let mut share_guard = peer_share_last_active.lock().expect("peer_share_last_active");
                                                 let mut last_guard = peer_last_active.lock().expect("peer_last_active");
                                                 guard.clear();
+                                                refs_guard.clear();
                                                 guard.insert(user_id, eff_local);
                                                 for (k, entry_val) in map {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
                                                         if uid != user_id {
-                                                            guard.insert(uid, parse_presence_entry(entry_val));
+                                                            let metas = parse_presence_metas_with_refs(entry_val);
+                                                            if let Some((_, latest)) = metas.last().cloned() {
+                                                                let mut by_ref = HashMap::new();
+                                                                for (r, st) in metas {
+                                                                    by_ref.insert(r, st);
+                                                                }
+                                                                refs_guard.insert(uid, by_ref);
+                                                                guard.insert(uid, latest);
+                                                                let shared = parse_presence_share_last_active(entry_val);
+                                                                share_guard.insert(uid, shared);
+                                                                if !shared {
+                                                                    last_guard.insert(uid, None);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if event == "presence_diff" {
+                                            if let Some(joins) = val.pointer("/payload/joins").and_then(|v| v.as_object()) {
+                                                let mut guard = presence_by_user.lock().expect("presence_by_user");
+                                                let mut refs_guard = presence_refs_by_user.lock().expect("presence_refs_by_user");
+                                                let mut share_guard = peer_share_last_active.lock().expect("peer_share_last_active");
+                                                let mut last_guard = peer_last_active.lock().expect("peer_last_active");
+                                                for (k, entry_val) in joins {
+                                                    if let Ok(uid) = Uuid::parse_str(k) {
+                                                        let metas = parse_presence_metas_with_refs(entry_val);
+                                                        if let Some((_, latest)) = metas.last().cloned() {
+                                                            let by_ref = refs_guard.entry(uid).or_default();
+                                                            for (r, st) in metas {
+                                                                by_ref.insert(r, st);
+                                                            }
+                                                            guard.insert(uid, latest);
                                                             let shared = parse_presence_share_last_active(entry_val);
                                                             share_guard.insert(uid, shared);
                                                             if !shared {
@@ -656,38 +756,38 @@ impl RealtimeManager {
                                                     }
                                                 }
                                             }
-                                        } else if event == "presence_diff" {
-                                            if let Some(joins) = val.pointer("/payload/joins").and_then(|v| v.as_object()) {
-                                                let mut guard = presence_by_user.lock().expect("presence_by_user");
-                                                let mut share_guard = peer_share_last_active.lock().expect("peer_share_last_active");
-                                                let mut last_guard = peer_last_active.lock().expect("peer_last_active");
-                                                for (k, entry_val) in joins {
-                                                    if let Ok(uid) = Uuid::parse_str(k) {
-                                                        guard.insert(uid, parse_presence_entry(entry_val));
-                                                        let shared = parse_presence_share_last_active(entry_val);
-                                                        share_guard.insert(uid, shared);
-                                                        if !shared {
-                                                            last_guard.insert(uid, None);
-                                                        }
-                                                    }
-                                                }
-                                            }
                                             if let Some(leaves) = val.pointer("/payload/leaves").and_then(|v| v.as_object()) {
                                                 let mut guard = presence_by_user.lock().expect("presence_by_user");
+                                                let mut refs_guard = presence_refs_by_user.lock().expect("presence_refs_by_user");
                                                 let mut share_guard = peer_share_last_active.lock().expect("peer_share_last_active");
                                                 let mut last_guard = peer_last_active.lock().expect("peer_last_active");
                                                 let now = Utc::now();
                                                 for (k, entry_val) in leaves {
                                                     if let Ok(uid) = Uuid::parse_str(k) {
                                                         if uid != user_id {
-                                                            guard.remove(&uid);
-                                                            let shared = if entry_val.get("metas").is_some() {
-                                                                parse_presence_share_last_active(entry_val)
+                                                            let metas = parse_presence_metas_with_refs(entry_val);
+                                                            if metas.is_empty() {
+                                                                refs_guard.remove(&uid);
+                                                            } else if let Some(by_ref) = refs_guard.get_mut(&uid) {
+                                                                for (r, _) in &metas {
+                                                                    by_ref.remove(r);
+                                                                }
+                                                                if by_ref.is_empty() {
+                                                                    refs_guard.remove(&uid);
+                                                                }
+                                                            }
+                                                            if let Some(remaining) = refs_guard.get(&uid).and_then(|m| m.values().next().cloned()) {
+                                                                guard.insert(uid, remaining);
                                                             } else {
-                                                                share_guard.get(&uid).copied().unwrap_or(true)
-                                                            };
-                                                            share_guard.insert(uid, shared);
-                                                            last_guard.insert(uid, if shared { Some(now) } else { None });
+                                                                guard.remove(&uid);
+                                                                let shared = if entry_val.get("metas").is_some() {
+                                                                    parse_presence_share_last_active(entry_val)
+                                                                } else {
+                                                                    share_guard.get(&uid).copied().unwrap_or(true)
+                                                                };
+                                                                share_guard.insert(uid, shared);
+                                                                last_guard.insert(uid, if shared { Some(now) } else { None });
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -781,6 +881,10 @@ impl RealtimeManager {
         *self.local_presence.lock().expect("local_presence lock") = PresenceState::default();
         self.locked_away.store(false, Ordering::SeqCst);
         self.presence_by_user.lock().expect("presence_by_user lock").clear();
+        self.presence_refs_by_user
+            .lock()
+            .expect("presence_refs_by_user lock")
+            .clear();
         self.typing_by_conv.lock().expect("typing lock").clear();
     }
 }

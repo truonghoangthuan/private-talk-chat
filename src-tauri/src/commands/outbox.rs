@@ -112,7 +112,7 @@ fn outbox_entry_to_dto(entry: &OutboxEntry) -> OutboxItemDto {
     outbox_entry_to_dto_with_sending(entry, &empty)
 }
 
-fn emit_outbox_updated<R: Runtime>(
+pub(crate) fn emit_outbox_updated<R: Runtime>(
     app: Option<&AppHandle<R>>,
     state: &AppState,
     entries: &[OutboxEntry],
@@ -129,6 +129,14 @@ fn emit_outbox_updated<R: Runtime>(
             .collect();
         let _ = handle.emit("outbox:updated", serde_json::json!({ "items": items }));
     }
+}
+
+pub(crate) fn emit_current_outbox_updated<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
+    let entries = state
+        .active_session()
+        .map(|s| s.outbox.clone())
+        .unwrap_or_default();
+    emit_outbox_updated(Some(app), state, &entries);
 }
 
 pub async fn outbox_list_core(
@@ -546,8 +554,15 @@ pub async fn outbox_enqueue_batch_core(
     Ok(dtos)
 }
 
+pub async fn outbox_flush_with_emitter(
+    state: &AppState,
+    emit: &(dyn Fn(&str, serde_json::Value) + Send + Sync),
+) -> Result<(), AppError> {
+    outbox_flush_inner(state, emit).await.map(|_| ())
+}
+
 pub async fn outbox_flush_headless(state: &AppState) -> Result<(), AppError> {
-    outbox_flush_inner(state, &|_, _| {}).await.map(|_| ())
+    outbox_flush_with_emitter(state, &|_, _| {}).await
 }
 
 pub async fn outbox_flush_core<R: Runtime>(
@@ -630,7 +645,23 @@ async fn outbox_flush_inner(
         if cur_sess.is_locked || cur_sess.user_id != user_id {
             break;
         }
-        // Pick up any newly enqueued items appended while flushing.
+        // Reconcile working_outbox against live cur_sess.outbox: drop cancelled/purged items,
+        // sync live status updates, and pick up any newly enqueued items.
+        let live_by_id: HashMap<Uuid, &OutboxEntry> = cur_sess
+            .outbox
+            .iter()
+            .map(|e| (e.client_id, e))
+            .collect();
+        working_outbox.retain(|w| live_by_id.contains_key(&w.client_id));
+        for w in &mut working_outbox {
+            if let Some(live) = live_by_id.get(&w.client_id) {
+                if !failed_updates.contains_key(&w.client_id) {
+                    w.status = live.status;
+                    w.retry_count = live.retry_count;
+                    w.error_message = live.error_message.clone();
+                }
+            }
+        }
         for e in &cur_sess.outbox {
             if !delivered_ids.contains(&e.client_id)
                 && !working_outbox.iter().any(|w| w.client_id == e.client_id)
@@ -721,6 +752,16 @@ async fn outbox_flush_inner(
             sending.clone()
         };
 
+        let reconcile_cancelled = |working: &mut Vec<OutboxEntry>| {
+            if let Ok(cur_sess) = state.active_session() {
+                if cur_sess.user_id == user_id && !cur_sess.is_locked {
+                    let live_ids: std::collections::HashSet<Uuid> =
+                        cur_sess.outbox.iter().map(|e| e.client_id).collect();
+                    working.retain(|w| live_ids.contains(&w.client_id));
+                }
+            }
+        };
+
         match send_res {
             Ok(delivered_msg) => {
                 state
@@ -730,6 +771,12 @@ async fn outbox_flush_inner(
                     .remove(&target_cid);
                 delivered_ids.insert(target_cid);
                 working_outbox.retain(|e| e.client_id != target_cid);
+                let _ = state
+                    .mutate_session_for_user(user_id, move |cur| {
+                        cur.outbox.retain(|e| e.client_id != target_cid);
+                    })
+                    .await;
+                reconcile_cancelled(&mut working_outbox);
                 emit(
                     "outbox:delivered",
                     serde_json::json!({
@@ -757,6 +804,7 @@ async fn outbox_flush_inner(
                     item.error_message = Some(err_msg.clone());
                 }
                 failed_updates.insert(target_cid, (next_retry_count, next_status, Some(err_msg)));
+                reconcile_cancelled(&mut working_outbox);
                 emit(
                     "outbox:updated",
                     serde_json::json!({ "items": build_emit_items(&working_outbox, &sending_snapshot) }),

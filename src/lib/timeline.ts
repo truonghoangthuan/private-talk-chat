@@ -9,7 +9,7 @@ import type {
 } from "./types";
 import { formatCalendarDateDivider } from "./formatting";
 
-export interface TimelineMessageItem {
+interface TimelineMessageItem {
   kind: "message";
   message: MessageDto;
   isGroupedWithPrev: boolean;
@@ -17,28 +17,28 @@ export interface TimelineMessageItem {
   visibleSeenBy: SeenReceiptDto[];
 }
 
-export interface TimelineDateDividerItem {
+interface TimelineDateDividerItem {
   kind: "date_divider";
   id: string;
   label: string;
 }
 
-export interface TimelineUnreadDividerItem {
+interface TimelineUnreadDividerItem {
   kind: "unread_divider";
   id: string;
 }
 
-export type TimelineRenderItem =
+type TimelineRenderItem =
   | TimelineMessageItem
   | TimelineDateDividerItem
   | TimelineUnreadDividerItem;
 
-export interface ScrollFollowState {
+interface ScrollFollowState {
   shouldAutoScroll: boolean;
   unseenCount: number;
 }
 
-export interface SearchHighlightSegment {
+interface SearchHighlightSegment {
   text: string;
   isMatch: boolean;
 }
@@ -555,6 +555,28 @@ export function shouldShowScrollToBottomButton(
   return !isNearBottom && unseenCount === 0;
 }
 
+type PinnedMessageBlockReason = "removed" | "expired" | "verification_failed";
+
+export function getPinnedMessageBlockReason(
+  entry: PinnedMessageDto,
+  nowMs: number = Date.now()
+): PinnedMessageBlockReason | null {
+  const { message } = entry;
+  if (message.is_removed || message.status === "removed") {
+    return "removed";
+  }
+  if (
+    message.status === "expired" ||
+    (message.expires_at != null && Date.parse(message.expires_at) <= nowMs)
+  ) {
+    return "expired";
+  }
+  if (message.status !== "verified") {
+    return "verification_failed";
+  }
+  return null;
+}
+
 export function filterPinnedMessages(
   pinned: PinnedMessageDto[],
   query: string
@@ -562,6 +584,7 @@ export function filterPinnedMessages(
   const needle = query.trim().toLowerCase();
   if (!needle) return pinned;
   return pinned.filter((entry) => {
+    if (getPinnedMessageBlockReason(entry) !== null) return false;
     const text = (entry.message.text || "").toLowerCase();
     const sender = entry.message.sender_display_name.toLowerCase();
     return text.includes(needle) || sender.includes(needle);
@@ -779,7 +802,7 @@ export function reconcileLightboxAfterRemoval(
   return items[clamped].messageId;
 }
 
-export type MessageDeliveryState = "queued" | "sending" | "failed" | "sent" | "seen";
+type MessageDeliveryState = "queued" | "sending" | "failed" | "sent" | "seen";
 
 export function resolveMessageDeliveryState(
   message: MessageDto,

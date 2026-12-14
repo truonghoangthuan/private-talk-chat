@@ -1,9 +1,9 @@
-export interface MessageTextSegment {
+interface MessageTextSegment {
   text: string;
   isLink: boolean;
 }
 
-export interface MessageFormatSegment {
+interface MessageFormatSegment {
   text: string;
   bold: boolean;
   italic: boolean;
@@ -11,7 +11,7 @@ export interface MessageFormatSegment {
   code: boolean;
 }
 
-export interface MessageTimestampLabel {
+interface MessageTimestampLabel {
   timeLabel: string;
   dateLabel: string | null;
 }
@@ -94,7 +94,7 @@ export function splitMessageTextIntoFormatSegments(text: string): MessageFormatS
   return segments;
 }
 
-export interface MessageSpoilerSegment {
+interface MessageSpoilerSegment {
   type: "text" | "spoiler";
   text: string;
 }
@@ -390,9 +390,9 @@ export function messageMentionsViewer(
   return false;
 }
 
-export type PasswordStrengthLabel = "Too short" | "Weak" | "Fair" | "Good" | "Strong";
+type PasswordStrengthLabel = "Too short" | "Weak" | "Fair" | "Good" | "Strong";
 
-export interface PasswordStrengthResult {
+interface PasswordStrengthResult {
   label: PasswordStrengthLabel;
   score: 0 | 1 | 2 | 3 | 4;
 }
@@ -431,7 +431,7 @@ export function getPasswordVisibilityToggleLabel(visible: boolean): string {
   return visible ? "Hide password" : "Show password";
 }
 
-export type MessageBlock =
+type MessageBlock =
   | { type: "code_block"; language: string | null; code: string }
   | { type: "blockquote"; text: string }
   | { type: "paragraph"; text: string };

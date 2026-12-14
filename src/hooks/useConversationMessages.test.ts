@@ -196,4 +196,155 @@ describe("ConversationViewCache & rapid switch state machine", () => {
     expect(await p3).toBe(true);
     expect(cache.peek("c3")?.messages[0]?.id).toBe("m3");
   });
+
+  it("recovers from malformed empty outbox:updated payloads and evicts deleted messages when conversation_id is null", async () => {
+    const { vi } = await import("vitest");
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    let cursor = 0;
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn() };
+          return memos[idx].value as T;
+        },
+        useCallback: <T,>(fn: T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn };
+          return memos[idx].value as T;
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+
+    try {
+      const { tauriClient } = await import("../lib/tauri-client");
+      const msg1 = makeMessage("m-del-1", "c1");
+      const msg2 = makeMessage("m-keep-2", "c1");
+      const fallbackItem = {
+        client_id: "ob-recovered",
+        conversation_id: "c1",
+        text: "queued",
+        attachment_file_name: null,
+        attachment_mime_type: null,
+        attachment_kind: null,
+        reply_to_message_id: null,
+        status: "queued" as const,
+        error_message: null,
+        created_at: "2026-12-01T10:00:00Z",
+      };
+
+      const loadSpy = vi.spyOn(tauriClient, "messageLoadInitial").mockResolvedValue({
+        messages: [msg1, msg2],
+        pinned_messages: [],
+      });
+      const seenSpy = vi.spyOn(tauriClient, "messageMarkSeen").mockResolvedValue(undefined);
+      let outboxCalls = 0;
+      const outboxSpy = vi.spyOn(tauriClient, "outboxList").mockImplementation(async () => {
+        outboxCalls += 1;
+        return outboxCalls === 1 ? [] : [fallbackItem];
+      });
+      let outboxCb: ((payload: unknown) => void) | undefined;
+      const onOutboxSpy = vi.spyOn(tauriClient, "onOutboxUpdated").mockImplementation(async (cb) => {
+        outboxCb = cb as (payload: unknown) => void;
+        return () => {};
+      });
+      const deliveredSpy = vi.spyOn(tauriClient, "onOutboxDelivered").mockResolvedValue(() => {});
+      let deletedCb: ((payload: { message_id: string; conversation_id?: string | null }) => void) | undefined;
+      const deletedSpy = vi.spyOn(tauriClient, "onMessageDeleted").mockImplementation(async (cb) => {
+        deletedCb = cb as typeof deletedCb;
+        return () => {};
+      });
+
+      const { useConversationMessages: useMountedMessages } = await import("./useConversationMessages");
+      const flushEffects = () => {
+        for (const eff of effects) {
+          if (eff?.fn) {
+            const fn = eff.fn;
+            eff.fn = undefined;
+            eff.cleanup?.();
+            eff.cleanup = fn() || undefined;
+          }
+        }
+      };
+      const render = () => {
+        cursor = 0;
+        return useMountedMessages({
+          user: {
+            id: "u1",
+            username: "alice",
+            display_name: "Alice",
+            avatar_url: null,
+            identity_fingerprint: "fp",
+          },
+          selectedConversationId: "c1",
+          conversationsRef: { current: [] },
+          onResetConversationUi: () => {},
+          onMessageCommitted: () => {},
+          onClearConversationUnread: () => {},
+          onRestoreDraft: () => {},
+        });
+      };
+
+      let hook = render();
+      flushEffects();
+      await new Promise((r) => setTimeout(r, 0));
+
+      hook = render();
+      expect(hook.messages.map((m) => m.id)).toEqual(["m-del-1", "m-keep-2"]);
+      expect(outboxCb).toBeTypeOf("function");
+      expect(deletedCb).toBeTypeOf("function");
+
+      // Malformed empty payload triggers outboxList() re-sync rather than crashing.
+      outboxCb!({});
+      await new Promise((r) => setTimeout(r, 0));
+      hook = render();
+      expect(outboxSpy).toHaveBeenCalledTimes(2);
+      expect(hook.messages.some((m) => m.id === "ob-recovered")).toBe(true);
+
+      // Null-conversation deletion sweeps both active message list and ConversationViewCache.
+      deletedCb!({ conversation_id: null, message_id: "m-del-1" });
+      hook = render();
+      expect(hook.messages.map((m) => m.id)).toEqual(["m-keep-2", "ob-recovered"]);
+
+      loadSpy.mockRestore();
+      seenSpy.mockRestore();
+      outboxSpy.mockRestore();
+      onOutboxSpy.mockRestore();
+      deliveredSpy.mockRestore();
+      deletedSpy.mockRestore();
+    } finally {
+      effects.forEach((e) => e?.cleanup?.());
+      vi.doUnmock("react");
+      vi.resetModules();
+    }
+  });
 });
