@@ -30,6 +30,7 @@ import type {
 } from "../../lib/types";
 import {
   extractFileName,
+  getInitials,
   MAX_APP_ZOOM,
   MIN_APP_ZOOM,
   validateAvatarPath,
@@ -219,7 +220,7 @@ export function ProfileModal({
               />
             ) : (
               <div className="w-16 h-16 rounded-full bg-[var(--accent-primary)] text-white font-semibold flex items-center justify-center">
-                {displayName.slice(0, 2).toUpperCase()}
+                {getInitials(displayName)}
               </div>
             )}
             <div className="flex-1 space-y-1.5">

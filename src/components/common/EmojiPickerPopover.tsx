@@ -116,7 +116,7 @@ export function EmojiPickerPopover({
                 key={`recent-${emoji}`}
                 type="button"
                 onClick={() => handlePick(emoji)}
-                className="ui-focus-ring w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                className="ui-focus-ring motion-safe:active:scale-90 w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
                 title={emoji}
               >
                 {emoji}
@@ -138,7 +138,7 @@ export function EmojiPickerPopover({
                 key={entry.emoji}
                 type="button"
                 onClick={() => handlePick(entry.emoji)}
-                className="ui-focus-ring w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                className="ui-focus-ring motion-safe:active:scale-90 w-full h-8 flex items-center justify-center text-lg rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
                 title={entry.name}
                 aria-label={entry.name}
               >

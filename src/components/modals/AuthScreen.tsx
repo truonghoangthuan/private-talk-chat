@@ -133,7 +133,7 @@ export function AuthScreen({
             className={`py-1.5 min-h-8 text-xs font-medium rounded-lg transition-colors ui-focus-ring ${
               mode === "login"
                 ? "bg-[var(--accent-primary)] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
             Sign In
@@ -147,7 +147,7 @@ export function AuthScreen({
             className={`py-1.5 min-h-8 text-xs font-medium rounded-lg transition-colors ui-focus-ring ${
               mode === "register"
                 ? "bg-[var(--accent-primary)] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
             Create Account

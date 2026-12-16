@@ -595,3 +595,16 @@ export function formatSpoilerMediaLabel(
   }
   return "[Spoiler photo]";
 }
+
+export function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    const first = Array.from(parts[0])[0] ?? "";
+    const second = Array.from(parts[1])[0] ?? "";
+    return `${first}${second}`.toUpperCase();
+  }
+  if (parts.length === 1) {
+    return Array.from(parts[0]).slice(0, 2).join("").toUpperCase();
+  }
+  return "?";
+}

@@ -130,6 +130,43 @@ describe("MessageBubble timeline polish", () => {
     expect(pendingHtml).toContain("Sending...");
   });
 
+  it("renders 2-letter word initials on sender avatar, 1-code-point initial on 16px seen badge, and subtle border on own bubble", () => {
+    const peerHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ sender_id: "u2", sender_display_name: "Alice Vance" })}
+        isOwn={false}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(peerHtml).toContain(">AV</div>");
+
+    const ownHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          seen_by: [
+            {
+              user_id: "u3",
+              username: "rocket",
+              display_name: "🚀 Rocket",
+              avatar_url: null,
+              seen_at: "2026-11-26T16:30:00.000Z",
+            },
+          ],
+        })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(ownHtml).toContain(">🚀</span>");
+    expect(ownHtml).toContain("border-black/10 dark:border-white/10");
+  });
+
   it("renders standalone 1-3 emoji verified messages at jumbo scale only without attachment or poll", () => {
     const jumboHtml = renderToStaticMarkup(
       <MessageBubble

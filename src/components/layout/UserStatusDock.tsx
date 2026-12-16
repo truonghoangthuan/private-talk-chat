@@ -7,6 +7,7 @@ import {
   type StatusExpiryPreset,
 } from "../../lib/conversations";
 import type { AvailabilityStatus, UserProfileDto } from "../../lib/types";
+import { getInitials } from "../../lib/formatting";
 
 const SELECTABLE_STATUSES: AvailabilityStatus[] = ["available", "busy", "dnd", "away"];
 
@@ -242,7 +243,7 @@ export function UserStatusDock({
               aria-hidden="true"
               className="w-8 h-8 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center"
             >
-              {user.display_name.slice(0, 2).toUpperCase()}
+              {getInitials(user.display_name)}
             </div>
           )}
           <span

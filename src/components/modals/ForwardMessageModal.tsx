@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Forward, NotebookPen, Search, Users, X } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
-import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
+import { buildQuickSwitcherResults, getConversationTitle, getInitials } from "../../lib/ui-polish";
 
 interface ForwardMessageModalProps {
   conversations: ConversationDto[];
@@ -124,7 +124,7 @@ export function ForwardMessageModal({
                     ) : conv.is_group ? (
                       <Users className="w-3.5 h-3.5" />
                     ) : (
-                      title.slice(0, 2).toUpperCase()
+                      getInitials(title)
                     )}
                   </span>
                   <span className="flex-1 min-w-0">

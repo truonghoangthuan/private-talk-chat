@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, MessageSquare, NotebookPen, Search, Users, X } from "lucide-react";
 import { tauriClient } from "../../lib/tauri-client";
 import type { ConversationDto, SearchHitDto } from "../../lib/types";
-import { maskSpoilersInText } from "../../lib/formatting";
+import { getInitials, maskSpoilersInText } from "../../lib/formatting";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
 import { SearchFilterChips } from "../chat/SearchFilterChips";
@@ -385,7 +385,7 @@ export function QuickSwitcherModal({
                     ) : conv.is_group ? (
                       <Users className="w-3.5 h-3.5" />
                     ) : (
-                      title.slice(0, 2).toUpperCase()
+                      getInitials(title)
                     )}
                   </span>
                   <span className="flex-1 min-w-0">

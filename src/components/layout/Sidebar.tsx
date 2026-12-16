@@ -29,6 +29,7 @@ import { extractErrorMessage } from "../../lib/tauri-client";
 import {
   formatLastActiveLabel,
   formatSidebarTimestamp,
+  getInitials,
   maskSpoilersInText,
 } from "../../lib/formatting";
 import {
@@ -400,7 +401,7 @@ export const Sidebar = memo(function Sidebar({
             className={`ui-focus-ring-inset inline-flex items-center justify-center gap-1.5 min-w-0 min-h-8 px-2 py-1 rounded-md font-medium transition-colors ${
               activeTab === "conversations"
                 ? "bg-[var(--accent-primary)] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
             <span className="truncate">Conversations</span>
@@ -429,7 +430,7 @@ export const Sidebar = memo(function Sidebar({
             className={`ui-focus-ring-inset inline-flex items-center justify-center min-w-0 min-h-8 px-2 py-1 rounded-md font-medium tabular-nums transition-colors ${
               activeTab === "contacts"
                 ? "bg-[var(--accent-primary)] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
             <span className="truncate">Contacts ({contacts.length})</span>
@@ -458,7 +459,7 @@ export const Sidebar = memo(function Sidebar({
             className={`ui-focus-ring-inset inline-flex items-center justify-center gap-1 min-w-0 min-h-8 px-2 py-1 rounded-md font-medium transition-colors ${
               activeTab === "saved"
                 ? "bg-[var(--accent-primary)] text-white"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
             <span className="truncate">Saved</span>
@@ -664,7 +665,7 @@ export const Sidebar = memo(function Sidebar({
                   return (
                     <div
                       key={c.id}
-                      className="group relative flex items-center rounded-xl hover:bg-[var(--bg-hover)] transition-colors"
+                      className="group relative flex items-center rounded-xl hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover-strong)] transition-colors"
                     >
                       <button
                         type="button"
@@ -684,12 +685,12 @@ export const Sidebar = memo(function Sidebar({
                             />
                           ) : (
                             <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
-                              {resolvedName.slice(0, 1).toUpperCase()}
+                              {getInitials(resolvedName)}
                             </div>
                           )}
                           <span
                             className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface)] ${
-                              online ? "bg-[var(--status-online)]" : "bg-slate-500"
+                              online ? "bg-[var(--status-online)]" : "bg-[var(--status-offline)]"
                             }`}
                           />
                         </div>
@@ -922,10 +923,10 @@ export const Sidebar = memo(function Sidebar({
                 aria-label={pill.id === "unread" ? "Unread conversations only" : undefined}
                 aria-describedby={pill.id === "unread" ? unreadCountId : undefined}
                 onClick={() => setConvFilter(pill.id)}
-                className={`ui-focus-ring min-h-7 px-2.5 py-0.5 rounded-full text-xs font-medium tabular-nums transition-colors ${
+                className={`ui-focus-ring motion-safe:active:scale-[0.97] min-h-7 px-2.5 py-0.5 rounded-full text-xs font-medium tabular-nums transition-colors ${
                   convFilter === pill.id
                     ? "bg-[var(--accent-primary)] text-white"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    : "bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
                 {pill.label}
