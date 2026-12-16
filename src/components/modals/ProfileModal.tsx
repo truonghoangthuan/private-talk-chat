@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
   Clock,
@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { useDialogFocusAndEscape, useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { ProfileSecurityBackupSection } from "./ProfileSecurityBackupSection";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { resolveQuickReactionEmojis, updateQuickReactionSlot } from "../../lib/reactions";
@@ -106,26 +107,44 @@ export function ProfileModal({
   const [editingReactionSlot, setEditingReactionSlot] = useState<number | null>(null);
   const [reactionPrefsBusy, setReactionPrefsBusy] = useState(false);
   const [reactionPrefsError, setReactionPrefsError] = useState<string | null>(null);
+  const quickReactionsContainerRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusAndEscape(dialogRef, {
+    onEscape: onClose,
+    blocked: recoverySavePending,
+  });
+
+  useEscapeLayer({
+    active: editingReactionSlot !== null,
+    onEscape: () => setEditingReactionSlot(null),
+  });
+
+  useEffect(() => {
+    if (editingReactionSlot === null) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        quickReactionsContainerRef.current &&
+        !quickReactionsContainerRef.current.contains(e.target as Node)
+      ) {
+        setEditingReactionSlot(null);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [editingReactionSlot]);
 
   useEffect(() => {
     setAvatarFailed(false);
   }, [user.avatar_url]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !recoverySavePending) {
-        e.preventDefault();
-        onClose();
-      }
-    };
     const onBlur = () => setEditingReactionSlot(null);
-    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onBlur);
     };
-  }, [onClose, recoverySavePending]);
+  }, []);
 
   const handlePickAvatar = async () => {
     setError(null);
@@ -182,12 +201,13 @@ export function ProfileModal({
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={() => {
         if (!recoverySavePending) onClose();
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -361,7 +381,10 @@ export function ProfileModal({
           </div>
 
           {onSetQuickReactions && (
-            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2 relative">
+            <div
+              ref={quickReactionsContainerRef}
+              className="pt-3 border-t border-[var(--border-subtle)] space-y-2 relative"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-xs font-semibold">Quick Reactions</h3>

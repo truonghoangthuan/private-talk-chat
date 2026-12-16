@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import type { EmojiCatalogEntry } from "../../lib/emoji-catalog";
 
 const EmojiPickerPopover = lazy(() =>
@@ -171,6 +172,7 @@ export function MessageComposer({
   const resizeCancelRef = useRef<(() => void) | null>(null);
   const emojiPickerRef = useRef<HTMLDivElement | null>(null);
   const emojiButtonRef = useRef<HTMLButtonElement | null>(null);
+  const quickSendContainerRef = useRef<HTMLDivElement | null>(null);
   const mentionListRef = useRef<HTMLDivElement | null>(null);
   const emojiShortcodeListRef = useRef<HTMLDivElement | null>(null);
   const draftTimerRef = useRef<number | null>(null);
@@ -297,11 +299,33 @@ export function MessageComposer({
     };
   }, [showEmojiPicker]);
 
+  useEscapeLayer({
+    active: showEmojiPicker,
+    onEscape: () => setShowEmojiPicker(false),
+  });
+
+  useEscapeLayer({
+    active: showQuickSendCustomizer,
+    onEscape: () => setShowQuickSendCustomizer(false),
+  });
+
   useEffect(() => {
     if (!showQuickSendCustomizer) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        quickSendContainerRef.current &&
+        !quickSendContainerRef.current.contains(e.target as Node)
+      ) {
+        setShowQuickSendCustomizer(false);
+      }
+    };
     const onBlur = () => setShowQuickSendCustomizer(false);
+    document.addEventListener("mousedown", handlePointerDown);
     window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [showQuickSendCustomizer]);
 
   // Close the "@mention" dropdown on an outside click, same convention as
@@ -1164,7 +1188,7 @@ export function MessageComposer({
         />
 
         {!text.trim() && !hasAttachment ? (
-          <div className="relative">
+          <div ref={quickSendContainerRef} className="relative">
             {showQuickSendCustomizer && onChangeQuickSendEmoji && (
               <div className="absolute bottom-full right-0 mb-2 z-30 flex flex-col items-end gap-1.5">
                 <button

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getInitials } from "../../lib/formatting";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 
 export interface ProfilePreviewTarget {
   userId: string;
@@ -62,6 +63,11 @@ export function UserProfileCard({
     setAvatarFailed(false);
   }, [user.userId, user.avatarUrl]);
 
+  useEscapeLayer({
+    active: user.userId !== currentUserId,
+    onEscape: onClose,
+  });
+
   useEffect(() => {
     if (user.userId === currentUserId) return;
     const onMouseDown = (e: MouseEvent) => {
@@ -74,17 +80,10 @@ export function UserProfileCard({
       }
       onClose();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
     document.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("blur", onClose);
     return () => {
       document.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onClose);
     };
   }, [user.userId, currentUserId, onClose]);
@@ -104,7 +103,7 @@ export function UserProfileCard({
       role="dialog"
       aria-label={`Profile preview for ${effectiveDisplayName}`}
       style={{ top, left, width: CARD_WIDTH }}
-      className="fixed z-40 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] flex items-center gap-3"
+      className="animate-scale-in fixed z-50 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] flex items-center gap-3"
     >
       {user.avatarUrl && !avatarFailed ? (
         <img

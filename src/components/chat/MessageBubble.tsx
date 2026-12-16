@@ -6,6 +6,8 @@ import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
 import { resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
+import { clampFloatingTopBelowTitlebar } from "../common/ContextMenu";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 
 const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
@@ -162,11 +164,24 @@ export const MessageBubble = memo(function MessageBubble({
     const gap = 6;
     const aboveTop = tr.top - pr.height - gap;
     const rawTop = aboveTop >= pad ? aboveTop : tr.bottom + gap;
-    const top = Math.max(pad, Math.min(rawTop, window.innerHeight - pr.height - pad));
+    const rootFontSizePx =
+      parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+    const top = clampFloatingTopBelowTitlebar(
+      rawTop,
+      pr.height,
+      window.innerHeight,
+      rootFontSizePx,
+      pad
+    );
     const rawLeft = isOwn ? tr.right - pr.width : tr.left;
     const left = Math.max(pad, Math.min(rawLeft, window.innerWidth - pr.width - pad));
     setReactionPickerPos({ left, top });
   }, [reactionPickerOpen, showAllReactions, isOwn]);
+
+  useEscapeLayer({
+    active: reactionPickerOpen,
+    onEscape: () => setReactionPickerOpen(false),
+  });
 
   useEffect(() => {
     if (!reactionPickerOpen) return;
@@ -180,21 +195,13 @@ export const MessageBubble = memo(function MessageBubble({
         setReactionPickerOpen(false);
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setReactionPickerOpen(false);
-      }
-    };
     const handleDismiss = () => setReactionPickerOpen(false);
     document.addEventListener("mousedown", handleMouseDown);
-    window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("scroll", handleDismiss, true);
     window.addEventListener("resize", handleDismiss);
     window.addEventListener("blur", handleDismiss);
     return () => {
       document.removeEventListener("mousedown", handleMouseDown);
-      window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleDismiss, true);
       window.removeEventListener("resize", handleDismiss);
       window.removeEventListener("blur", handleDismiss);

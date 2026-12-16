@@ -8,6 +8,7 @@ import {
 } from "../../lib/conversations";
 import type { AvailabilityStatus, UserProfileDto } from "../../lib/types";
 import { getInitials } from "../../lib/formatting";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 
 const SELECTABLE_STATUSES: AvailabilityStatus[] = ["available", "busy", "dnd", "away"];
 
@@ -55,6 +56,7 @@ export function UserStatusDock({
   const [savingStatus, setSavingStatus] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -64,12 +66,22 @@ export function UserStatusDock({
     setDraftNote(myStatusNote ?? "");
   }, [myStatusNote]);
 
+  useEscapeLayer({
+    active: statusOpen,
+    onEscape: () => setStatusOpen(false),
+  });
+
   useEffect(() => {
     if (!statusOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setStatusOpen(false);
+      const target = e.target as Node;
+      if (
+        (popoverRef.current && popoverRef.current.contains(target)) ||
+        (triggerRef.current && triggerRef.current.contains(target))
+      ) {
+        return;
       }
+      setStatusOpen(false);
     };
     const onBlur = () => setStatusOpen(false);
     document.addEventListener("mousedown", onPointerDown);
@@ -111,7 +123,7 @@ export function UserStatusDock({
           ref={popoverRef}
           role="dialog"
           aria-label="Availability status"
-          className="absolute bottom-full left-2.5 right-2.5 mb-2 z-30 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] space-y-2.5"
+          className="animate-slide-up-fade absolute bottom-full left-2.5 right-2.5 mb-2 z-30 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] space-y-2.5"
         >
           <div className="space-y-1">
             {SELECTABLE_STATUSES.map((st) => {
@@ -224,6 +236,7 @@ export function UserStatusDock({
 
       <div className="flex items-center gap-1 min-w-0 flex-1">
         <button
+          ref={triggerRef}
           type="button"
           onClick={() => (onChangePresence ? setStatusOpen((v) => !v) : onOpenProfile())}
           aria-label="Availability status"

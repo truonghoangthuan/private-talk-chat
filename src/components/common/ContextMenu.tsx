@@ -18,6 +18,18 @@ interface ContextMenuProps {
   ariaLabel?: string;
 }
 
+export function clampFloatingTopBelowTitlebar(
+  rawTop: number,
+  overlayHeight: number,
+  viewportHeight: number,
+  rootFontSizePx = 16,
+  pad = 8
+): number {
+  const minTop = Math.round(rootFontSizePx * 2) + pad;
+  const maxTop = Math.max(minTop, viewportHeight - overlayHeight - pad);
+  return Math.max(minTop, Math.min(rawTop, maxTop));
+}
+
 export function ContextMenu({
   x,
   y,
@@ -37,9 +49,14 @@ export function ContextMenu({
       pad,
       Math.min(x, window.innerWidth - rect.width - pad)
     );
-    const clampedTop = Math.max(
-      pad,
-      Math.min(y, window.innerHeight - rect.height - pad)
+    const rootFontSizePx =
+      parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+    const clampedTop = clampFloatingTopBelowTitlebar(
+      y,
+      rect.height,
+      window.innerHeight,
+      rootFontSizePx,
+      pad
     );
     setPos({ left: clampedLeft, top: clampedTop });
   }, [x, y, items.length]);

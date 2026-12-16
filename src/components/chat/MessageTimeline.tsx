@@ -12,6 +12,7 @@ import {
 } from "../../lib/ui-polish";
 import { MessageBubble } from "./MessageBubble";
 import type { ProfilePreviewTarget } from "../common/UserProfileCard";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 
 interface MessageTimelineProps {
   conversationId?: string;
@@ -174,16 +175,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     clearSelection();
   }, [conversationId, clearSelection]);
 
-  useEffect(() => {
-    if (!selectionMode) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        clearSelection();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selectionMode, clearSelection]);
+  useEscapeLayer({
+    active: selectionMode,
+    onEscape: clearSelection,
+  });
 
   const selectedMessages = useMemo(
     () => messages.filter((m) => selectedIdSet.has(m.id) && m.status === "verified" && !m.is_removed),

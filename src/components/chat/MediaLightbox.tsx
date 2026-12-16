@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, Loader2, Minus, Plus, X } from "lucide-react";
 import { tauriClient, extractErrorMessage } from "../../lib/tauri-client";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import {
   clampLightboxPan,
@@ -157,13 +158,14 @@ export function MediaLightbox({
     return () => clearTimeout(timer);
   }, [actionError]);
 
+  useEscapeLayer({
+    active: Boolean(activeItem),
+    onEscape: () => onSelectMessageId(null),
+  });
+
   useEffect(() => {
     if (!activeItem) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onSelectMessageId(null);
-        return;
-      }
       if (e.ctrlKey || e.metaKey) return;
       if (e.key === "ArrowLeft") {
         const nextIdx = resolveLightboxStepIndex(activeIndex, items.length, -1);
@@ -248,7 +250,7 @@ export function MediaLightbox({
   const content = (
     <div
       ref={viewportRef}
-      className="animate-fade-in fixed inset-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
       onClick={() => {
         if (backdropGuardRef.current.consume()) {
           return;

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { BarChart3, Plus, Trash2, X } from "lucide-react";
 import { extractErrorMessage } from "../../lib/tauri-client";
+import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 export const POLL_MAX_QUESTION_LEN = 200;
 export const POLL_MAX_OPTION_LEN = 80;
@@ -51,6 +52,9 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
   const [allowMultiple, setAllowMultiple] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusAndEscape(dialogRef, { onEscape: onClose });
 
   const validation = validatePollDraft(question, options);
 
@@ -74,10 +78,11 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Create poll"
