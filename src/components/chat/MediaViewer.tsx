@@ -427,7 +427,7 @@ export function MediaViewer({
               type="button"
               onClick={(e) => void handleCopyImage(e)}
               disabled={copyingImage}
-              className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-7 min-h-7 inline-flex items-center justify-center rounded hover:bg-white/15 disabled:opacity-60 transition-all"
+              className={`ui-focus-ring motion-safe:active:scale-[0.97] min-w-7 min-h-7 inline-flex items-center justify-center rounded ${isOwn ? "hover:bg-white/15" : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"} disabled:opacity-60 transition-all`}
               title={imageCopied ? "Copied!" : "Copy image"}
               aria-label="Copy image"
             >
@@ -444,7 +444,7 @@ export function MediaViewer({
             type="button"
             onClick={(e) => void handleDownload(e)}
             disabled={downloading}
-            className="ui-focus-ring min-w-7 min-h-7 inline-flex items-center justify-center rounded hover:bg-white/15 disabled:opacity-60 transition-colors"
+            className={`ui-focus-ring motion-safe:active:scale-[0.97] min-w-7 min-h-7 inline-flex items-center justify-center rounded ${isOwn ? "hover:bg-white/15" : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"} disabled:opacity-60 transition-all`}
             title="Download attachment"
             aria-label="Download attachment"
           >

@@ -63,6 +63,30 @@ it("renders user-facing alert when save or copy action fails", () => {
   expect(markup).toContain("Copy failed: Clipboard unavailable");
 });
 
+it("uses theme hover token on peer media footer buttons and white/15 hover on own media footer buttons", () => {
+  const peerMarkup = renderImageAttachment();
+  expect(peerMarkup).toContain("hover:bg-[var(--bg-hover)]");
+  expect(peerMarkup).not.toMatch(/motion-safe:active:scale-\[0\.97\][^>]*hover:bg-white\/15[^>]*aria-label="Copy image"/);
+  expect(peerMarkup).toMatch(/<button[^>]*motion-safe:active:scale-\[0\.97\][^>]*aria-label="Download attachment"/);
+
+  const ownMarkup = renderToStaticMarkup(
+    <MediaViewer
+      conversationId="demo-conversation"
+      messageId="demo-message"
+      isOwn
+      attachment={{
+        mime_type: "image/png",
+        file_name: "Example.png",
+        size_bytes: 1024,
+        kind: "image",
+        is_executable: false,
+        media_url: "/example.png",
+      }}
+    />
+  );
+  expect(ownMarkup).toContain("hover:bg-white/15");
+});
+
 describe("MediaLightbox & gallery helpers", () => {
   const sampleItems = [1, 2, 3, 4, 5].map((n) => ({
     messageId: `m${n}`,

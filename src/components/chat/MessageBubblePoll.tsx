@@ -58,7 +58,7 @@ export function MessageBubblePoll({ message, isOwn, currentUserId, groupHostId, 
                         </div>
                       </div>
                       {poll.is_closed && (
-                        <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold bg-black/25">
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${isOwn ? "bg-black/25 text-white/90" : "bg-[var(--bg-hover-strong)] text-[var(--text-secondary)]"}`}>
                           Closed
                         </span>
                       )}
