@@ -6,6 +6,7 @@ import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
 import { resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
+import { clampFloatingTopBelowTitlebar } from "../common/ContextMenu";
 
 const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
@@ -162,7 +163,15 @@ export const MessageBubble = memo(function MessageBubble({
     const gap = 6;
     const aboveTop = tr.top - pr.height - gap;
     const rawTop = aboveTop >= pad ? aboveTop : tr.bottom + gap;
-    const top = Math.max(pad, Math.min(rawTop, window.innerHeight - pr.height - pad));
+    const rootFontSizePx =
+      parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+    const top = clampFloatingTopBelowTitlebar(
+      rawTop,
+      pr.height,
+      window.innerHeight,
+      rootFontSizePx,
+      pad
+    );
     const rawLeft = isOwn ? tr.right - pr.width : tr.left;
     const left = Math.max(pad, Math.min(rawLeft, window.innerWidth - pr.width - pad));
     setReactionPickerPos({ left, top });

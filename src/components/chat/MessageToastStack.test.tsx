@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { clampFloatingTopBelowTitlebar } from "../common/ContextMenu";
 import { MessageToastStack } from "./MessageToastStack";
 
 function renderToast() {
@@ -28,4 +29,12 @@ it("renders open and dismiss as separate native buttons", () => {
     "<button", "</button>", "<button", "</button>",
   ]);
   expect(markup).toMatch(/<button[^>]+aria-label="Dismiss notification"/);
+});
+
+it("positions toast stack below the h-8 Titlebar (top-11) and clamps context menus below 2rem + pad", () => {
+  expect(renderToast()).toContain("fixed top-11 right-4 z-40");
+  // At 100% zoom (16px rem -> 32px titlebar + 8px pad = 40px min top)
+  expect(clampFloatingTopBelowTitlebar(10, 180, 800, 16, 8)).toBe(40);
+  // At 150% zoom (24px rem -> 48px titlebar + 8px pad = 56px min top)
+  expect(clampFloatingTopBelowTitlebar(10, 180, 800, 24, 8)).toBe(56);
 });

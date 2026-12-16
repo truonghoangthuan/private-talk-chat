@@ -970,10 +970,10 @@ export function VaultInspector({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs"
       onClick={onClose}
     >
-      <div className="h-full" onClick={(e) => e.stopPropagation()}>
+      <div className="animate-slide-in-right h-full" onClick={(e) => e.stopPropagation()}>
         {content}
       </div>
     </div>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Download, Eye, EyeOff, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
 import { tauriClient, extractErrorMessage } from "../../lib/tauri-client";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import type { MediaAttachmentDto } from "../../lib/types";
 import {
@@ -104,6 +105,11 @@ export function MediaViewer({
     }
   }, [lightboxOpen]);
 
+  useEscapeLayer({
+    active: lightboxOpen,
+    onEscape: () => setLightboxOpen(false),
+  });
+
   useEffect(() => {
     if (!lightboxOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -112,8 +118,7 @@ export function MediaViewer({
       // `=`/`-`/`0`, see `resolveAppZoomShortcutAction`), so a bare
       // image-zoom bump should never also fire alongside it.
       if (e.ctrlKey || e.metaKey) return;
-      if (e.key === "Escape") setLightboxOpen(false);
-      else if (e.key === "+" || e.key === "=") setZoom((z) => stepLightboxZoom(z, 1));
+      if (e.key === "+" || e.key === "=") setZoom((z) => stepLightboxZoom(z, 1));
       else if (e.key === "-" || e.key === "_") setZoom((z) => stepLightboxZoom(z, -1));
       else if (e.key === "0") setZoom(MIN_LIGHTBOX_ZOOM);
     };
@@ -123,7 +128,7 @@ export function MediaViewer({
 
   const lightbox = lightboxOpen ? (
     <div
-      className="animate-fade-in fixed inset-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
       onClick={() => setLightboxOpen(false)}
       onWheel={(e) => {
         e.preventDefault();
