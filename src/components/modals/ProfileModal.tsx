@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
   Clock,
@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { ProfileSecurityBackupSection } from "./ProfileSecurityBackupSection";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { resolveQuickReactionEmojis, updateQuickReactionSlot } from "../../lib/reactions";
@@ -106,6 +107,26 @@ export function ProfileModal({
   const [editingReactionSlot, setEditingReactionSlot] = useState<number | null>(null);
   const [reactionPrefsBusy, setReactionPrefsBusy] = useState(false);
   const [reactionPrefsError, setReactionPrefsError] = useState<string | null>(null);
+  const quickReactionsContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEscapeLayer({
+    active: editingReactionSlot !== null,
+    onEscape: () => setEditingReactionSlot(null),
+  });
+
+  useEffect(() => {
+    if (editingReactionSlot === null) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        quickReactionsContainerRef.current &&
+        !quickReactionsContainerRef.current.contains(e.target as Node)
+      ) {
+        setEditingReactionSlot(null);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [editingReactionSlot]);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -361,7 +382,10 @@ export function ProfileModal({
           </div>
 
           {onSetQuickReactions && (
-            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2 relative">
+            <div
+              ref={quickReactionsContainerRef}
+              className="pt-3 border-t border-[var(--border-subtle)] space-y-2 relative"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-xs font-semibold">Quick Reactions</h3>

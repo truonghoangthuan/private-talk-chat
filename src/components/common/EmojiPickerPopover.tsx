@@ -50,7 +50,7 @@ export function EmojiPickerPopover({
           onClose?.();
         }
       }}
-      className={`w-72 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] p-2 space-y-2 ${
+      className={`animate-scale-in w-72 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] p-2 space-y-2 ${
         align === "right" ? "right-0" : "left-0"
       }`}
     >

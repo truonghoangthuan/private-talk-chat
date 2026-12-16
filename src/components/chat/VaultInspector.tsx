@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -22,6 +22,7 @@ const EmojiPickerPopover = lazy(() =>
 );
 import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import type {
   ConversationAlertMode,
   ConversationDto,
@@ -189,12 +190,30 @@ export function VaultInspector({
   const [bgBusy, setBgBusy] = useState(false);
   const [bgError, setBgError] = useState<string | null>(null);
   const [quickSendPickerOpen, setQuickSendPickerOpen] = useState(false);
+  const quickSendContainerRef = useRef<HTMLElement | null>(null);
+
+  useEscapeLayer({
+    active: quickSendPickerOpen,
+    onEscape: () => setQuickSendPickerOpen(false),
+  });
 
   useEffect(() => {
     if (!quickSendPickerOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        quickSendContainerRef.current &&
+        !quickSendContainerRef.current.contains(e.target as Node)
+      ) {
+        setQuickSendPickerOpen(false);
+      }
+    };
     const onBlur = () => setQuickSendPickerOpen(false);
+    document.addEventListener("mousedown", handlePointerDown);
     window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [quickSendPickerOpen]);
   const [quickSendBusy, setQuickSendBusy] = useState(false);
   const [isWideLayout, setIsWideLayout] = useState<boolean>(() =>
@@ -563,7 +582,7 @@ export function VaultInspector({
         )}
 
         {onChangeQuickSendEmoji && (
-          <section className="p-4 space-y-2 relative">
+          <section ref={quickSendContainerRef} className="p-4 space-y-2 relative">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">

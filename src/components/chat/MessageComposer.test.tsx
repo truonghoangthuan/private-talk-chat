@@ -708,22 +708,27 @@ it("closes mention and emoji-shortcode popovers on window blur", async () => {
   const prevDocument = (globalThis as { document?: unknown }).document;
   const prevRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
   const prevCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
-  const winListeners = new Map<string, Array<() => void>>();
+  const winListeners = new Map<string, Array<(e?: unknown) => void>>();
+  const docListeners = new Map<string, Array<(e?: unknown) => void>>();
   (globalThis as Record<string, unknown>).requestAnimationFrame = () => 1;
   (globalThis as Record<string, unknown>).cancelAnimationFrame = () => {};
   (globalThis as Record<string, unknown>).window = {
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
-    addEventListener: (ev: string, fn: () => void) => {
+    addEventListener: (ev: string, fn: (e?: unknown) => void) => {
       winListeners.set(ev, [...(winListeners.get(ev) ?? []), fn]);
     },
-    removeEventListener: (ev: string, fn: () => void) => {
+    removeEventListener: (ev: string, fn: (e?: unknown) => void) => {
       winListeners.set(ev, (winListeners.get(ev) ?? []).filter((f) => f !== fn));
     },
   };
   (globalThis as Record<string, unknown>).document = {
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (ev: string, fn: (e?: unknown) => void) => {
+      docListeners.set(ev, [...(docListeners.get(ev) ?? []), fn]);
+    },
+    removeEventListener: (ev: string, fn: (e?: unknown) => void) => {
+      docListeners.set(ev, (docListeners.get(ev) ?? []).filter((f) => f !== fn));
+    },
   };
 
   const walk = (node: unknown, visit: (el: { type: unknown; props: Record<string, unknown> }) => void): void => {
@@ -845,6 +850,31 @@ it("closes mention and emoji-shortcode popovers on window blur", async () => {
     tree = render();
     flushEffects();
     let customizerResetFound = false;
+    walk(tree, (el) => {
+      if (el.type === "button" && el.props.children === "Reset to 👍") customizerResetFound = true;
+    });
+    expect(customizerResetFound).toBe(true);
+
+    // Wire quickSendContainerRef and dispatch outside document mousedown.
+    walk(tree, (el) => {
+      if (el.type === "div" && el.props.className === "relative" && el.props.ref) {
+        (el.props.ref as { current: unknown }).current = { contains: () => false };
+      }
+    });
+    (docListeners.get("mousedown") ?? []).forEach((fn) => fn({ target: {} }));
+    tree = render();
+    flushEffects();
+    customizerResetFound = false;
+    walk(tree, (el) => {
+      if (el.type === "button" && el.props.children === "Reset to 👍") customizerResetFound = true;
+    });
+    expect(customizerResetFound).toBe(false);
+
+    // Re-open and verify window blur also closes it.
+    quickSendContextMenu!({ preventDefault: () => {} });
+    tree = render();
+    flushEffects();
+    customizerResetFound = false;
     walk(tree, (el) => {
       if (el.type === "button" && el.props.children === "Reset to 👍") customizerResetFound = true;
     });

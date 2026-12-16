@@ -304,6 +304,7 @@ describe("VaultInspector", () => {
     expect(closedHtml).toBe("");
 
     const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
     const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
     const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
     let cursor = 0;
@@ -324,6 +325,11 @@ describe("VaultInspector", () => {
               states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
             },
           ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
         },
         useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
           const idx = cursor++;
