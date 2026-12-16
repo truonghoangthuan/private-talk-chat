@@ -784,18 +784,60 @@ it("closes mention and emoji-shortcode popovers on window blur", async () => {
     let tree = render();
     flushEffects();
     let textareaOnChange: ((e: { target: { value: string; selectionStart: number } }) => void) | undefined;
+    let textareaOnKeyDown:
+      | ((e: {
+          key: string;
+          shiftKey?: boolean;
+          ctrlKey?: boolean;
+          metaKey?: boolean;
+          preventDefault: () => void;
+          currentTarget?: { selectionStart?: number; selectionEnd?: number };
+        }) => void)
+      | undefined;
+    let textareaValue = "";
     walk(tree, (el) => {
       if (el.type === "textarea") {
         textareaOnChange = el.props.onChange as typeof textareaOnChange;
+        textareaOnKeyDown = el.props.onKeyDown as typeof textareaOnKeyDown;
+        textareaValue = String(el.props.value ?? "");
       }
     });
     expect(textareaOnChange).toBeTypeOf("function");
 
-    // Mention popover opens on "@al" and closes on window blur.
-    textareaOnChange!({ target: { value: "@al", selectionStart: 3 } });
+    // Mention popover opens on "@ali", selects @alice on Tab, and closes on window blur.
+    textareaOnChange!({ target: { value: "@ali", selectionStart: 4 } });
     tree = render();
     flushEffects();
     let mentionOpen = false;
+    walk(tree, (el) => {
+      if (typeof el.type === "function" && el.type.name === "ComposerMentionList") mentionOpen = true;
+      if (el.type === "textarea") textareaOnKeyDown = el.props.onKeyDown as typeof textareaOnKeyDown;
+    });
+    expect(mentionOpen).toBe(true);
+
+    let tabPrevented = false;
+    textareaOnKeyDown!({
+      key: "Tab",
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        tabPrevented = true;
+      },
+    });
+    tree = render();
+    flushEffects();
+    walk(tree, (el) => {
+      if (el.type === "textarea") textareaValue = String(el.props.value ?? "");
+    });
+    expect(tabPrevented).toBe(true);
+    expect(textareaValue).toBe("@alice ");
+
+    // Re-open "@al" and verify window blur closes it.
+    textareaOnChange!({ target: { value: "@al", selectionStart: 3 } });
+    tree = render();
+    flushEffects();
+    mentionOpen = false;
     walk(tree, (el) => {
       if (typeof el.type === "function" && el.type.name === "ComposerMentionList") mentionOpen = true;
     });
@@ -919,4 +961,65 @@ it("renders Copied confirmation on failed-send recovery banner when copiedFailed
     />
   );
   expect(markup).toContain("Copied");
+});
+
+it("aligns composer textarea and quick-send/send buttons to a 36px rounded-lg baseline", () => {
+  const emptyMarkup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />
+  );
+  const textarea = emptyMarkup.match(/<textarea\b[^>]*>/)?.[0] ?? "";
+  expect(textarea).toContain("min-h-9");
+  expect(textarea).toContain("py-1.5");
+  const quickSend = emptyMarkup.match(/<button\b[^>]*aria-label="Send quick 👍 reaction"[^>]*>/)?.[0] ?? "";
+  expect(quickSend).toContain("rounded-lg");
+  expect(quickSend).not.toContain("rounded-xl");
+});
+
+it("anchors mention and emoji shortcode popovers at left-0 with listbox ARIA semantics", async () => {
+  const { ComposerMentionList } = await import("./ComposerMentionList");
+  const { ComposerEmojiShortcodeList } = await import("./ComposerEmojiShortcodeList");
+  const mentionHtml = renderToStaticMarkup(
+    <ComposerMentionList
+      candidates={[
+        {
+          user_id: "u2",
+          username: "alice",
+          display_name: "Alice",
+          avatar_url: null,
+          is_online: true,
+          availability: "available",
+          status_note: null,
+          is_host: false,
+          joined_at: "",
+        },
+      ]}
+      listRef={{ current: null }}
+      activeIndex={0}
+      onSelect={() => {}}
+      onHover={() => {}}
+    />
+  );
+  expect(mentionHtml).toContain('role="listbox"');
+  expect(mentionHtml).toContain('role="option"');
+  expect(mentionHtml).toContain('aria-selected="true"');
+  expect(mentionHtml).toContain("left-0");
+  expect(mentionHtml).not.toContain("left-11");
+
+  const emojiHtml = renderToStaticMarkup(
+    <ComposerEmojiShortcodeList
+      candidates={[{ emoji: "😀", name: "grinning face", category: "Smileys", keywords: [] }]}
+      listRef={{ current: null }}
+      activeIndex={0}
+      onSelect={() => {}}
+      onHover={() => {}}
+    />
+  );
+  expect(emojiHtml).toContain("left-0");
+  expect(emojiHtml).not.toContain("left-11");
+  expect(emojiHtml).toContain('data-index="0"');
 });

@@ -808,7 +808,7 @@ export function MessageComposer({
         setMentionActiveIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
         return;
       }
-      if (e.key === "Enter" && !e.shiftKey) {
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
         e.preventDefault();
         selectMention(mentionCandidates[mentionActiveIndex]);
         return;
@@ -1075,18 +1075,12 @@ export function MessageComposer({
       {showFormattingToolbar && <ComposerFormattingToolbar onApplyFormat={handleApplyFormat} />}
 
       <form onSubmit={handleSubmit} className="flex items-end gap-2 relative">
-        {mentionState && mentionCandidates.length > 0 && (
-          <ComposerMentionList candidates={mentionCandidates} listRef={mentionListRef} activeIndex={mentionActiveIndex} contactNicknames={contactNicknames} onSelect={selectMention} onHover={setMentionActiveIndex} />
-        )}
-        {emojiShortcodeState && emojiShortcodeCandidates.length > 0 && (
-          <ComposerEmojiShortcodeList candidates={emojiShortcodeCandidates} listRef={emojiShortcodeListRef} activeIndex={emojiShortcodeActiveIndex} onSelect={selectEmojiShortcode} onHover={setEmojiShortcodeActiveIndex} />
-        )}
         <div className="relative">
           <button
             ref={emojiButtonRef}
             type="button"
             onClick={() => setShowEmojiPicker((v) => !v)}
-            className={`ui-icon-btn ${
+            className={`ui-icon-btn min-w-9 min-h-9 ${
               showEmojiPicker
                 ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
                 : "hover:text-[var(--accent-text)]"
@@ -1119,7 +1113,7 @@ export function MessageComposer({
               return next;
             })
           }
-          className={`ui-icon-btn !w-auto px-2.5 text-xs font-semibold ${
+          className={`ui-icon-btn !w-auto min-h-9 px-2.5 text-xs font-semibold ${
             showFormattingToolbar
               ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
               : "hover:text-[var(--accent-text)]"
@@ -1134,7 +1128,7 @@ export function MessageComposer({
         <button
           type="button"
           onClick={() => void handlePickAttachment()}
-          className="ui-icon-btn hover:text-[var(--accent-text)]"
+          className="ui-icon-btn min-w-9 min-h-9 hover:text-[var(--accent-text)]"
           aria-label="Attach file (up to 50 MB)"
           title="Attach file (up to 50 MB)"
         >
@@ -1145,7 +1139,7 @@ export function MessageComposer({
           <button
             type="button"
             onClick={onOpenPollCreator}
-            className="ui-icon-btn hover:text-[var(--accent-text)]"
+            className="ui-icon-btn min-w-9 min-h-9 hover:text-[var(--accent-text)]"
             aria-label="Create poll"
             title="Create group poll"
           >
@@ -1156,7 +1150,7 @@ export function MessageComposer({
         <button
           type="button"
           onClick={toggleSendShortcut}
-          className={`ui-icon-btn ${
+          className={`ui-icon-btn min-w-9 min-h-9 ${
             sendShortcut === "ctrl_enter"
               ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
               : "hover:text-[var(--accent-text)]"
@@ -1172,20 +1166,28 @@ export function MessageComposer({
           <CornerDownLeft className="w-4 h-4" />
         </button>
 
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={text}
-          onChange={(e) =>
-            handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)
-          }
-          onPaste={(e) => void handlePaste(e)}
-          onBlur={() => flushDraftNow(latestTextRef.current)}
-          onKeyDown={handleKeyDown}
-          aria-label="Write an encrypted message"
-          placeholder="Write an encrypted message..."
-          className="ui-input flex-1 px-3.5 py-2.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden"
-        />
+        <div className="relative flex-1 min-w-0 flex">
+          {mentionState && mentionCandidates.length > 0 && (
+            <ComposerMentionList candidates={mentionCandidates} listRef={mentionListRef} activeIndex={mentionActiveIndex} contactNicknames={contactNicknames} onSelect={selectMention} onHover={setMentionActiveIndex} />
+          )}
+          {emojiShortcodeState && emojiShortcodeCandidates.length > 0 && (
+            <ComposerEmojiShortcodeList candidates={emojiShortcodeCandidates} listRef={emojiShortcodeListRef} activeIndex={emojiShortcodeActiveIndex} onSelect={selectEmojiShortcode} onHover={setEmojiShortcodeActiveIndex} />
+          )}
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={text}
+            onChange={(e) =>
+              handleTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)
+            }
+            onPaste={(e) => void handlePaste(e)}
+            onBlur={() => flushDraftNow(latestTextRef.current)}
+            onKeyDown={handleKeyDown}
+            aria-label="Write an encrypted message"
+            placeholder="Write an encrypted message..."
+            className="ui-input flex-1 min-h-9 px-3.5 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden"
+          />
+        </div>
 
         {!text.trim() && !hasAttachment ? (
           <div ref={quickSendContainerRef} className="relative">
@@ -1228,7 +1230,7 @@ export function MessageComposer({
                 e.preventDefault();
                 setShowQuickSendCustomizer((v) => !v);
               }}
-              className="min-w-9 min-h-9 p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-control)] text-base leading-none hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-40 transition-all duration-150"
+              className="min-w-9 min-h-9 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-control)] text-base leading-none hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-40 transition-all duration-150"
               aria-label={`Send quick ${quickSendEmoji} reaction`}
               title={
                 onChangeQuickSendEmoji

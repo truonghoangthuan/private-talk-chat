@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import type { EmojiCatalogEntry } from "../../lib/emoji-catalog";
 
 interface ComposerEmojiShortcodeListProps {
@@ -10,12 +10,18 @@ interface ComposerEmojiShortcodeListProps {
 }
 
 export function ComposerEmojiShortcodeList({ candidates, listRef, activeIndex, onSelect, onHover }: ComposerEmojiShortcodeListProps) {
+  useEffect(() => {
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex, listRef]);
+
   return (
           <div
             ref={listRef}
             role="listbox"
             aria-label="Emoji shortcode suggestions"
-            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
+            className="animate-slide-up-fade absolute bottom-full left-0 mb-2 z-20 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
           >
             {candidates.map((entry, index) => (
               <button
@@ -23,6 +29,7 @@ export function ComposerEmojiShortcodeList({ candidates, listRef, activeIndex, o
                 type="button"
                 role="option"
                 aria-selected={index === activeIndex}
+                data-index={index}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   onSelect(entry);

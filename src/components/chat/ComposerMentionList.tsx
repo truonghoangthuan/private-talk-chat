@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import type { ConversationMemberDto } from "../../lib/types";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { getInitials } from "../../lib/formatting";
@@ -13,10 +13,18 @@ interface ComposerMentionListProps {
 }
 
 export function ComposerMentionList({ candidates, listRef, activeIndex, contactNicknames, onSelect, onHover }: ComposerMentionListProps) {
+  useEffect(() => {
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex, listRef]);
+
   return (
           <div
             ref={listRef}
-            className="animate-slide-up-fade absolute bottom-full left-11 mb-2 z-20 w-64 max-h-56 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
+            role="listbox"
+            aria-label="Mention suggestions"
+            className="animate-slide-up-fade absolute bottom-full left-0 mb-2 z-20 w-64 max-h-56 overflow-y-auto rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] py-1"
           >
             {candidates.map((member, index) => {
               const resolvedName =
@@ -27,6 +35,9 @@ export function ComposerMentionList({ candidates, listRef, activeIndex, contactN
               <button
                 key={member.user_id}
                 type="button"
+                role="option"
+                aria-selected={index === activeIndex}
+                data-index={index}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   onSelect(member);
