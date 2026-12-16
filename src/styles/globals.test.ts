@@ -49,4 +49,12 @@ describe("globals.css Batch 1 design-system contract", () => {
     expect(reducedMotion).toContain(".ui-switch");
     expect(reducedMotion).not.toMatch(/\.ui-switch-thumb[^{]*\{[^}]*transform:\s*none/s);
   });
+
+  it("enables class-based .dark variant for Tailwind v4 utilities", () => {
+    expect(css).toMatch(/@import\s+"tailwindcss";\s*@custom-variant\s+dark\s+\(&:where\(\.dark,\s*\.dark\s+\*\)\);/);
+  });
+
+  it("scopes base cursor and select option rules inside @layer base so @layer utilities wins", () => {
+    expect(css).toMatch(/@layer\s+base\s*\{[\s\S]*button:not\(:disabled\)[\s\S]*select\s+option[\s\S]*\}/);
+  });
 });
