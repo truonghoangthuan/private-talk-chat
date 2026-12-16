@@ -193,6 +193,11 @@ export function VaultInspector({
   const quickSendContainerRef = useRef<HTMLElement | null>(null);
 
   useEscapeLayer({
+    active: open,
+    onEscape: onClose,
+  });
+
+  useEscapeLayer({
     active: quickSendPickerOpen,
     onEscape: () => setQuickSendPickerOpen(false),
   });
@@ -287,17 +292,6 @@ export function VaultInspector({
       cancelled = true;
     };
   }, [open, conversation.id, sharedMediaRevision, onSharedMediaLoaded]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   const liveBlockedIds = useMemo(
     () =>

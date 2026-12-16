@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
-import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
+import { useDialogFocusAndEscape, useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { ProfileSecurityBackupSection } from "./ProfileSecurityBackupSection";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { resolveQuickReactionEmojis, updateQuickReactionSlot } from "../../lib/reactions";
@@ -108,6 +108,12 @@ export function ProfileModal({
   const [reactionPrefsBusy, setReactionPrefsBusy] = useState(false);
   const [reactionPrefsError, setReactionPrefsError] = useState<string | null>(null);
   const quickReactionsContainerRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusAndEscape(dialogRef, {
+    onEscape: onClose,
+    blocked: recoverySavePending,
+  });
 
   useEscapeLayer({
     active: editingReactionSlot !== null,
@@ -133,20 +139,12 @@ export function ProfileModal({
   }, [user.avatar_url]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !recoverySavePending) {
-        e.preventDefault();
-        onClose();
-      }
-    };
     const onBlur = () => setEditingReactionSlot(null);
-    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onBlur);
     };
-  }, [onClose, recoverySavePending]);
+  }, []);
 
   const handlePickAvatar = async () => {
     setError(null);
@@ -203,12 +201,13 @@ export function ProfileModal({
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={() => {
         if (!recoverySavePending) onClose();
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

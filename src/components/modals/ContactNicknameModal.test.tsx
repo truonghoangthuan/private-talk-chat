@@ -33,4 +33,20 @@ describe("ContactNicknameModal", () => {
     expect(overLimitHtml).toContain("65/64");
     expect(overLimitHtml).toContain('type="submit" disabled=""');
   });
+
+  it("renders Titlebar-safe top-8 backdrop at z-[55] above GroupManageDrawer with animate-scale-in card", () => {
+    const html = renderToStaticMarkup(
+      <ContactNicknameModal
+        targetUserId="u2"
+        originalDisplayName="Bob"
+        username="bob"
+        currentNickname="Bobby"
+        onSave={async () => {}}
+        onClose={() => {}}
+      />
+    );
+    expect(html).toContain("fixed top-8 inset-x-0 bottom-0 z-[55]");
+    expect(html).toContain("bg-black/60 backdrop-blur-xs");
+    expect(html).toContain("animate-scale-in");
+  });
 });

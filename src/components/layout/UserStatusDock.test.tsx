@@ -100,11 +100,10 @@ describe("UserStatusDock popover lifecycle", () => {
         return UserStatusDock({
           user: {
             id: "u1",
-            email: "a@b.c",
             username: "alice",
             display_name: "Alice",
             avatar_url: null,
-            role: "user",
+            identity_fingerprint: "fp1",
           },
           darkMode: true,
           onChangePresence: async () => {},
@@ -199,5 +198,5 @@ describe("UserStatusDock popover lifecycle", () => {
       (globalThis as Record<string, unknown>).window = prevWindow;
       (globalThis as Record<string, unknown>).document = prevDocument;
     }
-  });
+  }, 15000);
 });

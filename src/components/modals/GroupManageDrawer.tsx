@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Camera, Crown, LogOut, Search, Trash2, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import { formatLastActiveLabel } from "../../lib/formatting";
@@ -9,6 +9,7 @@ import {
   resolveUserDisplayName,
   toggleVisibleContacts,
 } from "../../lib/conversations";
+import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 interface GroupManageDrawerProps {
   mode: "create" | "manage";
@@ -83,16 +84,8 @@ export function GroupManageDrawer({
     setContactQuery("");
   }, [conversation?.id, conversation?.name, conversation?.topic, mode]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusAndEscape(dialogRef, { onEscape: onClose });
 
   const isHost = conversation?.host_id === currentUserId;
   const existingMemberIds = new Set(
@@ -221,6 +214,7 @@ export function GroupManageDrawer({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

@@ -6,6 +6,7 @@ import { getInitials, maskSpoilersInText } from "../../lib/formatting";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { buildQuickSwitcherResults, getConversationTitle } from "../../lib/ui-polish";
 import { SearchFilterChips } from "../chat/SearchFilterChips";
+import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 interface QuickSwitcherModalProps {
   conversations: ConversationDto[];
@@ -161,21 +162,18 @@ export function QuickSwitcherModal({
     }
   };
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocusAndEscape(dialogRef, { onEscape: onClose });
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center pt-[12vh] p-4"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center pt-[10vh] p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-full w-full max-w-md flex-col rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)] overflow-hidden"
+        ref={dialogRef}
+        className="animate-scale-in flex max-h-full w-full max-w-md flex-col rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            e.stopPropagation();
-            onClose();
-          }
-        }}
         role="dialog"
         aria-modal="true"
         aria-label="Jump to conversation"

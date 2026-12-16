@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Lock, Tag, X } from "lucide-react";
 import { extractErrorMessage } from "../../lib/tauri-client";
+import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 interface ContactNicknameModalProps {
   targetUserId: string;
@@ -22,6 +23,9 @@ export function ContactNicknameModal({
   const [value, setValue] = useState(currentNickname);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusAndEscape(dialogRef, { onEscape: onClose });
 
   const trimmed = value.trim();
   const charCount = Array.from(trimmed).length;
@@ -60,14 +64,15 @@ export function ContactNicknameModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="contact-nickname-modal-title"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-[55] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] overflow-hidden"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="contact-nickname-modal-title"
+        className="animate-scale-in w-full max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">

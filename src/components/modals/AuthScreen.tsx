@@ -108,7 +108,7 @@ export function AuthScreen({
 
   return (
     <div className="h-full w-full overflow-y-auto flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-4">
-      <div className="w-full max-w-sm rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-elevated)]">
+      <div className="animate-scale-in w-full max-w-sm rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-elevated)]">
         <div className="flex items-center gap-3 mb-6">
           <img
             src={appIcon}

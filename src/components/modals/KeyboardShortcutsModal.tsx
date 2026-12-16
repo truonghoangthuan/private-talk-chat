@@ -1,6 +1,7 @@
-import { useEffect, useId } from "react";
+import { useId, useRef } from "react";
 import { Keyboard, X } from "lucide-react";
 import { KEYBOARD_SHORTCUTS } from "../../lib/ui-polish";
+import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 interface KeyboardShortcutsModalProps {
   onClose: () => void;
@@ -14,25 +15,21 @@ interface KeyboardShortcutsModalProps {
  */
 export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  useDialogFocusAndEscape(dialogRef, { onEscape: onClose });
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="flex max-h-full w-full max-w-md flex-col rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-elevated)]"
+        className="animate-scale-in flex max-h-full w-full max-w-md flex-col rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-elevated)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between mb-5">

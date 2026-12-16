@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Forward, NotebookPen, Search, Users, X } from "lucide-react";
 import type { ConversationDto } from "../../lib/types";
 import { buildQuickSwitcherResults, getConversationTitle, getInitials } from "../../lib/ui-polish";
+import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 interface ForwardMessageModalProps {
   conversations: ConversationDto[];
@@ -25,6 +26,9 @@ export function ForwardMessageModal({
   const [query, setQuery] = useState("");
   const [forwardingTo, setForwardingTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusAndEscape(dialogRef, { onEscape: onClose });
 
   const candidates = useMemo(
     () =>
@@ -40,18 +44,13 @@ export function ForwardMessageModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)] overflow-hidden flex flex-col max-h-[80vh]"
+        ref={dialogRef}
+        className="animate-scale-in w-full max-w-md rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)] overflow-hidden flex flex-col max-h-[80vh]"
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            onClose();
-          }
-        }}
         role="dialog"
         aria-modal="true"
         aria-label="Forward messages"
