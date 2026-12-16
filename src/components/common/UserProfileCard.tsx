@@ -94,7 +94,12 @@ export function UserProfileCard({
 
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const { top, left } = computeProfileCardPosition(anchorRect, vw, vh);
+  const rootFontPx =
+    typeof window !== "undefined"
+      ? parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16
+      : 16;
+  const scaledCardWidth = Math.round(15 * rootFontPx);
+  const { top, left } = computeProfileCardPosition(anchorRect, vw, vh, scaledCardWidth);
   const effectiveDisplayName = user.displayName.trim() || user.username;
 
   return (
@@ -102,8 +107,8 @@ export function UserProfileCard({
       ref={cardRef}
       role="dialog"
       aria-label={`Profile preview for ${effectiveDisplayName}`}
-      style={{ top, left, width: CARD_WIDTH }}
-      className="animate-scale-in fixed z-50 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] flex items-center gap-3"
+      style={{ top, left }}
+      className="animate-scale-in fixed z-50 w-60 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] flex items-center gap-3"
     >
       {user.avatarUrl && !avatarFailed ? (
         <img

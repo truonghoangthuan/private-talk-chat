@@ -1672,10 +1672,6 @@ export function App() {
             contactNicknames={contactNicknames}
             onEditNickname={setNicknameTarget}
             onSetTimedMute={handleSetTimedMute}
-            onCollapseSidebar={() => {
-              setSidebarCollapsed(true);
-              saveSidebarCollapsed(true);
-            }}
             onPrewarmConversation={
               Boolean(user) && !lockedSession && isOnline ? prewarmConversation : undefined
             }

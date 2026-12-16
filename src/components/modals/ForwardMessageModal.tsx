@@ -79,9 +79,26 @@ export function ForwardMessageModal({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query !== "") {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuery("");
+              }
+            }}
             placeholder="Search destination conversation..."
-            className="w-full pl-10 pr-4 py-2.5 text-sm bg-transparent focus:outline-none"
+            className="w-full pl-10 pr-9 py-2.5 text-sm bg-transparent focus:outline-none"
           />
+          {query !== "" && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear destination search"
+              className="ui-icon-btn-sm absolute right-2 top-1/2 -translate-y-1/2"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {error && (

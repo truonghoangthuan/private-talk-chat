@@ -359,7 +359,7 @@ export const Sidebar = memo(function Sidebar({
     <div className="flex flex-col h-full min-w-0">
       <div className="p-4 border-b border-[var(--border-subtle)] shrink-0">
         <div className="flex items-center justify-between mb-3">
-          <h1 className="text-[0.9375rem] leading-5 font-semibold tracking-tight">Zahoo</h1>
+          <h1 className="text-[0.9375rem] leading-5 font-semibold tracking-tight">Workspace</h1>
           <div className="flex items-center gap-1">
             {onCollapseSidebar && (
               <button
@@ -404,7 +404,7 @@ export const Sidebar = memo(function Sidebar({
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            <span className="truncate">Conversations</span>
+            <span className="truncate">Chats</span>
             {unreadConversationCount > 0 && (
               <span
                 className={`shrink-0 px-1.5 rounded-full text-xs font-semibold tabular-nums ${
@@ -493,10 +493,27 @@ export const Sidebar = memo(function Sidebar({
                   type="text"
                   value={usernameInput}
                   onChange={(e) => setUsernameInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && usernameInput !== "") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setUsernameInput("");
+                    }
+                  }}
                   placeholder="Exact username..."
                   aria-label="Add contact by exact username"
-                  className="ui-input w-full min-w-0 pl-8 pr-2.5 py-1.5 text-xs"
+                  className="ui-input w-full min-w-0 pl-8 pr-8 py-1.5 text-xs"
                 />
+                {usernameInput !== "" && (
+                  <button
+                    type="button"
+                    onClick={() => setUsernameInput("")}
+                    aria-label="Clear username input"
+                    className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
               <button
                 type="submit"
@@ -892,10 +909,27 @@ export const Sidebar = memo(function Sidebar({
                 id="sidebar-conversation-filter"
                 value={conversationQuery}
                 onChange={(e) => setConversationQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && conversationQuery !== "") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setConversationQuery("");
+                  }
+                }}
                 placeholder="Filter conversations..."
                 aria-label="Filter conversations"
-                className="ui-input w-full pl-8 pr-2.5 py-1.5 text-xs"
+                className="ui-input w-full pl-8 pr-8 py-1.5 text-xs"
               />
+              {conversationQuery !== "" && (
+                <button
+                  type="button"
+                  onClick={() => setConversationQuery("")}
+                  aria-label="Clear conversation filter"
+                  className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
             <button
               type="button"

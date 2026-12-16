@@ -342,9 +342,26 @@ export function GroupManageDrawer({
                     type="text"
                     value={contactQuery}
                     onChange={(e) => setContactQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && contactQuery !== "") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setContactQuery("");
+                      }
+                    }}
                     placeholder="Filter contacts..."
-                    className="ui-input w-full pl-8 pr-3 py-2 text-xs"
+                    className="ui-input w-full pl-8 pr-8 py-2 text-xs"
                   />
+                  {contactQuery !== "" && (
+                    <button
+                      type="button"
+                      onClick={() => setContactQuery("")}
+                      aria-label="Clear contact filter"
+                      className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               )}
               <div className="space-y-1.5">
@@ -621,9 +638,26 @@ export function GroupManageDrawer({
                         type="text"
                         value={contactQuery}
                         onChange={(e) => setContactQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape" && contactQuery !== "") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setContactQuery("");
+                          }
+                        }}
                         placeholder="Filter contacts..."
-                        className="ui-input w-full pl-8 pr-3 py-2 text-xs"
+                        className="ui-input w-full pl-8 pr-8 py-2 text-xs"
                       />
+                      {contactQuery !== "" && (
+                        <button
+                          type="button"
+                          onClick={() => setContactQuery("")}
+                          aria-label="Clear contact filter"
+                          className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                   <div className="space-y-1.5">

@@ -256,4 +256,20 @@ describe("PinnedMessagesView nicknames", () => {
     );
     expect(html).toBe("");
   });
+
+  it("renders filter input with pr-8 clear room and accessible label", () => {
+    const html = renderToStaticMarkup(
+      <PinnedMessagesView
+        pinnedMessages={[
+          makePin("m1", "2026-11-30T10:00:00Z", { text: "Pinned note 1" }),
+          makePin("m2", "2026-11-30T11:00:00Z", { text: "Pinned note 2" }),
+        ]}
+        currentUserId="u1"
+        onJumpToMessage={() => {}}
+        onUnpinMessage={async () => {}}
+      />
+    );
+    const input = html.match(/<input\b[^>]*aria-label="Filter pinned messages"[^>]*>/)?.[0] ?? "";
+    expect(input).toContain("pr-8");
+  });
 });

@@ -117,7 +117,7 @@ export function UserStatusDock({
   };
 
   return (
-    <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-2.5 flex items-center justify-between gap-2">
+    <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2 py-2 flex items-center justify-between gap-1.5">
       {statusOpen && onChangePresence && (
         <div
           ref={popoverRef}
@@ -286,9 +286,9 @@ export function UserStatusDock({
           onClick={onLockSession}
           aria-label="Lock session"
           title="Quick Lock (Ctrl+L)"
-          className="ui-icon-btn hover:text-[var(--accent-text)]"
+          className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
         >
-          <Lock className="w-4 h-4" />
+          <Lock className="w-3.5 h-3.5" />
         </button>
 
         <button
@@ -297,9 +297,9 @@ export function UserStatusDock({
           aria-label="Dark mode"
           aria-pressed={darkMode}
           title={darkMode ? "Switch to Zahoo Daylight (Light)" : "Switch to Zahoo Vault Night (Dark)"}
-          className="ui-icon-btn hover:text-[var(--accent-text)]"
+          className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
         >
-          {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
 
         <button
@@ -307,9 +307,9 @@ export function UserStatusDock({
           onClick={onOpenShortcuts}
           aria-label="Keyboard shortcuts"
           title="Keyboard shortcuts (?)"
-          className="ui-icon-btn hover:text-[var(--accent-text)]"
+          className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
         >
-          <Keyboard className="w-4 h-4" />
+          <Keyboard className="w-3.5 h-3.5" />
         </button>
 
         <button
@@ -317,9 +317,9 @@ export function UserStatusDock({
           onClick={onOpenProfile}
           aria-label="Open settings"
           title="Profile & Settings"
-          className="ui-icon-btn hover:text-[var(--accent-text)]"
+          className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
         >
-          <Settings className="w-4 h-4" />
+          <Settings className="w-3.5 h-3.5" />
         </button>
       </div>
     </div>

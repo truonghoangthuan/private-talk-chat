@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, ArrowUpRight, Download, FileText, Pin, PinOff, Search } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Download, FileText, Pin, PinOff, Search, X } from "lucide-react";
 import type { PinnedMessageDto } from "../../lib/types";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { formatFileSize, formatPinnedTimestamp } from "../../lib/formatting";
@@ -59,10 +59,27 @@ export function PinnedMessagesView({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query !== "") {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuery("");
+              }
+            }}
             placeholder="Filter pinned messages..."
             aria-label="Filter pinned messages"
-            className="ui-input w-full pl-8 pr-2.5 py-1.5 text-xs"
+            className="ui-input w-full pl-8 pr-8 py-1.5 text-xs"
           />
+          {query !== "" && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear pinned filter"
+              className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
           <span role="status" className="sr-only">
             {`${filteredMessages.length} pinned ${filteredMessages.length === 1 ? "message" : "messages"}`}
           </span>
