@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Check } from "lucide-react";
+import { copyTextWithFeedback } from "../../lib/formatting";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 
 interface ProfileSecurityBackupSectionProps {
@@ -19,6 +21,16 @@ export function ProfileSecurityBackupSection({
   const [recBusy, setRecBusy] = useState(false);
   const [recMsg, setRecMsg] = useState<string | null>(null);
   const [confirmRegenerate, setConfirmRegenerate] = useState(false);
+  const [copiedRecKey, setCopiedRecKey] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     tauriClient
@@ -108,10 +120,28 @@ export function ProfileSecurityBackupSection({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => void navigator.clipboard.writeText(generatedRecKey)}
+                  onClick={() =>
+                    void copyTextWithFeedback(generatedRecKey, () => {
+                      setCopiedRecKey(true);
+                      if (copyTimerRef.current !== null) {
+                        window.clearTimeout(copyTimerRef.current);
+                      }
+                      copyTimerRef.current = window.setTimeout(() => {
+                        setCopiedRecKey(false);
+                        copyTimerRef.current = null;
+                      }, 1500);
+                    })
+                  }
                   className="ui-btn-secondary !min-h-7 !px-2 !py-0.5 text-xs"
                 >
-                  Copy
+                  {copiedRecKey ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[var(--status-online-text)]" />
+                      Copied
+                    </>
+                  ) : (
+                    "Copy"
+                  )}
                 </button>
                 <button
                   type="button"
@@ -124,6 +154,11 @@ export function ProfileSecurityBackupSection({
                   type="button"
                   disabled={!recSavedChecked}
                   onClick={() => {
+                    if (copyTimerRef.current !== null) {
+                      window.clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = null;
+                    }
+                    setCopiedRecKey(false);
                     setGeneratedRecKey(null);
                     setRecSavedChecked(false);
                   }}

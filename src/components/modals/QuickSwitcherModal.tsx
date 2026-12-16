@@ -201,7 +201,7 @@ export function QuickSwitcherModal({
                 ? "Jump to a conversation"
                 : "Search encrypted messages across all chats"
             }
-            className="w-full pl-10 pr-14 py-3 text-sm bg-transparent focus:outline-none ui-focus-ring-inset"
+            className="w-full pl-10 pr-14 py-3 text-sm bg-transparent focus:outline-none"
           />
           <button
             type="button"

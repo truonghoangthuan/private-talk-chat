@@ -608,3 +608,21 @@ export function getInitials(name: string): string {
   }
   return "?";
 }
+
+export async function copyTextWithFeedback(
+  text: string,
+  onCopied: () => void,
+  writeText: ((val: string) => Promise<void>) | undefined =
+    typeof navigator !== "undefined" && navigator.clipboard?.writeText
+      ? navigator.clipboard.writeText.bind(navigator.clipboard)
+      : undefined
+): Promise<boolean> {
+  if (!text || !writeText) return false;
+  try {
+    await writeText(text);
+    onCopied();
+    return true;
+  } catch {
+    return false;
+  }
+}

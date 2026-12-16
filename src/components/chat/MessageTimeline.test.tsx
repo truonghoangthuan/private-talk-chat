@@ -1106,6 +1106,7 @@ describe("peer vs own theme tokens in MessageFileAttachment and MessageBubblePol
         question: "Ship today?",
         allow_multiple: false,
         is_closed: true,
+        closed_at: "2026-11-26T16:30:00.000Z",
         closed_by_id: "u2",
         closed_by_display_name: "Bob",
         total_voters: 1,

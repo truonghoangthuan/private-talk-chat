@@ -192,15 +192,9 @@ export function PollCreatorModal({ onCreate, onClose }: PollCreatorModalProps) {
               aria-checked={allowMultiple}
               aria-label="Allow multiple choices"
               onClick={() => setAllowMultiple((v) => !v)}
-              className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                allowMultiple ? "bg-[var(--accent-primary)]" : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-              }`}
+              className="ui-switch ui-focus-ring shrink-0"
             >
-              <span
-                className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                  allowMultiple ? "translate-x-4" : "translate-x-0"
-                }`}
-              />
+              <span className="ui-switch-thumb" />
             </button>
           </div>
 

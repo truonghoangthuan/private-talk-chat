@@ -1,4 +1,6 @@
+// @ts-expect-error -- node:fs types not included in browser tsconfig.json
 import { readFileSync } from "node:fs";
+// @ts-expect-error -- node:url types not included in browser tsconfig.json
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 

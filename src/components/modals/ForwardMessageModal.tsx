@@ -81,7 +81,7 @@ export function ForwardMessageModal({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search destination conversation..."
-            className="w-full pl-10 pr-4 py-2.5 text-sm bg-transparent focus:outline-none ui-focus-ring-inset"
+            className="w-full pl-10 pr-4 py-2.5 text-sm bg-transparent focus:outline-none"
           />
         </div>
 
