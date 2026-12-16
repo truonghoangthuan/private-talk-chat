@@ -60,10 +60,10 @@ export function SearchFilterChips({
     : "";
 
   const chipCls = (active: boolean) =>
-    `ui-focus-ring focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus-ring)] inline-flex items-center gap-1 min-h-7 px-2.5 py-0.5 rounded-full text-xs font-medium border transition-colors ${
+    `ui-focus-ring motion-safe:active:scale-[0.97] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus-ring)] inline-flex items-center gap-1 min-h-7 px-2.5 py-0.5 rounded-full text-xs font-medium border transition-colors ${
       active
         ? "bg-[var(--accent-primary)]/15 text-[var(--accent-text)] border-[var(--accent-primary)]/40"
-        : "text-[var(--text-muted)] border-[var(--border-control)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        : "text-[var(--text-muted)] border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
     }`;
 
   const mergedInvalid =

@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { MessageBubble } from "./MessageBubble";
+import { MessageBubblePoll } from "./MessageBubblePoll";
+import { MessageFileAttachment } from "./MessageFileAttachment";
 import { MessageTimeline } from "./MessageTimeline";
 import { EmojiPickerPopover } from "../common/EmojiPickerPopover";
 import { formatClockTime } from "../../lib/formatting";
@@ -128,6 +130,43 @@ describe("MessageBubble timeline polish", () => {
     );
     expect(pendingHtml).not.toContain(">Sent<");
     expect(pendingHtml).toContain("Sending...");
+  });
+
+  it("renders 2-letter word initials on sender avatar, 1-code-point initial on 16px seen badge, and subtle border on own bubble", () => {
+    const peerHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ sender_id: "u2", sender_display_name: "Alice Vance" })}
+        isOwn={false}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(peerHtml).toContain(">AV</div>");
+
+    const ownHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({
+          seen_by: [
+            {
+              user_id: "u3",
+              username: "rocket",
+              display_name: "🚀 Rocket",
+              avatar_url: null,
+              seen_at: "2026-11-26T16:30:00.000Z",
+            },
+          ],
+        })}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(ownHtml).toContain(">🚀</span>");
+    expect(ownHtml).toContain("border-black/10 dark:border-white/10");
   });
 
   it("renders standalone 1-3 emoji verified messages at jumbo scale only without attachment or poll", () => {
@@ -1029,5 +1068,62 @@ describe("MessageTimeline poll card rendering", () => {
     expect(peerHtml).toContain("rounded-tl-md rounded-bl-md");
     expect(peerHtml).toContain('aria-label="Copy message text"');
     expect(peerHtml).toContain('aria-label="More message actions"');
+  });
+});
+
+describe("peer vs own theme tokens in MessageFileAttachment and MessageBubblePoll", () => {
+  it("avoids dark-only white/15 and black/20 classes on peer file attachments and closed polls", () => {
+    const fileMsg = makeMessage({
+      sender_id: "u2",
+      attachment: {
+        file_name: "setup.exe",
+        mime_type: "application/octet-stream",
+        size_bytes: 4096,
+        kind: "file",
+        is_executable: true,
+        media_url: null,
+      },
+    });
+    const peerFileHtml = renderToStaticMarkup(
+      <MessageFileAttachment
+        message={fileMsg}
+        isOwn={false}
+        savingFile={false}
+        setSavingFile={() => {}}
+        confirmExecSave={true}
+        setConfirmExecSave={() => {}}
+        fileSaveError={null}
+        setFileSaveError={() => {}}
+      />
+    );
+    expect(peerFileHtml).toContain("bg-[var(--accent-primary)]/15");
+    expect(peerFileHtml).toContain("border-[var(--border-subtle)]");
+    expect(peerFileHtml).not.toContain("border-white/15");
+
+    const pollMsg = makeMessage({
+      sender_id: "u2",
+      poll: {
+        question: "Ship today?",
+        allow_multiple: false,
+        is_closed: true,
+        closed_at: "2026-11-26T16:30:00.000Z",
+        closed_by_id: "u2",
+        closed_by_display_name: "Bob",
+        total_voters: 1,
+        options: [{ index: 0, label: "Yes", vote_count: 1, voted_by_me: false, voters: [] }],
+      },
+    });
+    const peerPollHtml = renderToStaticMarkup(
+      <MessageBubblePoll
+        message={pollMsg}
+        isOwn={false}
+        currentUserId="u1"
+        groupHostId="u2"
+        busy={false}
+        setBusy={() => {}}
+      />
+    );
+    expect(peerPollHtml).toContain("bg-[var(--bg-hover-strong)]");
+    expect(peerPollHtml).not.toContain("bg-black/25");
   });
 });

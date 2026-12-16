@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getInitials } from "../../lib/formatting";
 
 export interface ProfilePreviewTarget {
   userId: string;
@@ -39,14 +40,6 @@ export function computeProfileCardPosition(
   const top = Math.max(VIEWPORT_MARGIN, Math.min(anchorRect.top, maxTop));
 
   return { top, left };
-}
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return (name.trim().slice(0, 2) || "?").toUpperCase();
 }
 
 interface UserProfileCardProps {

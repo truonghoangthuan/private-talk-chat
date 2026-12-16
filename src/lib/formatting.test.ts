@@ -3,6 +3,7 @@ import {
   formatDisappearingTimerLabel,
   formatLastActiveLabel,
   formatRemainingExpiryLabel,
+  getInitials,
   isJumboEmojiMessage,
   maskSpoilersInText,
   messageMentionsAll,
@@ -13,6 +14,7 @@ import {
 import {
   computeStatusExpiryTimestamp,
   formatStatusExpiryRemaining,
+  getPresenceMeta,
 } from "./conversations";
 import {
   splitMessageTextIntoFormatSegments,
@@ -166,5 +168,24 @@ describe("disappearing timer formatting helpers", () => {
     expect(formatRemainingExpiryLabel("2026-12-03T12:42:00Z", now)).toBe("42m left");
     expect(formatRemainingExpiryLabel("2026-12-03T15:30:00Z", now)).toBe("3h 30m left");
     expect(formatRemainingExpiryLabel("2026-12-06T12:00:00Z", now)).toBe("3d left");
+  });
+});
+
+describe("getInitials", () => {
+  it("extracts two word initials, two characters for single words, and '?' for blank names without splitting Unicode surrogate pairs", () => {
+    expect(getInitials("Alice Vance")).toBe("AV");
+    expect(getInitials("  demo   peer ")).toBe("DP");
+    expect(getInitials("Alice")).toBe("AL");
+    expect(getInitials("b")).toBe("B");
+    expect(getInitials("🚀 Rocket")).toBe("🚀R");
+    expect(getInitials("🔥")).toBe("🔥");
+    expect(getInitials("   ")).toBe("?");
+    expect(getInitials("")).toBe("?");
+  });
+});
+
+describe("getPresenceMeta offline token", () => {
+  it("uses tokenized --status-offline instead of raw slate utility", () => {
+    expect(getPresenceMeta("offline").dotClass).toBe("bg-[var(--status-offline)]");
   });
 });

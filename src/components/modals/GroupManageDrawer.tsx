@@ -521,7 +521,7 @@ export function GroupManageDrawer({
                       <div className="flex items-center gap-2 min-w-0">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
-                            m.is_online ? "bg-[var(--status-online)]" : "bg-[var(--text-muted)]/60"
+                            m.is_online ? "bg-[var(--status-online)]" : "bg-[var(--status-offline)]"
                           }`}
                         />
                         <span

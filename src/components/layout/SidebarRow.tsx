@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useRef } from "react";
 import { Bell, BellOff, Circle, NotebookPen, Pin, Timer, Users } from "lucide-react";
 import type { ConversationDto, PresenceInfoDto, TypingUserDto } from "../../lib/types";
-import { formatDisappearingTimerLabel, formatSidebarTimestamp } from "../../lib/formatting";
+import { formatDisappearingTimerLabel, formatSidebarTimestamp, getInitials } from "../../lib/formatting";
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { buildConversationPreviewLabel, getConversationTitle } from "../../lib/ui-polish";
 
@@ -97,7 +97,7 @@ export const SidebarRow = memo(function SidebarRow({
       className={`group relative w-full flex items-center px-1 py-0.5 rounded-xl transition-colors ${
         active
           ? "bg-[var(--accent-primary)]/15 text-[var(--text-primary)]"
-          : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+          : "hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover-strong)] text-[var(--text-primary)]"
       }`}
     >
       <button
@@ -142,7 +142,7 @@ export const SidebarRow = memo(function SidebarRow({
               ) : conv.is_group ? (
                 <Users className="w-4 h-4" />
               ) : (
-                title.slice(0, 2).toUpperCase()
+                getInitials(title)
               )}
             </div>
           )}
@@ -152,7 +152,7 @@ export const SidebarRow = memo(function SidebarRow({
                 conv.is_group
                   ? online
                     ? "bg-[var(--status-online)]"
-                    : "bg-slate-500"
+                    : "bg-[var(--status-offline)]"
                   : getPresenceMeta(peerAvailability).dotClass
               }`}
             />

@@ -30,6 +30,7 @@ import type {
 } from "../../lib/types";
 import {
   extractFileName,
+  getInitials,
   MAX_APP_ZOOM,
   MIN_APP_ZOOM,
   validateAvatarPath,
@@ -219,7 +220,7 @@ export function ProfileModal({
               />
             ) : (
               <div className="w-16 h-16 rounded-full bg-[var(--accent-primary)] text-white font-semibold flex items-center justify-center">
-                {displayName.slice(0, 2).toUpperCase()}
+                {getInitials(displayName)}
               </div>
             )}
             <div className="flex-1 space-y-1.5">
@@ -311,15 +312,9 @@ export function ProfileModal({
               aria-checked={use24Hour}
               onClick={onToggleClockFormat}
               title={use24Hour ? "Switch to 12-hour clock" : "Switch to 24-hour clock"}
-              className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                use24Hour ? "bg-[var(--accent-primary)]" : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-              }`}
+              className="ui-switch ui-focus-ring shrink-0"
             >
-              <span
-                className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                  use24Hour ? "translate-x-4" : "translate-x-0"
-                }`}
-              />
+              <span className="ui-switch-thumb" />
             </button>
           </div>
         </div>
@@ -515,17 +510,9 @@ export function ProfileModal({
                     closeToTray: !desktopPreferences.close_to_tray,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  desktopPreferences.close_to_tray
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    desktopPreferences.close_to_tray ? "translate-x-4" : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
 
@@ -546,17 +533,9 @@ export function ProfileModal({
                     lockOnWindowsLock: !desktopPreferences.lock_on_windows_lock,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  desktopPreferences.lock_on_windows_lock
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    desktopPreferences.lock_on_windows_lock ? "translate-x-4" : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
 
@@ -601,17 +580,9 @@ export function ProfileModal({
                     notificationSoundEnabled: !desktopPreferences.notification_sound_enabled,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  desktopPreferences.notification_sound_enabled
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    desktopPreferences.notification_sound_enabled ? "translate-x-4" : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
 
@@ -632,17 +603,9 @@ export function ProfileModal({
                     launchAtStartup: !desktopPreferences.launch_at_startup,
                   }).catch((err) => setError(extractErrorMessage(err)))
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  desktopPreferences.launch_at_startup
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    desktopPreferences.launch_at_startup ? "translate-x-4" : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
@@ -664,17 +627,9 @@ export function ProfileModal({
                     sendReadReceipts: !desktopPreferences.send_read_receipts,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  desktopPreferences.send_read_receipts
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    desktopPreferences.send_read_receipts ? "translate-x-4" : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
@@ -696,17 +651,9 @@ export function ProfileModal({
                     showTypingIndicators: !desktopPreferences.show_typing_indicators,
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  desktopPreferences.show_typing_indicators
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    desktopPreferences.show_typing_indicators ? "translate-x-4" : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
 
@@ -729,19 +676,9 @@ export function ProfileModal({
                     generateLinkPreviews: !(desktopPreferences.generate_link_previews ?? true),
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  (desktopPreferences.generate_link_previews ?? true)
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    (desktopPreferences.generate_link_previews ?? true)
-                      ? "translate-x-4"
-                      : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
 
@@ -764,19 +701,9 @@ export function ProfileModal({
                     shareLastActive: !(desktopPreferences.share_last_active ?? true),
                   })
                 }
-                className={`relative w-9 h-5 rounded-full transition-colors ui-focus-ring shrink-0 ${
-                  (desktopPreferences.share_last_active ?? true)
-                    ? "bg-[var(--accent-primary)]"
-                    : "bg-[var(--bg-canvas)] border border-[var(--border-control)]"
-                }`}
+                className="ui-switch ui-focus-ring shrink-0"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                    (desktopPreferences.share_last_active ?? true)
-                      ? "translate-x-4"
-                      : "translate-x-0"
-                  }`}
-                />
+                <span className="ui-switch-thumb" />
               </button>
             </div>
           </div>

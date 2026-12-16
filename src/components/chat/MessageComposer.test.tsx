@@ -868,3 +868,25 @@ it("closes mention and emoji-shortcode popovers on window blur", async () => {
     vi.resetModules();
   }
 });
+
+it("renders Copied confirmation on failed-send recovery banner when copiedFailedSend is active", () => {
+  // State order: 0 text, 1 stagedAttachments, 2 error, 3 sending, 4 isDragOver, 5 showEmojiPicker,
+  // 6 failedSendRecovery, 7 showFormattingToolbar, 8 linkPreview, 9 dismissedPreviewUrl,
+  // 10 sendShortcut, 11 mentionState, 12 mentionActiveIndex, 13 emojiShortcodeState,
+  // 14 emojiShortcodeActiveIndex, 15 recentEmojis, 16 showQuickSendCustomizer,
+  // 17 emojiShortcodeSearchFn, 18 copiedFailedSend
+  for (let i = 0; i < 6; i++) initialState.mockImplementationOnce((v) => v);
+  initialState.mockReturnValueOnce({ rejectedText: "secret draft", errorMessage: "Network down" });
+  for (let i = 7; i < 18; i++) initialState.mockImplementationOnce((v) => v);
+  initialState.mockReturnValueOnce(true);
+
+  const markup = renderToStaticMarkup(
+    <MessageComposer
+      replyingTo={null}
+      onCancelReply={() => {}}
+      onSend={async () => {}}
+      onTypingChange={() => {}}
+    />
+  );
+  expect(markup).toContain("Copied");
+});

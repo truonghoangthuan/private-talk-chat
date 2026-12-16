@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
+  Check,
   CornerDownLeft,
   Paperclip,
   Send,
@@ -25,6 +26,7 @@ import {
   applyMentionSelection,
   type ComposerFormatStyle,
   computeComposerCharacterState,
+  copyTextWithFeedback,
   detectEmojiShortcodeQuery,
   detectMentionQuery,
   disambiguateAttachmentFileName,
@@ -350,6 +352,16 @@ export function MessageComposer({
   const [emojiShortcodeSearchFn, setEmojiShortcodeSearchFn] = useState<
     ((query: string, recents: string[], limit: number) => EmojiCatalogEntry[]) | null
   >(null);
+  const [copiedFailedSend, setCopiedFailedSend] = useState(false);
+  const failedCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (failedCopyTimerRef.current !== null) {
+        window.clearTimeout(failedCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!emojiShortcodeState || emojiShortcodeSearchFn) return;
@@ -976,6 +988,11 @@ export function MessageComposer({
                   ? `${latestTextRef.current}\n${failedSendRecovery.rejectedText}`
                   : failedSendRecovery.rejectedText;
                 handleTextChange(combined, combined.length);
+                if (failedCopyTimerRef.current !== null) {
+                  window.clearTimeout(failedCopyTimerRef.current);
+                  failedCopyTimerRef.current = null;
+                }
+                setCopiedFailedSend(false);
                 setFailedSendRecovery(null);
                 requestAnimationFrame(() => textareaRef.current?.focus());
               }}
@@ -986,15 +1003,38 @@ export function MessageComposer({
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(failedSendRecovery.rejectedText).catch(() => {});
+                void copyTextWithFeedback(failedSendRecovery.rejectedText, () => {
+                  setCopiedFailedSend(true);
+                  if (failedCopyTimerRef.current !== null) {
+                    window.clearTimeout(failedCopyTimerRef.current);
+                  }
+                  failedCopyTimerRef.current = window.setTimeout(() => {
+                    setCopiedFailedSend(false);
+                    failedCopyTimerRef.current = null;
+                  }, 1500);
+                });
               }}
               className="ui-btn-secondary !min-h-7 !px-2.5 !py-0.5 text-xs"
             >
-              Copy
+              {copiedFailedSend ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[var(--status-online-text)]" />
+                  Copied
+                </>
+              ) : (
+                "Copy"
+              )}
             </button>
             <button
               type="button"
-              onClick={() => setFailedSendRecovery(null)}
+              onClick={() => {
+                if (failedCopyTimerRef.current !== null) {
+                  window.clearTimeout(failedCopyTimerRef.current);
+                  failedCopyTimerRef.current = null;
+                }
+                setCopiedFailedSend(false);
+                setFailedSendRecovery(null);
+              }}
               className="ui-icon-btn-sm"
               aria-label="Dismiss failed message notice"
             >

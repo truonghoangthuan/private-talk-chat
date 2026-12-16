@@ -31,6 +31,7 @@ describe("PollCreatorModal", () => {
     expect(html).toContain('aria-label="Option 2"');
     expect(html).toContain('aria-label="Allow multiple choices"');
     expect(html).toContain('aria-checked="false"');
+    expect(html).toContain("ui-switch-thumb");
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
   });
 });

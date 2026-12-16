@@ -38,7 +38,7 @@ export function MessageFileAttachment({ message, isOwn, savingFile, setSavingFil
                           {attachment.file_name}
                         </div>
                         <div className="flex items-center gap-1.5 mt-0.5 text-xs tabular-nums opacity-85">
-                          <span className="px-1.5 py-0.5 rounded bg-black/15 font-mono text-[0.6875rem] uppercase">
+                          <span className={`px-1.5 py-0.5 rounded font-mono text-[0.6875rem] uppercase ${isOwn ? "bg-black/20 text-white/90" : "bg-[var(--accent-primary)]/15 text-[var(--accent-text)] font-semibold"}`}>
                             {getAttachmentExtensionBadge(attachment.file_name)}
                           </span>
                           <span>{formatAttachmentSize(attachment.size_bytes)}</span>
@@ -85,7 +85,7 @@ export function MessageFileAttachment({ message, isOwn, savingFile, setSavingFil
                       </button>
                     </div>
                     {confirmExecSave && (
-                      <div className="mt-2 pt-2 border-t border-white/15 text-xs flex flex-col gap-1.5">
+                      <div className={`mt-2 pt-2 border-t text-xs flex flex-col gap-1.5 ${isOwn ? "border-white/15" : "border-[var(--border-subtle)]"}`}>
                         <span
                           className={`font-medium ${
                             isOwn ? "text-[var(--status-warning-on-bubble)]" : "text-[var(--status-warning-text)]"
@@ -115,7 +115,7 @@ export function MessageFileAttachment({ message, isOwn, savingFile, setSavingFil
                           <button
                             type="button"
                             onClick={() => setConfirmExecSave(false)}
-                            className="px-2.5 py-1 min-h-7 rounded-lg bg-black/20 hover:bg-black/30 ui-focus-ring motion-safe:active:scale-[0.97]"
+                            className={`px-2.5 py-1 min-h-7 rounded-lg ui-focus-ring motion-safe:active:scale-[0.97] transition-colors ${isOwn ? "bg-black/20 hover:bg-black/30 text-white" : "bg-[var(--bg-surface)] border border-[var(--border-control)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"}`}
                           >
                             Cancel
                           </button>

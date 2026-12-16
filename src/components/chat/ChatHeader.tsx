@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import { Lock, NotebookPen, PanelRight, Search, Settings2, Tag, Timer, Users } from "lucide-react";
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
-import { formatDisappearingTimerLabel, formatLastActiveLabel } from "../../lib/formatting";
+import { formatDisappearingTimerLabel, formatLastActiveLabel, getInitials } from "../../lib/formatting";
 import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
 import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 
@@ -114,8 +114,8 @@ export const ChatHeader = memo(function ChatHeader({
   const dotClass = conversation.is_group
     ? isOnline
       ? "bg-[var(--status-online)]"
-      : "bg-slate-500"
-    : peerMeta?.dotClass ?? "bg-slate-500";
+      : "bg-[var(--status-offline)]"
+    : peerMeta?.dotClass ?? "bg-[var(--status-offline)]";
 
   return (
     <header className="h-14 shrink-0 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
@@ -157,7 +157,7 @@ export const ChatHeader = memo(function ChatHeader({
                 />
               ) : (
                 <div aria-hidden="true" className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center">
-                  {title.slice(0, 2).toUpperCase()}
+                  {getInitials(title)}
                 </div>
               )}
             </button>
@@ -176,7 +176,7 @@ export const ChatHeader = memo(function ChatHeader({
               ) : conversation.is_group ? (
                 <Users className="w-4 h-4" />
               ) : (
-                title.slice(0, 2).toUpperCase()
+                getInitials(title)
               )}
             </div>
           )}
@@ -275,7 +275,7 @@ export const ChatHeader = memo(function ChatHeader({
           aria-label="Vault Inspector"
           aria-pressed={inspectorOpen}
           title={inspectorOpen ? "Close Vault Inspector" : "Open Vault Inspector"}
-          className={`ui-focus-ring min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+          className={`ui-focus-ring motion-safe:active:scale-[0.97] min-h-8 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
             inspectorOpen
               ? "bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white"
               : "border-[var(--border-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"

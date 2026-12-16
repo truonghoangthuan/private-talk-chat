@@ -78,7 +78,7 @@ export function getPresenceMeta(availability: AvailabilityStatus): {
       return { label: "Away", dotClass: "bg-[var(--status-warning)]/75" };
     case "offline":
     default:
-      return { label: "Offline", dotClass: "bg-slate-500" };
+      return { label: "Offline", dotClass: "bg-[var(--status-offline)]" };
   }
 }
 

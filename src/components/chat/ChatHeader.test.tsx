@@ -53,7 +53,7 @@ it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (
   if (avatarUrl) {
     expect(markup).toMatch(/<img(?=[^>]*src="\/demo-avatar\.png")(?=[^>]*alt="")[^>]*>/);
   } else {
-    expect(markup).toMatch(/<div[^>]*aria-hidden="true"[^>]*>DE<\/div>/);
+    expect(markup).toMatch(/<div[^>]*aria-hidden="true"[^>]*>DP<\/div>/);
   }
 });
 

@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import type { ConversationMemberDto } from "../../lib/types";
 import { resolveUserDisplayName } from "../../lib/conversations";
+import { getInitials } from "../../lib/formatting";
 
 interface ComposerMentionListProps {
   candidates: ConversationMemberDto[];
@@ -38,7 +39,7 @@ export function ComposerMentionList({ candidates, listRef, activeIndex, contactN
                 }`}
               >
                 <span className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/20 flex items-center justify-center text-[0.6875rem] font-semibold text-[var(--accent-text)] shrink-0">
-                  {resolvedName.charAt(0).toUpperCase()}
+                  {getInitials(resolvedName)}
                 </span>
                 <span className="truncate font-medium">{resolvedName}</span>
                 <span className="text-xs text-[var(--text-muted)] truncate">

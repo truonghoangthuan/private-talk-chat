@@ -10,7 +10,7 @@ import { resolveUserDisplayName } from "../../lib/conversations";
 const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
 );
-import { formatDisappearingTimerLongLabel, formatRemainingExpiryLabel, formatSpoilerMediaLabel, maskSpoilersInText, messageMentionsAll } from "../../lib/formatting";
+import { formatDisappearingTimerLongLabel, formatRemainingExpiryLabel, formatSpoilerMediaLabel, getInitials, maskSpoilersInText, messageMentionsAll } from "../../lib/formatting";
 import {
   formatClockTime,
   formatFullMessageTimestamp,
@@ -681,7 +681,7 @@ export const MessageBubble = memo(function MessageBubble({
                       aria-hidden="true"
                       className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[0.6875rem] font-semibold flex items-center justify-center"
                     >
-                      {senderDisplay.slice(0, 2).toUpperCase()}
+                      {getInitials(senderDisplay)}
                     </div>
                   );
                 if (!onAvatarClick) {
@@ -717,7 +717,7 @@ export const MessageBubble = memo(function MessageBubble({
           onDoubleClick={handleBubbleDoubleClick}
           className={`min-w-0 max-w-full ${bubbleRadiusClass} px-3.5 py-2.5 text-sm leading-[1.5] border transition-shadow ${
             isOwn
-              ? "bg-[var(--bg-bubble)] text-white border-[var(--border-default)]"
+              ? "bg-[var(--bg-bubble)] text-white border-black/10 dark:border-white/10"
               : mentionsMe
               ? "bg-[var(--status-warning)]/10 text-[var(--text-primary)] border-[var(--status-warning)]/50"
               : "bg-[var(--bg-bubble-peer)] text-[var(--text-primary)] border-[var(--border-default)]"
@@ -1067,7 +1067,7 @@ export const MessageBubble = memo(function MessageBubble({
                     key={s.user_id}
                     className="w-4 h-4 rounded-full bg-[var(--accent-primary)]/80 text-white text-[0.625rem] font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
                   >
-                    {seenName.slice(0, 1).toUpperCase()}
+                    {Array.from(seenName.trim())[0]?.toUpperCase() || "?"}
                   </span>
                 );
               })}
