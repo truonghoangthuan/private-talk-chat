@@ -7,6 +7,7 @@ import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/c
 import { resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { clampFloatingTopBelowTitlebar } from "../common/ContextMenu";
+import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 
 const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
@@ -177,6 +178,11 @@ export const MessageBubble = memo(function MessageBubble({
     setReactionPickerPos({ left, top });
   }, [reactionPickerOpen, showAllReactions, isOwn]);
 
+  useEscapeLayer({
+    active: reactionPickerOpen,
+    onEscape: () => setReactionPickerOpen(false),
+  });
+
   useEffect(() => {
     if (!reactionPickerOpen) return;
     const handleMouseDown = (e: MouseEvent) => {
@@ -189,21 +195,13 @@ export const MessageBubble = memo(function MessageBubble({
         setReactionPickerOpen(false);
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setReactionPickerOpen(false);
-      }
-    };
     const handleDismiss = () => setReactionPickerOpen(false);
     document.addEventListener("mousedown", handleMouseDown);
-    window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("scroll", handleDismiss, true);
     window.addEventListener("resize", handleDismiss);
     window.addEventListener("blur", handleDismiss);
     return () => {
       document.removeEventListener("mousedown", handleMouseDown);
-      window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleDismiss, true);
       window.removeEventListener("resize", handleDismiss);
       window.removeEventListener("blur", handleDismiss);

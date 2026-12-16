@@ -265,7 +265,6 @@ export function UserStatusDock({
           />
         </button>
         <button
-          ref={triggerRef}
           type="button"
           onClick={onOpenProfile}
           aria-label="Profile and settings"
@@ -283,7 +282,6 @@ export function UserStatusDock({
 
       <div className="flex items-center gap-0.5 shrink-0">
         <button
-          ref={triggerRef}
           type="button"
           onClick={onLockSession}
           aria-label="Lock session"
@@ -294,7 +292,6 @@ export function UserStatusDock({
         </button>
 
         <button
-          ref={triggerRef}
           type="button"
           onClick={onToggleDarkMode}
           aria-label="Dark mode"
@@ -306,7 +303,6 @@ export function UserStatusDock({
         </button>
 
         <button
-          ref={triggerRef}
           type="button"
           onClick={onOpenShortcuts}
           aria-label="Keyboard shortcuts"
@@ -317,7 +313,6 @@ export function UserStatusDock({
         </button>
 
         <button
-          ref={triggerRef}
           type="button"
           onClick={onOpenProfile}
           aria-label="Open settings"

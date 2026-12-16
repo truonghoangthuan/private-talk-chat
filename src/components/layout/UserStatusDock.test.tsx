@@ -142,12 +142,24 @@ describe("UserStatusDock popover lifecycle", () => {
       expect(dialog).toBeDefined();
       expect(String(dialog!.props.className)).toContain("animate-slide-up-fade");
 
-      // Wire mock DOM nodes via JSX ref props
+      // Wire mock DOM nodes across ALL buttons in DOM order so a duplicate ref overwrites triggerRef.current
       const popoverNode = { contains: (n: unknown) => n === popoverNode };
       const triggerNode = { contains: (n: unknown) => n === triggerNode };
+      const otherButtons: Array<{ contains: (n: unknown) => boolean }> = [];
+      walk(tree, (el) => {
+        if (el.type === "button" && el.props.ref) {
+          if (el.props["aria-label"] === "Availability status") {
+            (el.props.ref as { current: unknown }).current = triggerNode;
+          } else {
+            const otherNode = { contains: (n: unknown) => n === otherNode };
+            otherButtons.push(otherNode);
+            (el.props.ref as { current: unknown }).current = otherNode;
+          }
+        }
+      });
+      expect(otherButtons).toHaveLength(0);
       const outsideNode = { contains: () => false };
       (dialog!.props.ref as { current: unknown }).current = popoverNode;
-      (trigger!.props.ref as { current: unknown }).current = triggerNode;
 
       // Mousedown on trigger must NOT close statusOpen (avoids close-then-reopen race)
       (docListeners.get("mousedown") ?? []).forEach((fn) => fn({ target: triggerNode }));
