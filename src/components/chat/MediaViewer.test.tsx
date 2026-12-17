@@ -397,4 +397,69 @@ describe("MediaLightbox & gallery helpers", () => {
       vi.useRealTimers();
     }
   });
+
+  it("uses definite viewport max bounds on lightbox images and clips overflow on backdrop rather than unblurred wrapper", () => {
+    const markup = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m1" onSelectMessageId={() => {}} />
+    );
+    expect(markup).toContain("fixed top-8 inset-x-0 bottom-0 z-40");
+    expect(markup).toContain("p-6 overflow-hidden");
+    expect(markup).toContain("max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain");
+    expect(markup).not.toContain("max-w-full max-h-full overflow-hidden rounded-lg");
+
+    const blurredMarkup = renderToStaticMarkup(
+      <MediaLightbox
+        items={[{ ...sampleItems[0], messageId: "m-blur", isSpoiler: true }]}
+        activeMessageId="m-blur"
+        onSelectMessageId={() => {}}
+      />
+    );
+    expect(blurredMarkup).toContain("max-w-full max-h-full rounded-lg overflow-hidden");
+  });
+
+  it("applies the same viewport max bounds and conditional spoiler overflow to MediaViewer fallback lightbox", () => {
+    initialState.mockReturnValueOnce(true);
+    const openMarkup = renderImageAttachment();
+    expect(openMarkup).toContain("p-6 overflow-hidden");
+    expect(openMarkup).toContain("max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain");
+    expect(openMarkup).not.toContain("max-w-full max-h-full overflow-hidden rounded-lg");
+
+    initialState.mockReturnValueOnce(true);
+    const spoilerMarkup = renderToStaticMarkup(
+      <MediaViewer
+        conversationId="demo-conversation"
+        messageId="spoiler-fallback-overflow"
+        attachment={{
+          mime_type: "image/png",
+          file_name: "secret.png",
+          size_bytes: 1024,
+          kind: "image",
+          is_executable: false,
+          is_spoiler: true,
+          media_url: "/secret.png",
+        }}
+      />
+    );
+    expect(spoilerMarkup).toContain("max-w-full max-h-full rounded-lg overflow-hidden");
+  });
+
+  it("layers floating lightbox controls with z-10 above transformed zoomed images", () => {
+    const markup = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m1" onSelectMessageId={() => {}} />
+    );
+    expect(markup).toContain("z-10 absolute top-4 left-4");
+    expect(markup).toContain("z-10 absolute top-4 right-28");
+    expect(markup).toContain("z-10 absolute top-4 right-16");
+    expect(markup).toContain("z-10 absolute top-4 right-4");
+    expect(markup).toContain("z-10 absolute left-4 top-1/2");
+    expect(markup).toContain("z-10 absolute right-4 top-1/2");
+    expect(markup).toContain("z-10 absolute bottom-4 left-1/2");
+
+    initialState.mockReturnValueOnce(true);
+    const fallbackMarkup = renderImageAttachment();
+    expect(fallbackMarkup).toContain("z-10 absolute top-4 right-28");
+    expect(fallbackMarkup).toContain("z-10 absolute top-4 right-16");
+    expect(fallbackMarkup).toContain("z-10 absolute top-4 right-4");
+    expect(fallbackMarkup).toContain("z-10 absolute bottom-4 left-1/2");
+  });
 });

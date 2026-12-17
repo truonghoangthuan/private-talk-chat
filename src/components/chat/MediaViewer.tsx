@@ -128,7 +128,7 @@ export function MediaViewer({
 
   const lightbox = lightboxOpen ? (
     <div
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6 overflow-hidden"
       onClick={() => setLightboxOpen(false)}
       onWheel={(e) => {
         e.preventDefault();
@@ -139,7 +139,7 @@ export function MediaViewer({
         type="button"
         onClick={(e) => void handleCopyImage(e)}
         disabled={copyingImage}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
         title={imageCopied ? "Copied!" : "Copy image"}
         aria-label="Copy image"
       >
@@ -155,7 +155,7 @@ export function MediaViewer({
         type="button"
         onClick={(e) => void handleDownload(e)}
         disabled={downloading}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
         title="Download attachment"
         aria-label="Download attachment"
       >
@@ -168,14 +168,14 @@ export function MediaViewer({
       <button
         type="button"
         onClick={() => setLightboxOpen(false)}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-all"
         title="Close (Esc)"
         aria-label="Close image viewer"
       >
         <X className="w-5 h-5" />
       </button>
       <div
-        className="relative flex items-center justify-center max-w-full max-h-full overflow-hidden rounded-lg"
+        className={`relative flex items-center justify-center max-w-full max-h-full rounded-lg ${isSpoilerBlurred ? "overflow-hidden" : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
         <img
@@ -189,7 +189,7 @@ export function MediaViewer({
           }}
           style={isSpoilerBlurred ? undefined : { transform: `scale(${zoom})` }}
           title={isSpoilerBlurred ? undefined : "Double-click to zoom"}
-          className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
+          className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg transition-transform duration-150 ${
             isSpoilerBlurred
               ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
               : zoom > MIN_LIGHTBOX_ZOOM
@@ -230,7 +230,7 @@ export function MediaViewer({
         )}
       </div>
       <div
-        className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
+        className="z-10 absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
         onClick={(e) => e.stopPropagation()}
       >
         <button
