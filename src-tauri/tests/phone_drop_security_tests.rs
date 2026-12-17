@@ -1,6 +1,7 @@
 use private_talk_lib::crypto::phone_drop::{
-    decrypt_phone_drop, encrypt_phone_drop, PhoneDropPayload,
+    decrypt_phone_drop, encrypt_phone_drop, hash_write_token, PhoneDropPayload,
 };
+use private_talk_lib::supabase::{SupabaseClient, SupabaseError};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -52,4 +53,55 @@ fn rejects_spoofed_image_mime_magic_bytes() {
     };
     let (nonce, ct) = encrypt_phone_drop(&key, cid, iid, &fake_png).unwrap();
     assert!(decrypt_phone_drop(&key, cid, iid, &nonce, &ct).is_err());
+}
+
+#[tokio::test]
+async fn loopback_write_token_auth_and_repair_revocation() {
+    let client = SupabaseClient::new_local();
+    let user_id = Uuid::new_v4();
+    let ch1 = Uuid::new_v4();
+    let token1 = [0xA1u8; 32];
+    let hash1 = hash_write_token(&token1);
+
+    client
+        .upsert_phone_drop_channel("tok", user_id, ch1, &hash1)
+        .await
+        .unwrap();
+
+    let item1 = Uuid::new_v4();
+    let nonce = [0x55u8; 12];
+    let ct = vec![0x99u8; 32];
+
+    client
+        .submit_phone_drop(ch1, &token1, item1, &nonce, &ct)
+        .await
+        .unwrap();
+
+    let items = client.list_phone_drop_items("tok", user_id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, item1);
+
+    let wrong_token = [0xBBu8; 32];
+    let err = client
+        .submit_phone_drop(ch1, &wrong_token, Uuid::new_v4(), &nonce, &ct)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SupabaseError::Forbidden(_)));
+
+    let ch2 = Uuid::new_v4();
+    let token2 = [0xC2u8; 32];
+    let hash2 = hash_write_token(&token2);
+    client
+        .upsert_phone_drop_channel("tok", user_id, ch2, &hash2)
+        .await
+        .unwrap();
+
+    let err_old = client
+        .submit_phone_drop(ch1, &token1, Uuid::new_v4(), &nonce, &ct)
+        .await
+        .unwrap_err();
+    assert!(matches!(err_old, SupabaseError::Forbidden(_)));
+
+    let items_after = client.list_phone_drop_items("tok", user_id).await.unwrap();
+    assert!(items_after.is_empty());
 }

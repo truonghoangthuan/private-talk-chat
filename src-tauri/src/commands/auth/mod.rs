@@ -236,6 +236,7 @@ pub async fn auth_register_core(
         .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?,
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
     };
     let emoji_prefs = crate::platform::dpapi::load_emoji_prefs(&state.session_path, profile.id)
         .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
@@ -330,6 +331,7 @@ async fn build_unlocked_session_and_persist(
         contact_nicknames: nicknames,
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
     };
     if let Some(ep) = emoji_prefs {
         dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();

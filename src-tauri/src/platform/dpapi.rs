@@ -100,6 +100,14 @@ pub struct OutboxEntry {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct PersistedPhoneDropPairing {
+    pub channel_id: Uuid,
+    pub key: [u8; 32],
+    pub drop_base_url: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DpapiProtectedSession {
     pub user_id: Uuid,
     pub username: String,
@@ -142,6 +150,8 @@ pub struct DpapiProtectedSession {
     pub quick_send_emojis: HashMap<Uuid, String>,
     #[serde(default)]
     pub quick_reaction_emojis: Vec<String>,
+    #[serde(default)]
+    pub phone_drop_pairing: Option<PersistedPhoneDropPairing>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +273,10 @@ impl Drop for DpapiProtectedSession {
             val.zeroize();
         }
         self.quick_reaction_emojis.clear();
+        if let Some(ref mut pairing) = self.phone_drop_pairing {
+            pairing.key.zeroize();
+            pairing.drop_base_url.zeroize();
+        }
     }
 }
 
