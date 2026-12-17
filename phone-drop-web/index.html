@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="./manifest.json" />
+  <title>Zahoo Drop</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #131a26;
+      --border: #253044;
+      --text: #eef2f7;
+      --muted: #93a1b7;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --danger: #ef4444;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      justify-content: center;
+      padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+    }
+    main {
+      width: 100%;
+      max-width: 440px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .badge {
+      font-size: 0.72rem;
+      color: var(--ok);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.1);
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    label {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    textarea {
+      width: 100%;
+      min-height: 112px;
+      resize: vertical;
+      background: #0e141f;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font: inherit;
+      font-size: 0.95rem;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+    }
+    button {
+      flex: 1;
+      border: 0;
+      border-radius: 10px;
+      padding: 11px 14px;
+      font: inherit;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: #fff;
+      background: var(--accent);
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button.secondary {
+      background: #1f293a;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input[type="file"] {
+      width: 100%;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .toast {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      display: none;
+      border: 1px solid var(--border);
+      background: #162032;
+    }
+    .toast.show { display: block; }
+    .toast.ok { border-color: rgba(34, 197, 94, 0.45); color: #bbf7d0; }
+    .toast.err { border-color: rgba(239, 68, 68, 0.5); color: #fecaca; }
+    .unpair {
+      align-self: center;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 6px 10px;
+      flex: 0;
+      text-decoration: underline;
+    }
+    .muted { color: var(--muted); font-size: 0.9rem; line-height: 1.45; margin: 0; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Zahoo Drop</h1>
+      <span id="status-badge" class="badge hidden">E2EE Paired</span>
+    </header>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <section id="unpaired-view" class="card hidden">
+      <p class="muted">1. Open Zahoo on your laptop and open <strong>Phone Drop</strong> to generate a pairing link.</p>
+      <p class="muted">2. Open that pairing link once on this phone, then tap <strong>Add to Home Screen</strong>.</p>
+    </section>
+
+    <section id="paired-view" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card">
+        <label for="drop-text">Text or link (end-to-end encrypted)</label>
+        <textarea id="drop-text" placeholder="Type or paste text to send to your laptop..."></textarea>
+        <div class="row">
+          <button id="btn-send-text" type="button">Send Text</button>
+          <button id="btn-paste-send" type="button" class="secondary">Paste &amp; Send</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <label for="drop-file">Image (PNG, JPEG, WEBP, GIF)</label>
+        <input id="drop-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
+        <button id="btn-send-image" type="button">Send Image</button>
+      </div>
+
+      <button id="btn-unpair" type="button" class="unpair">Unpair this phone</button>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const STORAGE_KEY = "zahoo_phone_drop_v1";
+      const MAX_TEXT_BYTES = 65536;
+      const MAX_RAW_IMAGE_BYTES = 3 * 1024 * 1024;
+      const MAX_CIPHERTEXT_BYTES = 4194304;
+      const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+      const enc = new TextEncoder();
+      const toastEl = document.getElementById("toast");
+      const badgeEl = document.getElementById("status-badge");
+      const unpairedEl = document.getElementById("unpaired-view");
+      const pairedEl = document.getElementById("paired-view");
+      const textEl = document.getElementById("drop-text");
+      const fileEl = document.getElementById("drop-file");
+      const btnSendText = document.getElementById("btn-send-text");
+      const btnPasteSend = document.getElementById("btn-paste-send");
+      const btnSendImage = document.getElementById("btn-send-image");
+      const btnUnpair = document.getElementById("btn-unpair");
+
+      function showToast(msg, kind) {
+        toastEl.textContent = msg;
+        toastEl.className = "toast show " + (kind || "");
+      }
+
+      function fromB64Url(str) {
+        const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+        const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + pad;
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
+      function toB64(bytes) {
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+      }
+
+      function bytesToUuid(bytes) {
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      }
+
+      function tryImportFragment() {
+        if (!location.hash || location.hash.length <= 1) return;
+        const raw = location.hash.slice(1);
+        history.replaceState(null, "", location.pathname + location.search);
+        try {
+          const parts = raw.split(".");
+          if (parts.length !== 5) throw new Error("Invalid pairing link.");
+          const channelBytes = fromB64Url(parts[0]);
+          const keyBytes = fromB64Url(parts[1]);
+          const writeTokenBytes = fromB64Url(parts[2]);
+          const supabaseUrl = new TextDecoder().decode(fromB64Url(parts[3]));
+          const anonKey = new TextDecoder().decode(fromB64Url(parts[4]));
+
+          if (channelBytes.length !== 16 || keyBytes.length !== 32 || writeTokenBytes.length !== 32) {
+            throw new Error("Invalid pairing key material.");
+          }
+          if (!supabaseUrl.startsWith("https://") || !anonKey) {
+            throw new Error("Invalid backend configuration.");
+          }
+
+          const pairing = {
+            channelId: bytesToUuid(channelBytes),
+            keyB64: toB64(keyBytes),
+            writeTokenB64: toB64(writeTokenBytes),
+            supabaseUrl: supabaseUrl.replace(/\/+$/, ""),
+            anonKey,
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(pairing));
+          showToast("Paired with laptop. Add this page to Home Screen.", "ok");
+        } catch (err) {
+          showToast(err && err.message ? err.message : "Failed to import pairing link.", "err");
+        }
+      }
+
+      function loadPairing() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return null;
+          const p = JSON.parse(raw);
+          if (!p || !p.channelId || !p.keyB64 || !p.writeTokenB64 || !p.supabaseUrl || !p.anonKey) {
+            return null;
+          }
+          return p;
+        } catch {
+          return null;
+        }
+      }
+
+      function render() {
+        const pairing = loadPairing();
+        if (pairing) {
+          badgeEl.classList.remove("hidden");
+          unpairedEl.classList.add("hidden");
+          pairedEl.classList.remove("hidden");
+        } else {
+          badgeEl.classList.add("hidden");
+          pairedEl.classList.add("hidden");
+          unpairedEl.classList.remove("hidden");
+        }
+      }
+
+      function b64ToBytes(b64) {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
+      function makeUuid() {
+        if (crypto.randomUUID) return crypto.randomUUID();
+        const b = crypto.getRandomValues(new Uint8Array(16));
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        return bytesToUuid(b);
+      }
+
+      async function encryptAndSubmit(metaObj, rawBytes) {
+        const pairing = loadPairing();
+        if (!pairing) throw new Error("Not paired.");
+
+        const itemId = makeUuid();
+        const metaBytes = enc.encode(JSON.stringify(metaObj));
+        const frame = new Uint8Array(4 + metaBytes.length + rawBytes.length);
+        new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+        frame.set(metaBytes, 4);
+        frame.set(rawBytes, 4 + metaBytes.length);
+
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const aadBytes = enc.encode(`phone-drop-v1:${pairing.channelId}:${itemId}`);
+        const keyBytes = b64ToBytes(pairing.keyB64);
+        const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
+        const ctBuf = await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv, additionalData: aadBytes },
+          cryptoKey,
+          frame
+        );
+        const ctBytes = new Uint8Array(ctBuf);
+        if (ctBytes.length > MAX_CIPHERTEXT_BYTES) {
+          throw new Error("Encrypted payload exceeds 4 MiB limit.");
+        }
+
+        const resp = await fetch(`${pairing.supabaseUrl}/rest/v1/rpc/submit_phone_drop`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: pairing.anonKey,
+            Authorization: `Bearer ${pairing.anonKey}`,
+          },
+          body: JSON.stringify({
+            p_channel_id: pairing.channelId,
+            p_write_token_b64: pairing.writeTokenB64,
+            p_item_id: itemId,
+            p_nonce_b64: toB64(iv),
+            p_ciphertext_b64: toB64(ctBytes),
+          }),
+        });
+
+        if (resp.status === 401 || resp.status === 403) {
+          throw new Error("Pairing revoked — re-pair on laptop.");
+        }
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => "");
+          if (errText.includes("FORBIDDEN")) {
+            throw new Error("Pairing revoked — re-pair on laptop.");
+          }
+          if (errText.includes("TOO_MANY_REQUESTS")) {
+            throw new Error("Laptop queue full (20 pending drops). Unlock laptop to clear.");
+          }
+          throw new Error(`Upload failed (${resp.status}).`);
+        }
+      }
+
+      async function sendTextValue(text) {
+        const bytes = enc.encode(text);
+        if (bytes.length === 0) {
+          showToast("Enter some text first.", "err");
+          return;
+        }
+        if (bytes.length > MAX_TEXT_BYTES) {
+          showToast("Text exceeds 64 KiB limit.", "err");
+          return;
+        }
+        setBusy(true);
+        try {
+          await encryptAndSubmit({ kind: "text", text }, new Uint8Array(0));
+          textEl.value = "";
+          showToast("Sent to laptop.", "ok");
+        } catch (err) {
+          showToast(err && err.message ? err.message : "Failed to send text.", "err");
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      // shortcut: images > 3 MiB are downscaled in browser to fit single-RPC phone_drop_items payload; upgrade to signed storage upload if full-res RAW photos are needed
+      async function downscaleImageToJpeg(file) {
+        const bitmap = await createImageBitmap(file);
+        const maxDim = 2048;
+        const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+        const width = Math.max(1, Math.round(bitmap.width * scale));
+        const height = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+        if (!blob) throw new Error("Failed to compress image.");
+        const buf = await blob.arrayBuffer();
+        const out = new Uint8Array(buf);
+        if (out.length > MAX_RAW_IMAGE_BYTES) {
+          throw new Error("Image still exceeds 3 MiB after compression.");
+        }
+        const base = (file.name || "photo").replace(/\.[^.]+$/, "");
+        return {
+          file_name: `${base}.jpg`,
+          mime_type: "image/jpeg",
+          bytes: out,
+        };
+      }
+
+      function setBusy(busy) {
+        btnSendText.disabled = busy;
+        btnPasteSend.disabled = busy;
+        btnSendImage.disabled = busy;
+      }
+
+      btnSendText.addEventListener("click", () => sendTextValue(textEl.value));
+
+      btnPasteSend.addEventListener("click", async () => {
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+          showToast("Clipboard read not supported here — paste into the box manually.", "err");
+          return;
+        }
+        try {
+          const clip = await navigator.clipboard.readText();
+          if (!clip) {
+            showToast("Clipboard is empty.", "err");
+            return;
+          }
+          textEl.value = clip;
+          await sendTextValue(clip);
+        } catch {
+          showToast("Clipboard permission denied — paste into the box manually.", "err");
+        }
+      });
+
+      btnSendImage.addEventListener("click", async () => {
+        const file = fileEl.files && fileEl.files[0];
+        if (!file) {
+          showToast("Choose an image first.", "err");
+          return;
+        }
+        if (!ALLOWED_MIMES.has(file.type)) {
+          showToast("Unsupported image type. Use PNG, JPEG, WEBP, or GIF.", "err");
+          return;
+        }
+        setBusy(true);
+        try {
+          let payload;
+          if (file.size <= MAX_RAW_IMAGE_BYTES) {
+            payload = {
+              file_name: file.name || "image",
+              mime_type: file.type,
+              bytes: new Uint8Array(await file.arrayBuffer()),
+            };
+          } else {
+            payload = await downscaleImageToJpeg(file);
+          }
+          await encryptAndSubmit(
+            { kind: "image", file_name: payload.file_name, mime_type: payload.mime_type },
+            payload.bytes
+          );
+          fileEl.value = "";
+          showToast("Image sent to laptop.", "ok");
+        } catch (err) {
+          showToast(err && err.message ? err.message : "Failed to send image.", "err");
+        } finally {
+          setBusy(false);
+        }
+      });
+
+      btnUnpair.addEventListener("click", () => {
+        localStorage.removeItem(STORAGE_KEY);
+        showToast("Unpaired this phone.", "ok");
+        render();
+      });
+
+      tryImportFragment();
+      render();
+    })();
+  </script>
+</body>
+</html>
