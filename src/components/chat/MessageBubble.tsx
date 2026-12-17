@@ -241,6 +241,10 @@ export const MessageBubble = memo(function MessageBubble({
   useEffect(() => {
     if (editing) {
       resizeEditTextarea(true);
+      requestAnimationFrame(() => {
+        const el = editTextareaRef.current;
+        if (el) el.setSelectionRange(el.value.length, el.value.length);
+      });
     } else {
       lastEditHeightRef.current = 0;
     }
@@ -557,7 +561,7 @@ export const MessageBubble = memo(function MessageBubble({
         {!editing && !message.pending && !isOutbox && !selectionMode && (
           <div
             data-no-dblclick-reply="true"
-            className={`absolute -top-4 ${isOwn ? "right-1" : "left-8"} z-20 flex items-center gap-0.5 rounded-full border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] px-1 py-0.5 shadow-[var(--shadow-elevated)] transition-opacity ${
+            className={`absolute -top-3 ${isOwn ? "right-1" : "left-8"} z-20 flex items-center gap-0.5 rounded-full border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] px-1 py-0.5 shadow-[var(--shadow-elevated)] transition-opacity ${
               confirmingRemove || reactionPickerOpen || menuPos !== null
                 ? "opacity-100 pointer-events-auto"
                 : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
@@ -735,37 +739,46 @@ export const MessageBubble = memo(function MessageBubble({
           }`}
         >
           {editing ? (
-            <form onSubmit={handleSaveEdit} className="flex items-end gap-1.5 min-w-[220px] max-w-sm">
-              <textarea
-                ref={editTextareaRef}
-                value={draftText}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setDraftText(next);
-                  resizeEditTextarea(next.length < draftText.length);
-                }}
-                onKeyDown={handleEditKeyDown}
-                autoFocus
-                rows={1}
-                className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/25 text-white text-sm leading-[1.5] resize-none overflow-y-hidden max-h-40 focus:outline-none ui-focus-ring"
-              />
-              <button
-                type="submit"
-                disabled={busy}
-                className="ui-icon-btn-sm !text-white bg-white/20 hover:bg-white/30 shrink-0"
-                title="Save (Enter)"
+            <div className="min-w-[220px] max-w-lg">
+              <div
+                aria-hidden="true"
+                className="invisible h-0 overflow-hidden whitespace-pre-wrap break-words text-sm leading-[1.5] px-2.5 pr-16"
               >
-                <Check className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditing(false)}
-                className="ui-icon-btn-sm !text-white/90 hover:!text-white hover:bg-white/15 shrink-0"
-                title="Cancel (Esc)"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </form>
+                {draftText || " "}
+              </div>
+              <form onSubmit={handleSaveEdit} className="flex items-end gap-1.5 w-full">
+                <textarea
+                  ref={editTextareaRef}
+                  value={draftText}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDraftText(next);
+                    resizeEditTextarea(next.length < draftText.length);
+                  }}
+                  onKeyDown={handleEditKeyDown}
+                  autoFocus
+                  rows={1}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/25 text-white text-sm leading-[1.5] resize-none overflow-y-hidden max-h-40 focus:outline-none ui-focus-ring"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="ui-icon-btn-sm !text-white bg-white/20 hover:bg-white/30 shrink-0"
+                  title="Save (Enter)"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(false)}
+                  className="ui-icon-btn-sm !text-white/90 hover:!text-white hover:bg-white/15 shrink-0"
+                  title="Cancel (Esc)"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+              <p className="mt-1 text-[0.6875rem] text-white/75">Enter to save · Esc to cancel</p>
+            </div>
           ) : (
             <>
               {message.is_forwarded && (

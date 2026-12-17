@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   clampSidebarWidth,
+  DEFAULT_SIDEBAR_WIDTH,
   loadSidebarWidth,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -97,7 +98,11 @@ export function AppShell({
             aria-valuenow={sidebarWidth}
             aria-valuetext={`${sidebarWidth} pixels`}
             tabIndex={0}
-            title="Drag or use Left and Right arrow keys to resize sidebar"
+            title="Drag, use Left/Right arrows, or Double-click to reset sidebar width"
+            onDoubleClick={() => {
+              setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+              saveSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+            }}
             onKeyDown={(e) => {
               let nextWidth: number;
               switch (e.key) {
@@ -118,7 +123,7 @@ export function AppShell({
               e.preventDefault();
               setIsResizing(true);
             }}
-            className="ui-focus-ring-inset w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/40 active:bg-[var(--accent-primary)]/60 focus-visible:bg-[var(--accent-primary)] transition-colors"
+            className="ui-focus-ring-inset relative w-1 shrink-0 cursor-col-resize hover:bg-[var(--accent-primary)]/40 active:bg-[var(--accent-primary)]/60 focus-visible:bg-[var(--accent-primary)] transition-colors after:content-[''] after:absolute after:inset-y-0 after:-inset-x-1"
           />
         </>
       )}

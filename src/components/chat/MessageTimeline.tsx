@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowDown, Copy, Forward, History, Loader2, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, Copy, Forward, History, Loader2, Lock, Trash2, X } from "lucide-react";
 import type { MessageDto } from "../../lib/types";
 import {
   buildTimelineItems,
@@ -77,7 +77,7 @@ export function NewMessageJumpButton({ count, onClick }: { count: number; onClic
       type="button"
       onClick={onClick}
       aria-label={`${label}, jump to latest`}
-      className="ui-focus-ring animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 min-h-8 px-3.5 py-2 rounded-full bg-[var(--accent-primary)] text-white text-xs font-medium shadow-[var(--shadow-elevated)] hover:bg-[var(--accent-primary-hover)] motion-safe:active:scale-[0.97] transition-all duration-150"
+      className="ui-focus-ring animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 min-h-8 px-3.5 py-2 rounded-full bg-[var(--accent-primary)] text-white text-xs font-medium shadow-[var(--shadow-elevated)] hover:bg-[var(--accent-primary-hover)] motion-safe:active:scale-[0.97] transition-all duration-150"
     >
       <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
       {label}
@@ -453,7 +453,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         role="region"
         aria-label="Message history"
         tabIndex={0}
-        className="ui-focus-ring-inset relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-4"
+        className="ui-focus-ring-inset relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 pt-5 pb-4"
       >
         {timelineItems.length === 0 ? (
           loadingMessages ? (
@@ -490,16 +490,24 @@ export const MessageTimeline = memo(function MessageTimeline({
               <span className="sr-only">Loading messages</span>
             </div>
           ) : (
-            <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-              <span
-                className={
+            <div className="h-full flex items-center justify-center px-4">
+              <div
+                className={`flex flex-col items-center text-center gap-2.5 max-w-xs px-4 py-4 rounded-2xl ${
                   activeBackgroundUrl
-                    ? "px-3.5 py-2 rounded-full bg-[var(--bg-surface)]/90 backdrop-blur-xs border border-[var(--border-default)]"
-                    : undefined
-                }
+                    ? "bg-[var(--bg-surface)]/90 backdrop-blur-xs border border-[var(--border-default)] shadow-sm"
+                    : ""
+                }`}
               >
-                Messages are end-to-end encrypted before leaving your Windows device.
-              </span>
+                <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)]/10 text-[var(--accent-text)] flex items-center justify-center">
+                  <Lock className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                  End-to-End Encrypted
+                </p>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  Messages are end-to-end encrypted before leaving your Windows device.
+                </p>
+              </div>
             </div>
           )
         ) : (
@@ -603,7 +611,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       </div>
 
       {isViewingHistorical && onJumpToPresent && (
-        <div className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] text-xs">
+        <div className="animate-slide-up-fade absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] shadow-[var(--shadow-elevated)] text-xs">
           <span className="text-[var(--text-secondary)] font-medium tabular-nums">
             Viewing older messages
             {historicalNewCount > 0 ? ` • ${historicalNewCount} new` : ""}
@@ -629,7 +637,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onClick={() => onJumpToAttention(unreadAttentionMessageIds[0])}
           aria-label={`Jump to unread mention or reply (${unreadAttentionMessageIds.length} remaining)`}
           title="Jump to next unread @mention or reply"
-          className="ui-focus-ring animate-slide-up-fade absolute right-4 flex items-center gap-1.5 min-h-8 px-3 py-1.5 rounded-full bg-[var(--accent-primary)] text-white text-xs font-semibold shadow-[var(--shadow-elevated)] hover:bg-[var(--accent-primary-hover)] motion-safe:active:scale-[0.97] transition-all duration-150"
+          className="ui-focus-ring animate-slide-up-fade absolute right-4 z-20 flex items-center gap-1.5 min-h-8 px-3 py-1.5 rounded-full bg-[var(--accent-primary)] text-white text-xs font-semibold shadow-[var(--shadow-elevated)] hover:bg-[var(--accent-primary-hover)] motion-safe:active:scale-[0.97] transition-all duration-150"
           style={{ bottom: showScrollToBottomButton ? "3.75rem" : "1rem" }}
         >
           <span aria-hidden="true">@</span>
@@ -643,7 +651,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onClick={jumpToLatest}
           title="Scroll to bottom"
           aria-label="Scroll to bottom"
-          className="animate-slide-up-fade absolute bottom-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] text-[var(--text-muted)] shadow-[var(--shadow-elevated)] hover:text-[var(--accent-text)] hover:border-[var(--accent-primary)]/50 ui-focus-ring motion-safe:active:scale-[0.97] transition-all duration-150"
+          className="animate-slide-up-fade absolute bottom-4 right-4 z-20 flex items-center justify-center w-9 h-9 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-elevated)] text-[var(--text-muted)] shadow-[var(--shadow-elevated)] hover:text-[var(--accent-text)] hover:border-[var(--accent-primary)]/50 ui-focus-ring motion-safe:active:scale-[0.97] transition-all duration-150"
         >
           <ArrowDown className="w-4 h-4" />
         </button>

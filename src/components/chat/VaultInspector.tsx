@@ -223,13 +223,13 @@ export function VaultInspector({
   const [quickSendBusy, setQuickSendBusy] = useState(false);
   const [isWideLayout, setIsWideLayout] = useState<boolean>(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(min-width: 1120px)").matches
+      ? window.matchMedia("(min-width: 1240px)").matches
       : true
   );
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia("(min-width: 1120px)");
+    const mql = window.matchMedia("(min-width: 1240px)");
     setIsWideLayout(mql.matches);
     const onChange = (e: MediaQueryListEvent) => setIsWideLayout(e.matches);
     mql.addEventListener("change", onChange);

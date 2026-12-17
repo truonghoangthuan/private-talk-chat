@@ -182,7 +182,7 @@ export const SidebarRow = memo(function SidebarRow({
                 />
               )}
             </span>
-            <span className="flex items-center gap-1.5 shrink-0">
+            <span className="flex items-center gap-1.5 shrink-0 group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
               {rowTimestamp && (
                 <span className="text-xs tabular-nums text-[var(--text-muted)]">
                   {rowTimestamp}

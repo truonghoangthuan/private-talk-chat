@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, Wifi, WifiOff, X } from "lucide-react";
+import { Download, Loader2, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
 import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
@@ -1454,8 +1454,12 @@ export function App() {
 
   if (booting) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]">
-        Restoring Windows DPAPI session...
+      <div className="h-screen w-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]">
+        <img src={appIcon} alt="Zahoo" className="w-12 h-12 rounded-2xl object-cover shadow-md" />
+        <div className="flex items-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-text)]" aria-hidden="true" />
+          <span>Restoring Windows DPAPI session...</span>
+        </div>
       </div>
     );
   }
@@ -1672,10 +1676,6 @@ export function App() {
             contactNicknames={contactNicknames}
             onEditNickname={setNicknameTarget}
             onSetTimedMute={handleSetTimedMute}
-            onCollapseSidebar={() => {
-              setSidebarCollapsed(true);
-              saveSidebarCollapsed(true);
-            }}
             onPrewarmConversation={
               Boolean(user) && !lockedSession && isOnline ? prewarmConversation : undefined
             }
@@ -1915,12 +1915,14 @@ export function App() {
                   )}
                   onAvatarClick={handleAvatarClick}
                 />
-                {activeTypingUsers.length > 0 && (
-                  <TypingIndicator
-                    typingUsers={activeTypingUsers}
-                    contactNicknames={contactNicknames}
-                  />
-                )}
+                <div className="min-h-6 shrink-0 flex items-center">
+                  {activeTypingUsers.length > 0 && (
+                    <TypingIndicator
+                      typingUsers={activeTypingUsers}
+                      contactNicknames={contactNicknames}
+                    />
+                  )}
+                </div>
                 <MessageComposer
                   key={`composer-${activeConversation.id}`}
                   conversationId={activeConversation.id}

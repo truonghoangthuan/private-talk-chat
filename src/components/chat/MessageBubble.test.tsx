@@ -109,14 +109,14 @@ describe("MessageBubble reaction picker Escape layering", () => {
       const BubbleFn = (MessageBubble as unknown as { type: (props: unknown) => unknown }).type;
       const inspectorEscape = vi.fn();
 
-      const render = () => {
+      const render = (isOwnFlag = false) => {
         cursor = 0;
         useEscapeLayer({ active: true, onEscape: inspectorEscape });
         return BubbleFn({
           message: {
             id: "m1",
             conversation_id: "c1",
-            sender_id: "u2",
+            sender_id: isOwnFlag ? "u1" : "u2",
             sender_username: "alice",
             sender_display_name: "Alice",
             sender_avatar_url: null,
@@ -127,10 +127,11 @@ describe("MessageBubble reaction picker Escape layering", () => {
             reactions: [],
             seen_by: [],
           },
-          isOwn: false,
+          isOwn: isOwnFlag,
           onReply: () => {},
           onToggleReaction: () => {},
           onPin: () => {},
+          onEdit: async () => {},
           onRemove: () => {},
         });
       };
@@ -162,6 +163,50 @@ describe("MessageBubble reaction picker Escape layering", () => {
         fn(event);
       }
       expect(inspectorEscape).not.toHaveBeenCalled();
+
+      // Open inline edit and verify width-mirroring container up to max-w-lg.
+      tree = render(true);
+      let editBtn: { props: Record<string, unknown> } | undefined;
+      walk(tree, (el) => {
+        if (el.type === "button" && el.props["aria-label"] === "Edit message") {
+          editBtn = el;
+        }
+      });
+      expect(editBtn).toBeDefined();
+      (editBtn!.props.onClick as () => void)();
+      tree = render(true);
+      let mirrorFound = false;
+      let textareaHasMinW0 = false;
+      let wrapperHasMaxWLg = false;
+      walk(tree, (el) => {
+        if (
+          el.type === "div" &&
+          typeof el.props.className === "string" &&
+          el.props.className.includes("min-w-[220px]") &&
+          el.props.className.includes("max-w-lg")
+        ) {
+          wrapperHasMaxWLg = true;
+        }
+        if (
+          el.type === "div" &&
+          el.props["aria-hidden"] === "true" &&
+          typeof el.props.className === "string" &&
+          el.props.className.includes("invisible") &&
+          el.props.className.includes("whitespace-pre-wrap")
+        ) {
+          mirrorFound = true;
+        }
+        if (
+          el.type === "textarea" &&
+          typeof el.props.className === "string" &&
+          el.props.className.includes("min-w-0")
+        ) {
+          textareaHasMinW0 = true;
+        }
+      });
+      expect(wrapperHasMaxWLg).toBe(true);
+      expect(mirrorFound).toBe(true);
+      expect(textareaHasMinW0).toBe(true);
     } finally {
       effects.forEach((e) => e?.cleanup?.());
       (globalThis as Record<string, unknown>).window = prevWindow;

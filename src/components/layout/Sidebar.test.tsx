@@ -528,3 +528,15 @@ it("unmounts aside and resize separator when AppShell sidebarCollapsed is true a
   expect(sidebarWithCollapse).toContain('aria-label="Collapse sidebar"');
   expect(PREWARM_DWELL_MS).toBe(150);
 });
+
+it("uses concise Chats tab label, fades row metadata on hover, and expands AppShell resize hit target", () => {
+  const markup = renderSidebar(1);
+  expect(markup).toContain(">Chats<");
+  expect(markup).toContain("group-hover:opacity-0 group-focus-within:opacity-0");
+
+  const shell = renderToStaticMarkup(
+    <AppShell sidebar={<div>S</div>} stage={<div>M</div>} />
+  );
+  expect(shell).toContain("after:-inset-x-1");
+  expect(shell).toContain("Double-click to reset");
+});

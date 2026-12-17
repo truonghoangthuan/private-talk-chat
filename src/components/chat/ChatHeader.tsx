@@ -189,7 +189,7 @@ export const ChatHeader = memo(function ChatHeader({
         </div>
 
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <h2
               className="text-base font-semibold truncate"
               title={
@@ -242,7 +242,7 @@ export const ChatHeader = memo(function ChatHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={onToggleSearch}
@@ -262,10 +262,12 @@ export const ChatHeader = memo(function ChatHeader({
           <button
             type="button"
             onClick={onOpenGroupDrawer}
+            aria-label="Group Settings"
+            title="Group Settings"
             className="ui-btn-secondary px-2.5 py-1.5 text-xs gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)]/50"
           >
             <Settings2 aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
-            Group Settings
+            <span className="hidden xl:inline">Group Settings</span>
           </button>
         )}
 
@@ -282,7 +284,7 @@ export const ChatHeader = memo(function ChatHeader({
           }`}
         >
           <PanelRight aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
-          <span>Inspector</span>
+          <span className="hidden xl:inline">Inspector</span>
           {pinnedCount > 0 && (
             <span
               className={`px-1.5 rounded-full text-xs font-semibold tabular-nums ${
