@@ -486,3 +486,33 @@ export interface UpdateStatusDto {
   error_code: string | null;
   error_message: string | null;
 }
+
+export interface PhoneDropStatusDto {
+  paired: boolean;
+  channel_id: string | null;
+  drop_base_url: string | null;
+  created_at: string | null;
+}
+
+export interface PhoneDropPairCreatedDto {
+  channel_id: string;
+  pairing_url: string;
+  created_at: string;
+}
+
+export type PhoneDropReceivedEvent =
+  | {
+      kind: "text";
+      id: string;
+      text: string;
+      created_at: string;
+    }
+  | {
+      kind: "image";
+      id: string;
+      paste_id: string;
+      file_name: string;
+      mime_type: string;
+      byte_size: number;
+      created_at: string;
+    };

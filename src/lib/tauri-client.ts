@@ -11,6 +11,9 @@ import type {
   MessageDto,
   NotificationPrivacyMode,
   PastedAttachmentInput,
+  PhoneDropPairCreatedDto,
+  PhoneDropReceivedEvent,
+  PhoneDropStatusDto,
   PinnedMessageDto,
   PollStateDto,
   ReactionSummaryDto,
@@ -785,6 +788,24 @@ export const tauriClient = {
       return () => {};
     }
   },
+
+  // Phone Drop (E2EE Companion Web Drop)
+  phoneDropStatus: () => invoke<PhoneDropStatusDto>("phone_drop_status"),
+
+  phoneDropPairCreate: (dropBaseUrl: string) =>
+    invoke<PhoneDropPairCreatedDto>("phone_drop_pair_create", { dropBaseUrl }),
+
+  phoneDropUnpair: () => invoke<void>("phone_drop_unpair"),
+
+  phoneDropPoll: () => invoke<PhoneDropReceivedEvent[]>("phone_drop_poll"),
+
+  phoneDropCopyStagedImage: (pasteId: string) =>
+    invoke<void>("phone_drop_copy_staged_image", { pasteId }),
+
+  onPhoneDropReceived: (
+    cb: (payload: PhoneDropReceivedEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen("phone_drop:received", (e) => cb(e.payload as PhoneDropReceivedEvent)),
 };
 
 export function handleExternalLinkClick(

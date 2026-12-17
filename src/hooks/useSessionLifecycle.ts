@@ -24,7 +24,8 @@ export type ActiveModal =
   | "quick_switcher"
   | "group_create"
   | "group_manage"
-  | "poll_create";
+  | "poll_create"
+  | "phone_drop";
 
 export interface NicknameTarget {
   userId: string;

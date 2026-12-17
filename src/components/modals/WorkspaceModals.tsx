@@ -9,6 +9,7 @@ import type {
   ConversationDto,
   DesktopPreferencesDto,
   MessageDto,
+  PhoneDropStatusDto,
   UpdateStatusDto,
   UserProfileDto,
 } from "../../lib/types";
@@ -44,6 +45,11 @@ const QuickSwitcherModal = lazy(() =>
 const ContactNicknameModal = lazy(() =>
   import("./ContactNicknameModal").then((m) => ({
     default: m.ContactNicknameModal,
+  }))
+);
+const PhoneDropModal = lazy(() =>
+  import("./PhoneDropModal").then((m) => ({
+    default: m.PhoneDropModal,
   }))
 );
 
@@ -97,6 +103,8 @@ export interface WorkspaceModalsProps {
   setLightboxMessageId: Setter<string | null>;
   galleryItems: ReturnType<typeof buildConversationMediaGallery>;
   spoilerResetVersion: number;
+  phoneDropStatus?: PhoneDropStatusDto;
+  setPhoneDropStatus?: Setter<PhoneDropStatusDto>;
 }
 
 export function WorkspaceModals({
@@ -109,6 +117,7 @@ export function WorkspaceModals({
   refreshContactsAndConversations, pinnedConversationIds, handleSelectConversation,
   handleOpenNoteToSelf, scrollToMessage, scheduleJumpToMessage, setMessages, handleMessageCommitted,
   lightboxMessageId, setLightboxMessageId, galleryItems, spoilerResetVersion,
+  phoneDropStatus, setPhoneDropStatus,
 }: WorkspaceModalsProps) {
   return (
       <Suspense fallback={null}>
@@ -257,6 +266,39 @@ export function WorkspaceModals({
               setMessages((prev) => upsertMessageWithReplySync(prev, created));
             }
             handleMessageCommitted(created);
+          }}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === "phone_drop" && (
+        <PhoneDropModal
+          status={
+            phoneDropStatus ?? {
+              paired: false,
+              channel_id: null,
+              drop_base_url: null,
+              created_at: null,
+            }
+          }
+          onPairCreate={async (dropBaseUrl) => {
+            const created = await tauriClient.phoneDropPairCreate(dropBaseUrl);
+            setPhoneDropStatus?.({
+              paired: true,
+              channel_id: created.channel_id,
+              drop_base_url: dropBaseUrl.trim(),
+              created_at: created.created_at,
+            });
+            return created;
+          }}
+          onUnpair={async () => {
+            await tauriClient.phoneDropUnpair();
+            setPhoneDropStatus?.({
+              paired: false,
+              channel_id: null,
+              drop_base_url: null,
+              created_at: null,
+            });
           }}
           onClose={() => setActiveModal(null)}
         />
