@@ -250,7 +250,7 @@ export function MediaLightbox({
   const content = (
     <div
       ref={viewportRef}
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6 overflow-hidden"
       onClick={() => {
         if (backdropGuardRef.current.consume()) {
           return;
@@ -378,7 +378,7 @@ export function MediaLightbox({
         </div>
       ) : (
         <div
-          className="relative flex items-center justify-center max-w-full max-h-full overflow-hidden rounded-lg"
+          className={`relative flex items-center justify-center max-w-full max-h-full rounded-lg ${isLightboxBlurred ? "overflow-hidden" : ""}`}
           onClick={(e) => e.stopPropagation()}
         >
           <img
@@ -442,7 +442,7 @@ export function MediaLightbox({
                 ? "Drag to pan · Double-click to reset"
                 : "Double-click to zoom"
             }
-            className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg select-none ${
+            className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg select-none ${
               isDragging ? "" : "transition-transform duration-150"
             } ${
               isLightboxBlurred

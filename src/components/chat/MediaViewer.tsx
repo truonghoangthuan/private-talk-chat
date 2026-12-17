@@ -128,7 +128,7 @@ export function MediaViewer({
 
   const lightbox = lightboxOpen ? (
     <div
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6 overflow-hidden"
       onClick={() => setLightboxOpen(false)}
       onWheel={(e) => {
         e.preventDefault();
@@ -175,7 +175,7 @@ export function MediaViewer({
         <X className="w-5 h-5" />
       </button>
       <div
-        className="relative flex items-center justify-center max-w-full max-h-full overflow-hidden rounded-lg"
+        className={`relative flex items-center justify-center max-w-full max-h-full rounded-lg ${isSpoilerBlurred ? "overflow-hidden" : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
         <img
@@ -189,7 +189,7 @@ export function MediaViewer({
           }}
           style={isSpoilerBlurred ? undefined : { transform: `scale(${zoom})` }}
           title={isSpoilerBlurred ? undefined : "Double-click to zoom"}
-          className={`animate-scale-in max-w-full max-h-full object-contain rounded-lg transition-transform duration-150 ${
+          className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg transition-transform duration-150 ${
             isSpoilerBlurred
               ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
               : zoom > MIN_LIGHTBOX_ZOOM
