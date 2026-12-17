@@ -404,6 +404,7 @@ pub fn update_taskbar_unread_badge_with_style<R: Runtime>(
 
     DESIRED_BADGE_COUNT.store(unread_count, Ordering::SeqCst);
     DESIRED_BADGE_STYLE.store(style_to_u8(style), Ordering::SeqCst);
+    super::tray::update_tray_unread_indicator(app, unread_count);
     apply_taskbar_unread_badge(app, unread_count, style, false);
 }
 
@@ -413,6 +414,7 @@ pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count:
 
     let style = u8_to_style(DESIRED_BADGE_STYLE.load(Ordering::SeqCst));
     DESIRED_BADGE_COUNT.store(unread_count, Ordering::SeqCst);
+    super::tray::update_tray_unread_indicator(app, unread_count);
     apply_taskbar_unread_badge(app, unread_count, style, false);
 }
 
@@ -422,19 +424,23 @@ pub fn reapply_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>) {
 
     let unread_count = DESIRED_BADGE_COUNT.load(Ordering::SeqCst);
     let style = u8_to_style(DESIRED_BADGE_STYLE.load(Ordering::SeqCst));
+    super::tray::update_tray_unread_indicator(app, unread_count);
     apply_taskbar_unread_badge(app, unread_count, style, true);
 }
 
 #[cfg(not(windows))]
 pub fn update_taskbar_unread_badge_with_style<R: Runtime>(
-    _app: &AppHandle<R>,
-    _unread_count: u32,
+    app: &AppHandle<R>,
+    unread_count: u32,
     _style: TaskbarBadgeStyle,
 ) {
+    super::tray::update_tray_unread_indicator(app, unread_count);
 }
 
 #[cfg(not(windows))]
-pub fn update_taskbar_unread_badge<R: Runtime>(_app: &AppHandle<R>, _unread_count: u32) {}
+pub fn update_taskbar_unread_badge<R: Runtime>(app: &AppHandle<R>, unread_count: u32) {
+    super::tray::update_tray_unread_indicator(app, unread_count);
+}
 
 #[cfg(not(windows))]
 pub fn reapply_taskbar_unread_badge<R: Runtime>(_app: &AppHandle<R>) {}

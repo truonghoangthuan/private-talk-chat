@@ -6,7 +6,9 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use uuid::Uuid;
 
 use crate::platform::dpapi::{AvailabilityStatus, ConversationAlertMode, DpapiProtectedSession};
-use crate::platform::notifications::dispatch_message_notification;
+use crate::platform::notifications::{
+    dispatch_message_notification, play_notification_sound_native,
+};
 use crate::platform::preferences::NotificationPrivacyMode;
 
 use super::{
@@ -620,7 +622,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                         .lock()
                                                         .expect("preferences mutex")
                                                         .notification_sound_enabled;
-                                                    if sound_on {
+                                                    if sound_on && !play_notification_sound_native() {
                                                         let _ = app_clone.emit(
                                                             "notification:play_sound",
                                                             serde_json::json!({ "conversation_id": cid.to_string() }),
@@ -800,7 +802,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                                         is_locked,
                                                         &st.toast_conversations,
                                                     );
-                                                    if sound_on {
+                                                    if sound_on && !play_notification_sound_native() {
                                                         let _ = app_clone.emit(
                                                             "notification:play_sound",
                                                             serde_json::json!({ "conversation_id": cid.to_string() }),

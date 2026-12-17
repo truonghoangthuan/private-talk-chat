@@ -450,6 +450,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::Focused(focused) => {
+                if *focused {
+                    let _ = window.request_user_attention(None);
+                }
                 let _ = window.emit(
                     "window:focus_changed",
                     serde_json::json!({ "focused": focused }),
