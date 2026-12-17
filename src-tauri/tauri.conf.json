@@ -15,7 +15,7 @@
         "title": "Zahoo",
         "width": 1200,
         "height": 800,
-        "minWidth": 900,
+        "minWidth": 440,
         "minHeight": 600,
         "resizable": true,
         "decorations": false,
