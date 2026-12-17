@@ -118,9 +118,9 @@ export const ChatHeader = memo(function ChatHeader({
     : peerMeta?.dotClass ?? "bg-[var(--status-offline)]";
 
   return (
-    <header className="h-14 shrink-0 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
+    <header className="h-14 shrink-0 px-3 sm:px-5 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
       <div className="flex items-center gap-3 min-w-0">
-        <div className="relative">
+        <div className="relative shrink-0">
           {conversation.is_group && conversation.avatar_url && !avatarFailed ? (
             <img
               src={conversation.avatar_url}
@@ -189,7 +189,7 @@ export const ChatHeader = memo(function ChatHeader({
         </div>
 
         <div className="min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             <h2
               className="text-base font-semibold truncate"
               title={
@@ -216,13 +216,13 @@ export const ChatHeader = memo(function ChatHeader({
                     ? `Edit local nickname (${peer.display_name} @${peer.username})`
                     : "Set local nickname"
                 }
-                className="ui-icon-btn-sm hover:!text-[var(--accent-text)]"
+                className="ui-icon-btn-sm shrink-0 hover:!text-[var(--accent-text)]"
               >
                 <Tag className="w-3.5 h-3.5" />
               </button>
             )}
             <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-online)]/10 text-[var(--status-online-text)] text-xs font-medium"
+              className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-online)]/10 text-[var(--status-online-text)] text-xs font-medium"
               title="End-to-End Encrypted with ChaCha20-Poly1305 & Ed25519"
             >
               <Lock className="w-3 h-3" />
@@ -230,7 +230,7 @@ export const ChatHeader = memo(function ChatHeader({
             </span>
             {formatDisappearingTimerLabel(conversation.disappearing_ttl_seconds) && (
               <span
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-warning)]/12 text-[var(--status-warning-text)] text-xs font-medium tabular-nums"
+                className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-warning)]/12 text-[var(--status-warning-text)] text-xs font-medium tabular-nums"
                 title="Disappearing messages timer enabled"
               >
                 <Timer className="w-3 h-3" />
@@ -238,7 +238,7 @@ export const ChatHeader = memo(function ChatHeader({
               </span>
             )}
           </div>
-          <p className="text-xs text-[var(--text-muted)]">{subtitle}</p>
+          <p className="text-xs text-[var(--text-muted)] truncate">{subtitle}</p>
         </div>
       </div>
 

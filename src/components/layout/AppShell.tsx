@@ -84,7 +84,7 @@ export function AppShell({
           <aside
             id={sidebarId}
             style={{ width: sidebarWidth }}
-            className="shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col"
+            className="shrink-0 max-w-full border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col"
           >
             {sidebar}
           </aside>

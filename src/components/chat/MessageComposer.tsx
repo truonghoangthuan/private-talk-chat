@@ -943,7 +943,7 @@ export function MessageComposer({
     <div
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
-      className="relative px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
+      className="relative px-2.5 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
     >
       {isDragOver && (
         <div className="animate-fade-in absolute inset-1 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-surface)]/95 text-xs font-medium text-[var(--accent-text)] pointer-events-none">
@@ -1074,13 +1074,13 @@ export function MessageComposer({
 
       {showFormattingToolbar && <ComposerFormattingToolbar onApplyFormat={handleApplyFormat} />}
 
-      <form onSubmit={handleSubmit} className="flex items-end gap-2 relative">
-        <div className="relative">
+      <form onSubmit={handleSubmit} className="flex items-end gap-1 sm:gap-2 relative">
+        <div className="relative shrink-0">
           <button
             ref={emojiButtonRef}
             type="button"
             onClick={() => setShowEmojiPicker((v) => !v)}
-            className={`ui-icon-btn min-w-9 min-h-9 ${
+            className={`ui-icon-btn min-w-8 sm:min-w-9 min-h-9 ${
               showEmojiPicker
                 ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
                 : "hover:text-[var(--accent-text)]"
@@ -1113,7 +1113,7 @@ export function MessageComposer({
               return next;
             })
           }
-          className={`ui-icon-btn !w-auto min-h-9 px-2.5 text-xs font-semibold ${
+          className={`ui-icon-btn shrink-0 !w-auto min-h-9 px-2 sm:px-2.5 text-xs font-semibold ${
             showFormattingToolbar
               ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
               : "hover:text-[var(--accent-text)]"
@@ -1128,7 +1128,7 @@ export function MessageComposer({
         <button
           type="button"
           onClick={() => void handlePickAttachment()}
-          className="ui-icon-btn min-w-9 min-h-9 hover:text-[var(--accent-text)]"
+          className="ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
           aria-label="Attach file (up to 50 MB)"
           title="Attach file (up to 50 MB)"
         >
@@ -1139,7 +1139,7 @@ export function MessageComposer({
           <button
             type="button"
             onClick={onOpenPollCreator}
-            className="ui-icon-btn min-w-9 min-h-9 hover:text-[var(--accent-text)]"
+            className="ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
             aria-label="Create poll"
             title="Create group poll"
           >
@@ -1150,7 +1150,7 @@ export function MessageComposer({
         <button
           type="button"
           onClick={toggleSendShortcut}
-          className={`ui-icon-btn min-w-9 min-h-9 ${
+          className={`ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 ${
             sendShortcut === "ctrl_enter"
               ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
               : "hover:text-[var(--accent-text)]"
@@ -1185,7 +1185,7 @@ export function MessageComposer({
             onKeyDown={handleKeyDown}
             aria-label="Write an encrypted message"
             placeholder="Write an encrypted message..."
-            className="ui-input flex-1 min-h-9 px-3.5 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden"
+            className="ui-input flex-1 min-w-0 min-h-9 px-3 sm:px-3.5 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden"
           />
         </div>
 
@@ -1230,7 +1230,7 @@ export function MessageComposer({
                 e.preventDefault();
                 setShowQuickSendCustomizer((v) => !v);
               }}
-              className="min-w-9 min-h-9 p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-control)] text-base leading-none hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-40 transition-all duration-150"
+              className="min-w-8 sm:min-w-9 min-h-9 p-1.5 sm:p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-control)] text-base leading-none hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-40 transition-all duration-150"
               aria-label={`Send quick ${quickSendEmoji} reaction`}
               title={
                 onChangeQuickSendEmoji
@@ -1244,7 +1244,7 @@ export function MessageComposer({
         ) : (
           <button
             type="submit"
-            className="ui-btn-primary min-w-9 min-h-9 !p-2.5"
+            className="ui-btn-primary shrink-0 min-w-8 sm:min-w-9 min-h-9 !p-2 sm:!p-2.5"
             aria-label="Send encrypted message"
             title="Send encrypted message"
           >
