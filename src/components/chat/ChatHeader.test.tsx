@@ -22,7 +22,8 @@ it.each([true, false])("labels the settings button only for group chats (is_grou
     />,
   );
 
-  expect(/<\/svg>Group Settings<\/button>/.test(markup)).toBe(isGroup);
+  expect(markup).toContain('flex items-center gap-2 shrink-0');
+  expect(markup.includes('aria-label="Group Settings"') && /<span class="hidden xl:inline">Group Settings<\/span>/.test(markup)).toBe(isGroup);
 });
 
 it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (avatarUrl) => {

@@ -1126,4 +1126,43 @@ describe("peer vs own theme tokens in MessageFileAttachment and MessageBubblePol
     expect(peerPollHtml).toContain("bg-[var(--bg-hover-strong)]");
     expect(peerPollHtml).not.toContain("bg-black/25");
   });
+
+  it("uses pt-5 scroll top padding, z-20 floating jump pill, and -top-3 bubble action bar", async () => {
+    const { NewMessageJumpButton } = await import("./MessageTimeline");
+    const { MessageBubble } = await import("./MessageBubble");
+
+    const emptyHtml = renderToStaticMarkup(
+      <MessageTimeline
+        conversationId="c1"
+        messages={[]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(emptyHtml).toContain("pt-5 pb-4");
+    expect(emptyHtml).toContain("Messages are end-to-end encrypted");
+
+    const jumpHtml = renderToStaticMarkup(
+      <NewMessageJumpButton count={2} onClick={() => {}} />
+    );
+    expect(jumpHtml).toContain("z-20");
+
+    const bubbleHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage()}
+        isOwn
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(bubbleHtml).toContain("absolute -top-3");
+    expect(bubbleHtml).not.toContain("absolute -top-4");
+  });
 });
