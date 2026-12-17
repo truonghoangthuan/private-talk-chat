@@ -91,6 +91,7 @@ fn windows_dpapi_session_roundtrip_and_tamper_rejection() {
         contact_nicknames: HashMap::new(),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
     };
 
     save_session_to_path(&session_path, &original).expect("dpapi save");

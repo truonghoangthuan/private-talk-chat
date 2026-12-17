@@ -172,6 +172,7 @@ fn setup_fixture(is_group: bool) -> TestFixture {
         contact_nicknames: HashMap::new(),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
     });
 
     TestFixture {

@@ -2,6 +2,7 @@ pub mod aead;
 pub mod emoji_catalog;
 pub mod kdf;
 pub mod keys;
+pub mod phone_drop;
 
 use thiserror::Error;
 

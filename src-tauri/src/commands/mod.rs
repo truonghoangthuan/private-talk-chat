@@ -4,6 +4,7 @@ pub mod conversations;
 pub mod dto;
 pub mod messages;
 pub mod outbox;
+pub mod phone_drop;
 pub mod preferences;
 pub mod realtime;
 pub mod spoiler;
@@ -51,6 +52,7 @@ pub struct AppState {
     pub outbox_pasted_blobs: OutboxPastedBlobCache,
     pub outbox_sending_ids: Mutex<HashSet<Uuid>>,
     pub staged_paste_cache: StagedPasteCache,
+    pub phone_drop_poll_lock: tokio::sync::Mutex<()>,
     pub conversation_summary_cache: ConversationSummaryCache,
     pub session_path: PathBuf,
     pub preferences_path: PathBuf,
@@ -86,6 +88,7 @@ impl AppState {
             outbox_pasted_blobs: Mutex::new(HashMap::new()),
             outbox_sending_ids: Mutex::new(HashSet::new()),
             staged_paste_cache: StagedPasteCache::new(),
+            phone_drop_poll_lock: tokio::sync::Mutex::new(()),
             conversation_summary_cache: ConversationSummaryCache::new(),
             session_path: default_session_path(None),
             preferences_path,
@@ -121,6 +124,7 @@ impl AppState {
             outbox_pasted_blobs: Mutex::new(HashMap::new()),
             outbox_sending_ids: Mutex::new(HashSet::new()),
             staged_paste_cache: StagedPasteCache::new(),
+            phone_drop_poll_lock: tokio::sync::Mutex::new(()),
             conversation_summary_cache: ConversationSummaryCache::new(),
             session_path,
             preferences_path,

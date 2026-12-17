@@ -576,7 +576,8 @@ impl RealtimeManager {
                                 { "event": "*", "schema": "public", "table": "conversation_members" },
                                 { "event": "*", "schema": "public", "table": "contacts" },
                                 { "event": "*", "schema": "public", "table": "contact_requests" },
-                                { "event": "*", "schema": "public", "table": "blocked_users" }
+                                { "event": "*", "schema": "public", "table": "blocked_users" },
+                                { "event": "INSERT", "schema": "public", "table": "phone_drop_items" }
                             ]
                         },
                         "access_token": token

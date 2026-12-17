@@ -305,6 +305,7 @@ fn make_locked_session_with_avatar(
         contact_nicknames: HashMap::new(),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
     }
 }
 

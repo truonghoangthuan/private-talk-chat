@@ -367,6 +367,14 @@ impl StagedPasteCache {
         Some(removed)
     }
 
+    pub fn get_bytes(&self, paste_id: Uuid) -> Option<(String, Zeroizing<Vec<u8>>)> {
+        let guard = self.inner.lock().expect("staged paste cache mutex");
+        guard
+            .entries
+            .get(&paste_id)
+            .map(|entry| (entry.mime_type.clone(), entry.bytes.clone()))
+    }
+
     pub fn remove(&self, paste_id: Uuid) {
         let _ = self.take(paste_id);
     }

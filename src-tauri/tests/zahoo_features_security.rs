@@ -77,6 +77,7 @@ fn setup_multi_user_env(
             contact_nicknames: HashMap::new(),
             quick_send_emojis: HashMap::new(),
             quick_reaction_emojis: Vec::new(),
+            phone_drop_pairing: None,
         });
         users.push(UserEnv { id, keys, state });
     }

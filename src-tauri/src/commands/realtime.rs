@@ -456,6 +456,13 @@ pub fn connect_realtime_for_session<R: Runtime>(
                     tauri::async_runtime::spawn(async move {
                         let st = app_clone.state::<AppState>();
                         let _ = outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+                        if st.is_session_unlocked() {
+                            if let Ok(items) = super::phone_drop::phone_drop_poll_core(&st).await {
+                                for dto in items {
+                                    let _ = app_clone.emit("phone_drop:received", &dto);
+                                }
+                            }
+                        }
                     });
                 } else if event == "presence_state" || event == "presence_diff" {
                     emit_presence_changed(&app_handle, &app_handle.state::<AppState>());
@@ -1040,6 +1047,25 @@ pub fn connect_realtime_for_session<R: Runtime>(
                         }
                         "contacts" | "contact_requests" | "blocked_users" => {
                             let _ = app_clone.emit("realtime:contact_added", serde_json::json!({}));
+                        }
+                        "phone_drop_items" => {
+                            let change_type = val
+                                .pointer("/payload/data/type")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if change_type == "INSERT" {
+                                tauri::async_runtime::spawn(async move {
+                                    let st = app_clone.state::<AppState>();
+                                    if !st.is_session_unlocked() {
+                                        return;
+                                    }
+                                    if let Ok(items) = super::phone_drop::phone_drop_poll_core(&st).await {
+                                        for dto in items {
+                                            let _ = app_clone.emit("phone_drop:received", &dto);
+                                        }
+                                    }
+                                });
+                            }
                         }
                         _ => {}
                     }

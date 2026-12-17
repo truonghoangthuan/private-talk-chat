@@ -269,6 +269,25 @@ pub struct BlockedUserRow {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneDropChannelRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub write_token_hash: Vec<u8>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneDropItemRow {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub user_id: Uuid,
+    pub nonce: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
 /// In-memory store backing local/offline mode and integration tests when no live Supabase URL is configured.
 #[derive(Default)]
 pub struct LocalLoopbackStore {
@@ -289,6 +308,8 @@ pub struct LocalLoopbackStore {
     pub poll_closures: Vec<PollClosureRow>,
     pub avatars: HashMap<String, Vec<u8>>,
     pub chat_media: HashMap<String, Vec<u8>>,
+    pub phone_drop_channels: HashMap<Uuid, PhoneDropChannelRow>,
+    pub phone_drop_items: Vec<PhoneDropItemRow>,
 }
 
 impl LocalLoopbackStore {
@@ -338,6 +359,15 @@ pub struct SupabaseClient {
 }
 
 impl SupabaseClient {
+    pub fn supabase_url_and_anon_key(&self) -> (String, String) {
+        match &self.config {
+            Some(cfg) => (cfg.url.clone(), cfg.anon_key.clone()),
+            None => (
+                "https://loopback.local".to_string(),
+                "loopback-anon".to_string(),
+            ),
+        }
+    }
     pub fn new(config: Option<SupabaseConfig>) -> Self {
         Self::with_timeouts(config, SupabaseTimeouts::default())
     }

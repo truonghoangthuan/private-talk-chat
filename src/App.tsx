@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, Loader2, Wifi, WifiOff, X } from "lucide-react";
+import { Download, Loader2, Smartphone, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
 import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
@@ -167,6 +167,33 @@ export function App() {
     Record<string, TypingUserDto[]>
   >({});
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [phoneDropStatus, setPhoneDropStatus] = useState<{
+    paired: boolean;
+    channel_id: string | null;
+    drop_base_url: string | null;
+    created_at: string | null;
+  }>({
+    paired: false,
+    channel_id: null,
+    drop_base_url: null,
+    created_at: null,
+  });
+  const [phoneDropQueue, setPhoneDropQueue] = useState<
+    import("./lib/types").PhoneDropReceivedEvent[]
+  >([]);
+  const [externalPhoneDrop, setExternalPhoneDrop] = useState<
+    | { seq: number; kind: "text"; text: string }
+    | {
+        seq: number;
+        kind: "image";
+        paste_id: string;
+        file_name: string;
+        mime_type: string;
+        byte_size: number;
+      }
+    | null
+  >(null);
+  const phoneDropSeqRef = useRef(0);
   const [forwardingMessageIds, setForwardingMessageIds] = useState<string[] | null>(null);
   const [lightboxMessageId, setLightboxMessageId] = useState<string | null>(null);
   const [hydratedSharedMedia, setHydratedSharedMedia] = useState<SharedMediaItemDto[]>([]);
@@ -1305,6 +1332,54 @@ export function App() {
   const handleToggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
   const handleOpenShortcuts = useCallback(() => setActiveModal("shortcuts"), []);
   const handleOpenProfile = useCallback(() => setActiveModal("profile"), []);
+  const handleOpenPhoneDrop = useCallback(() => setActiveModal("phone_drop"), []);
+
+  useEffect(() => {
+    setExternalPhoneDrop(null);
+  }, [selectedConversationId]);
+
+  useEffect(() => {
+    if (!user || lockedSession) {
+      setPhoneDropQueue([]);
+      setExternalPhoneDrop(null);
+      return;
+    }
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    const enqueueUnique = (incoming: import("./lib/types").PhoneDropReceivedEvent[]) => {
+      if (incoming.length === 0) return;
+      setPhoneDropQueue((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        const fresh = incoming.filter((x) => !seen.has(x.id));
+        return fresh.length > 0 ? [...prev, ...fresh] : prev;
+      });
+    };
+    void tauriClient
+      .phoneDropStatus()
+      .then((st) => {
+        if (!cancelled) setPhoneDropStatus(st);
+      })
+      .catch(() => {});
+    void tauriClient
+      .phoneDropPoll()
+      .then((items) => {
+        if (!cancelled) enqueueUnique(items);
+      })
+      .catch(() => {});
+    void tauriClient
+      .onPhoneDropReceived((evt) => {
+        if (!cancelled) enqueueUnique([evt]);
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [user?.id, lockedSession]);
 
   const statusDockNode = useMemo(
     () =>
@@ -1320,6 +1395,7 @@ export function App() {
           onLockSession={handleLockSession}
           onOpenShortcuts={handleOpenShortcuts}
           onOpenProfile={handleOpenProfile}
+          onOpenPhoneDrop={handleOpenPhoneDrop}
         />
       ) : null,
     [
@@ -1333,6 +1409,7 @@ export function App() {
       handleLockSession,
       handleOpenShortcuts,
       handleOpenProfile,
+      handleOpenPhoneDrop,
     ]
   );
 
@@ -1629,6 +1706,100 @@ export function App() {
           }
           aria-hidden={!isWindowFocused}
         >
+        {phoneDropQueue.length > 0 && (() => {
+          const item = phoneDropQueue[0];
+          const dismiss = () => setPhoneDropQueue((prev) => prev.slice(1));
+          return (
+            <div className="shrink-0 flex items-center justify-between gap-3 px-3 py-2 bg-[var(--bg-surface-elevated)] border-b border-[var(--border-subtle)] text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Smartphone className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+                {item.kind === "text" ? (
+                  <span className="truncate text-[var(--text-primary)]">
+                    Phone Drop: {item.text}
+                  </span>
+                ) : (
+                  <span className="truncate text-[var(--text-primary)]">
+                    Phone Drop image: {item.file_name} ({Math.max(1, Math.round(item.byte_size / 1024))} KiB)
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {item.kind === "text" ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(item.text).catch(() => {});
+                        dismiss();
+                      }}
+                      className="ui-btn-secondary px-2 py-1 text-xs"
+                    >
+                      Copy
+                    </button>
+                    {activeConversation && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          phoneDropSeqRef.current += 1;
+                          setExternalPhoneDrop({
+                            seq: phoneDropSeqRef.current,
+                            kind: "text",
+                            text: item.text,
+                          });
+                          dismiss();
+                        }}
+                        className="ui-btn-primary px-2 py-1 text-xs"
+                      >
+                        Insert in Chat
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void tauriClient.phoneDropCopyStagedImage(item.paste_id).catch(() => {});
+                        dismiss();
+                      }}
+                      className="ui-btn-secondary px-2 py-1 text-xs"
+                    >
+                      Copy Image
+                    </button>
+                    {activeConversation && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          phoneDropSeqRef.current += 1;
+                          setExternalPhoneDrop({
+                            seq: phoneDropSeqRef.current,
+                            kind: "image",
+                            paste_id: item.paste_id,
+                            file_name: item.file_name,
+                            mime_type: item.mime_type,
+                            byte_size: item.byte_size,
+                          });
+                          dismiss();
+                        }}
+                        className="ui-btn-primary px-2 py-1 text-xs"
+                      >
+                        Attach to Chat
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={dismiss}
+                  aria-label="Dismiss phone drop"
+                  className="ui-icon-btn-sm"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
         <AppShell
         sidebarCollapsed={sidebarCollapsed}
         sidebar={
@@ -1960,6 +2131,8 @@ export function App() {
                   onCancelReply={handleCancelReply}
                   onSend={handleSendMessage}
                   onTypingChange={handleTypingChangeForActive}
+                  externalPhoneDrop={externalPhoneDrop}
+                  onConsumePhoneDrop={() => setExternalPhoneDrop(null)}
                 />
               </>
             ) : (
@@ -2027,6 +2200,8 @@ export function App() {
         setLightboxMessageId={setLightboxMessageId}
         galleryItems={galleryItems}
         spoilerResetVersion={spoilerResetVersion}
+        phoneDropStatus={phoneDropStatus}
+        setPhoneDropStatus={setPhoneDropStatus}
       />
 
       {messageToasts.length > 0 && (

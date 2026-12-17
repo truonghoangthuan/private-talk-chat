@@ -364,6 +364,7 @@ async fn message_send_core_uses_lean_two_calls_and_skips_pin_read_queries() {
         contact_nicknames: Default::default(),
         quick_send_emojis: Default::default(),
         quick_reaction_emojis: Default::default(),
+        phone_drop_pairing: None,
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,
@@ -545,6 +546,7 @@ async fn mark_seen_uses_ignore_duplicates_and_skips_already_read() {
         contact_nicknames: Default::default(),
         quick_send_emojis: Default::default(),
         quick_reaction_emojis: Default::default(),
+        phone_drop_pairing: None,
     });
 
     // Pass 1: RPC returns 1 -> returns Ok(true) with 0 message downloads
@@ -745,6 +747,7 @@ async fn conversation_list_core_batches_members_profiles_and_keys() {
         contact_nicknames: Default::default(),
         quick_send_emojis: Default::default(),
         quick_reaction_emojis: Default::default(),
+        phone_drop_pairing: None,
     });
 
     let list = conversation_list_core(&state).await.expect("conversation_list_core");
