@@ -211,4 +211,28 @@ describe("UserStatusDock popover lifecycle", () => {
       (globalThis as Record<string, unknown>).document = prevDocument;
     }
   }, 15000);
+
+  it("wraps cleanly at narrow/zoomed widths with flex-wrap, basis-32, and ml-auto action cluster", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { UserStatusDock } = await import("./UserStatusDock");
+    const html = renderToStaticMarkup(
+      <UserStatusDock
+        user={{
+          id: "u1",
+          username: "alice",
+          display_name: "Alice",
+          avatar_url: null,
+          identity_fingerprint: "fp",
+        }}
+        darkMode={true}
+        onToggleDarkMode={() => {}}
+        onOpenProfile={() => {}}
+        onOpenShortcuts={() => {}}
+        onLockSession={() => {}}
+      />
+    );
+    expect(html).toContain("flex-wrap");
+    expect(html).toContain("basis-32");
+    expect(html).toContain("ml-auto");
+  });
 });

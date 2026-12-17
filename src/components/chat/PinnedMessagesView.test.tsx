@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PinnedMessageBanner } from "./PinnedMessageBanner";
 import { PinnedMessagesView } from "./PinnedMessagesView";
 import { formatPinnedTimestamp } from "../../lib/formatting";
@@ -271,5 +271,106 @@ describe("PinnedMessagesView nicknames", () => {
     );
     const input = html.match(/<input\b[^>]*aria-label="Filter pinned messages"[^>]*>/)?.[0] ?? "";
     expect(input).toContain("pr-8");
+  });
+
+  it("clears non-empty filter on Escape with stopPropagation and lets empty Escape bubble", async () => {
+    const states: unknown[] = [];
+    let cursor = 0;
+    vi.resetModules();
+    vi.doMock("react", async () => {
+      const actual = await vi.importActual<typeof import("react")>("react");
+      return {
+        ...actual,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+            },
+          ] as const;
+        },
+      };
+    });
+
+    const walk = (
+      node: unknown,
+      visit: (el: { type: unknown; props: Record<string, unknown> }) => void
+    ): void => {
+      if (Array.isArray(node)) {
+        node.forEach((c) => walk(c, visit));
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (el.props) {
+        visit({ type: el.type, props: el.props });
+        if ("children" in el.props) walk(el.props.children, visit);
+      }
+    };
+
+    try {
+      const { PinnedMessagesView: Mounted } = await import("./PinnedMessagesView");
+      const render = () => {
+        cursor = 0;
+        return Mounted({
+          pinnedMessages: [
+            makePin("m1", "2026-11-30T10:00:00Z", { text: "Pin 1" }),
+            makePin("m2", "2026-11-30T11:00:00Z", { text: "Pin 2" }),
+          ],
+          currentUserId: "u1",
+          onJumpToMessage: () => {},
+          onUnpinMessage: async () => {},
+        });
+      };
+
+      const findInput = (tree: unknown) => {
+        let input: { props: Record<string, unknown> } | undefined;
+        walk(tree, (el) => {
+          if (el.type === "input" && el.props["aria-label"] === "Filter pinned messages") {
+            input = el;
+          }
+        });
+        return input;
+      };
+
+      let tree = render();
+      const input1 = findInput(tree);
+      expect(input1).toBeDefined();
+      (input1!.props.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: "Pin 1" },
+      });
+      tree = render();
+      const input2 = findInput(tree);
+      expect(input2!.props.value).toBe("Pin 1");
+
+      let prevented = false;
+      let stopped = false;
+      (input2!.props.onKeyDown as (e: { key: string; preventDefault: () => void; stopPropagation: () => void }) => void)({
+        key: "Escape",
+        preventDefault: () => { prevented = true; },
+        stopPropagation: () => { stopped = true; },
+      });
+      expect(prevented).toBe(true);
+      expect(stopped).toBe(true);
+
+      tree = render();
+      const input3 = findInput(tree);
+      expect(input3!.props.value).toBe("");
+
+      let emptyPrevented = false;
+      let emptyStopped = false;
+      (input3!.props.onKeyDown as (e: { key: string; preventDefault: () => void; stopPropagation: () => void }) => void)({
+        key: "Escape",
+        preventDefault: () => { emptyPrevented = true; },
+        stopPropagation: () => { emptyStopped = true; },
+      });
+      expect(emptyPrevented).toBe(false);
+      expect(emptyStopped).toBe(false);
+    } finally {
+      vi.doUnmock("react");
+      vi.resetModules();
+    }
   });
 });

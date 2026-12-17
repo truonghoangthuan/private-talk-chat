@@ -117,7 +117,7 @@ export function UserStatusDock({
   };
 
   return (
-    <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2 py-2 flex items-center justify-between gap-1.5">
+    <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2 py-2 flex flex-wrap items-center justify-between gap-1.5">
       {statusOpen && onChangePresence && (
         <div
           ref={popoverRef}
@@ -234,7 +234,7 @@ export function UserStatusDock({
         </div>
       )}
 
-      <div className="flex items-center gap-1 min-w-0 flex-1">
+      <div className="flex items-center gap-1 min-w-0 flex-1 basis-32">
         <button
           ref={triggerRef}
           type="button"
@@ -280,7 +280,7 @@ export function UserStatusDock({
         </button>
       </div>
 
-      <div className="flex items-center gap-0.5 shrink-0">
+      <div className="flex items-center gap-0.5 shrink-0 ml-auto">
         <button
           type="button"
           onClick={onLockSession}

@@ -739,8 +739,14 @@ export const MessageBubble = memo(function MessageBubble({
           }`}
         >
           {editing ? (
-            <div>
-              <form onSubmit={handleSaveEdit} className="flex items-end gap-1.5 min-w-[220px] w-full max-w-lg">
+            <div className="min-w-[220px] max-w-lg">
+              <div
+                aria-hidden="true"
+                className="invisible h-0 overflow-hidden whitespace-pre-wrap break-words text-sm leading-[1.5] px-2.5 pr-16"
+              >
+                {draftText || " "}
+              </div>
+              <form onSubmit={handleSaveEdit} className="flex items-end gap-1.5 w-full">
                 <textarea
                   ref={editTextareaRef}
                   value={draftText}
@@ -752,7 +758,7 @@ export const MessageBubble = memo(function MessageBubble({
                   onKeyDown={handleEditKeyDown}
                   autoFocus
                   rows={1}
-                  className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/25 text-white text-sm leading-[1.5] resize-none overflow-y-hidden max-h-40 focus:outline-none ui-focus-ring"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/25 text-white text-sm leading-[1.5] resize-none overflow-y-hidden max-h-40 focus:outline-none ui-focus-ring"
                 />
                 <button
                   type="submit"
