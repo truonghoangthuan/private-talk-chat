@@ -1,7 +1,28 @@
-import { useEffect, useRef, useState } from "react";
-import { Check } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Eye, EyeOff } from "lucide-react";
 import { copyTextWithFeedback } from "../../lib/formatting";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import {
+  assessPasswordStrength,
+  getPasswordVisibilityToggleLabel,
+  resolvePasswordInputType,
+} from "../../lib/ui-polish";
+
+const PASSWORD_STRENGTH_BAR_COLOR: Record<number, string> = {
+  0: "bg-[var(--status-alert)]",
+  1: "bg-[var(--status-alert)]",
+  2: "bg-[var(--status-warning)]",
+  3: "bg-[var(--accent-primary)]",
+  4: "bg-[var(--status-online)]",
+};
+
+const PASSWORD_STRENGTH_TEXT_COLOR: Record<number, string> = {
+  0: "text-[var(--status-alert-text)]",
+  1: "text-[var(--status-alert-text)]",
+  2: "text-[var(--status-warning-text)]",
+  3: "text-[var(--accent-text)]",
+  4: "text-[var(--status-online-text)]",
+};
 
 interface ProfileSecurityBackupSectionProps {
   onRecoverySavePendingChange: (pending: boolean) => void;
@@ -12,6 +33,10 @@ export function ProfileSecurityBackupSection({
 }: ProfileSecurityBackupSectionProps) {
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
+  const [showCurPw, setShowCurPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showRecPw, setShowRecPw] = useState(false);
+  const passwordStrength = useMemo(() => assessPasswordStrength(newPw), [newPw]);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
   const [recStatus, setRecStatus] = useState<{ has_recovery_key: boolean; updated_at: string | null } | null>(null);
@@ -52,21 +77,60 @@ export function ProfileSecurityBackupSection({
       <div className="space-y-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-default)] p-3">
         <div className="text-xs font-semibold">Change Password</div>
         <div className="grid grid-cols-2 gap-2">
-          <input
-            type="password"
-            value={curPw}
-            onChange={(e) => setCurPw(e.target.value)}
-            placeholder="Current password"
-            className="ui-input px-2.5 py-1.5 text-xs"
-          />
-          <input
-            type="password"
-            value={newPw}
-            onChange={(e) => setNewPw(e.target.value)}
-            placeholder="New password (8+ chars)"
-            className="ui-input px-2.5 py-1.5 text-xs"
-          />
+          <div className="relative">
+            <input
+              type={resolvePasswordInputType(showCurPw)}
+              value={curPw}
+              onChange={(e) => setCurPw(e.target.value)}
+              placeholder="Current password"
+              className="ui-input w-full pl-2.5 pr-9 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => setShowCurPw((v) => !v)}
+              aria-label={getPasswordVisibilityToggleLabel(showCurPw)}
+              className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+            >
+              {showCurPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+          <div className="relative">
+            <input
+              type={resolvePasswordInputType(showNewPw)}
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              placeholder="New password (8+ chars)"
+              className="ui-input w-full pl-2.5 pr-9 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => setShowNewPw((v) => !v)}
+              aria-label={getPasswordVisibilityToggleLabel(showNewPw)}
+              className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+            >
+              {showNewPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </div>
+        {newPw.length > 0 && (
+          <div className="mt-1.5" aria-live="polite">
+            <div className="flex gap-1">
+              {[1, 2, 3, 4].map((segment) => (
+                <div
+                  key={segment}
+                  className={`h-1 flex-1 rounded-full transition-colors ${
+                    segment <= passwordStrength.score
+                      ? PASSWORD_STRENGTH_BAR_COLOR[passwordStrength.score]
+                      : "bg-[var(--border-default)]"
+                  }`}
+                />
+              ))}
+            </div>
+            <p className={`mt-1 text-xs font-medium ${PASSWORD_STRENGTH_TEXT_COLOR[passwordStrength.score]}`}>
+              {passwordStrength.label}
+            </p>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-[var(--text-muted)]">
             {pwMsg ?? "Re-wraps your identity keys locally."}
@@ -172,13 +236,23 @@ export function ProfileSecurityBackupSection({
         ) : (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <input
-                type="password"
-                value={recPw}
-                onChange={(e) => setRecPw(e.target.value)}
-                placeholder="Current password to generate"
-                className="ui-input flex-1 px-2.5 py-1.5 text-xs"
-              />
+              <div className="relative flex-1">
+                <input
+                  type={resolvePasswordInputType(showRecPw)}
+                  value={recPw}
+                  onChange={(e) => setRecPw(e.target.value)}
+                  placeholder="Current password to generate"
+                  className="ui-input w-full pl-2.5 pr-9 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowRecPw((v) => !v)}
+                  aria-label={getPasswordVisibilityToggleLabel(showRecPw)}
+                  className="ui-icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"
+                >
+                  {showRecPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
               <button
                 type="button"
                 disabled={recBusy || !recPw}

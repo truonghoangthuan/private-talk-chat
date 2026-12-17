@@ -101,4 +101,28 @@ describe("ProfileModal", () => {
     ).toBe(true);
     expect(copied).toBe(true);
   });
+
+  it("renders password visibility toggles for Change Password and Recovery Key inputs in ProfileSecurityBackupSection", () => {
+    const html = renderToStaticMarkup(
+      <ProfileModal
+        user={{ id: "u1", username: "alice", display_name: "Alice", avatar_url: null, identity_fingerprint: "fp" }}
+        updateStatus={{
+          phase: "idle", current_version: "1.0.0", latest_version: null, release_notes: null,
+          published_at: null, progress_percent: null, downloaded_bytes: null, total_bytes: null,
+          error_code: null, error_message: null,
+        }}
+        use24Hour={false}
+        onToggleClockFormat={() => {}}
+        appZoom={100}
+        onZoomIn={() => {}}
+        onZoomOut={() => {}}
+        onResetZoom={() => {}}
+        onCheckUpdate={() => {}}
+        onInstallUpdate={() => {}}
+        onClose={() => {}}
+        onSave={async () => {}}
+      />
+    );
+    expect(html.match(/aria-label="Show password"/g)).toHaveLength(3);
+  });
 });
