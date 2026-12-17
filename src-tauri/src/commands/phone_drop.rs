@@ -137,6 +137,22 @@ pub async fn phone_drop_pair_create_core(
         created_at: row.created_at,
     };
 
+    let pairing_for_disk = pairing.clone();
+    let session_path = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let uid = sess.user_id;
+    tokio::task::spawn_blocking(move || {
+        let _guard = file_lock.lock().expect("session file lock");
+        crate::platform::dpapi::save_phone_drop_pairing(
+            &session_path,
+            uid,
+            Some(&pairing_for_disk),
+        )
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Phone drop persistence task failed."))?
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to persist phone drop pairing."))?;
+
     state
         .mutate_session_for_user(sess.user_id, move |cur| {
             cur.phone_drop_pairing = Some(pairing);
@@ -167,6 +183,17 @@ pub async fn phone_drop_unpair_core(state: &AppState) -> Result<(), AppError> {
         .delete_phone_drop_channel(&sess.supabase_access_token, sess.user_id)
         .await
         .map_err(AppError::from)?;
+
+    let session_path = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
+    let uid = sess.user_id;
+    tokio::task::spawn_blocking(move || {
+        let _guard = file_lock.lock().expect("session file lock");
+        crate::platform::dpapi::save_phone_drop_pairing(&session_path, uid, None)
+    })
+    .await
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Phone drop persistence task failed."))?
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to clear phone drop pairing."))?;
 
     state
         .mutate_session_for_user(sess.user_id, |cur| {
@@ -203,6 +230,12 @@ pub async fn process_phone_drop_item_core(
     )
     .map_err(|_| AppError::new("DECRYPTION_FAILED", "Failed to decrypt phone drop item."))?;
 
+    state
+        .supabase
+        .delete_phone_drop_item(&sess.supabase_access_token, item.id)
+        .await
+        .map_err(AppError::from)?;
+
     let dto = match payload {
         PhoneDropPayload::Text(text) => PhoneDropReceivedDto::Text {
             id: item.id.to_string(),
@@ -234,15 +267,11 @@ pub async fn process_phone_drop_item_core(
         }
     };
 
-    let _ = state
-        .supabase
-        .delete_phone_drop_item(&sess.supabase_access_token, item.id)
-        .await;
-
     Ok(dto)
 }
 
 pub async fn phone_drop_poll_core(state: &AppState) -> Result<Vec<PhoneDropReceivedDto>, AppError> {
+    let _poll_guard = state.phone_drop_poll_lock.lock().await;
     let sess = state.ensure_active_session().await?;
     if sess.phone_drop_pairing.is_none() {
         return Ok(Vec::new());

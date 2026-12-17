@@ -108,6 +108,7 @@ interface MessageComposerProps {
         byte_size: number;
       }
     | null;
+  onConsumePhoneDrop?: () => void;
 }
 
 export async function stagePastedImageViaIpc(
@@ -152,6 +153,7 @@ export function MessageComposer({
   hasOpenModal = false,
   searchOpen = false,
   externalPhoneDrop = null,
+  onConsumePhoneDrop,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
@@ -251,7 +253,8 @@ export function MessageComposer({
         ];
       });
     }
-  }, [externalPhoneDrop, scheduleDraftSync]);
+    onConsumePhoneDrop?.();
+  }, [externalPhoneDrop, onConsumePhoneDrop, scheduleDraftSync]);
 
   useEffect(() => {
     mountedRef.current = true;

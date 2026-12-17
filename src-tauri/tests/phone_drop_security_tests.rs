@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+use private_talk_lib::commands::auth::seal_session_keys_immediately;
 use private_talk_lib::commands::phone_drop::{
     phone_drop_pair_create_core, phone_drop_poll_core, phone_drop_status_core,
     PhoneDropReceivedDto,
@@ -9,7 +10,9 @@ use private_talk_lib::commands::AppState;
 use private_talk_lib::crypto::phone_drop::{
     decrypt_phone_drop, encrypt_phone_drop, hash_write_token, PhoneDropPayload,
 };
-use private_talk_lib::platform::dpapi::{AvailabilityStatus, DpapiProtectedSession};
+use private_talk_lib::platform::dpapi::{
+    load_phone_drop_pairing, AvailabilityStatus, DpapiProtectedSession,
+};
 use private_talk_lib::supabase::{SupabaseClient, SupabaseError};
 use tempfile::tempdir;
 use uuid::Uuid;
@@ -262,4 +265,77 @@ async fn poll_fails_closed_when_locked_then_stages_image_in_ram_and_deletes_on_u
         .await
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_phone_drop_poll_delivers_once_without_orphaned_cache() {
+    let dir = tempdir().unwrap();
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
+    let uid = Uuid::new_v4();
+    *state.session.lock().unwrap() = Some(make_test_session(uid, false));
+
+    let created = phone_drop_pair_create_core(&state, "https://drop.example.com/".to_string())
+        .await
+        .unwrap();
+    let frag = created.pairing_url.split('#').nth(1).unwrap();
+    let parts: Vec<&str> = frag.split('.').collect();
+    let channel_id = Uuid::from_slice(&B64URL.decode(parts[0]).unwrap()).unwrap();
+    let key: [u8; 32] = B64URL.decode(parts[1]).unwrap().try_into().unwrap();
+    let write_token: [u8; 32] = B64URL.decode(parts[2]).unwrap().try_into().unwrap();
+
+    let item_id = Uuid::new_v4();
+    let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x02];
+    let (nonce, ct) = encrypt_phone_drop(
+        &key,
+        channel_id,
+        item_id,
+        &PhoneDropPayload::Image {
+            file_name: "concurrent.png".into(),
+            mime_type: "image/png".into(),
+            bytes: Zeroizing::new(png_bytes),
+        },
+    )
+    .unwrap();
+
+    state
+        .supabase
+        .submit_phone_drop(channel_id, &write_token, item_id, &nonce, &ct)
+        .await
+        .unwrap();
+
+    let (res_a, res_b) = tokio::join!(phone_drop_poll_core(&state), phone_drop_poll_core(&state));
+    let total = res_a.unwrap().len() + res_b.unwrap().len();
+    assert_eq!(total, 1, "concurrent polls must deliver the item exactly once");
+    assert_eq!(state.staged_paste_cache.len(), 1);
+}
+
+#[tokio::test]
+async fn lock_clears_phone_drop_pairing_from_ram_and_dpapi_file_persists() {
+    let dir = tempdir().unwrap();
+    let session_path = dir.path().join("session.dpapi");
+    let state = AppState::new_for_test(session_path.clone(), SupabaseClient::new_local());
+    let uid = Uuid::new_v4();
+    *state.session.lock().unwrap() = Some(make_test_session(uid, false));
+
+    let created = phone_drop_pair_create_core(&state, "https://drop.example.com/".to_string())
+        .await
+        .unwrap();
+
+    assert!(seal_session_keys_immediately(&state));
+    assert!(
+        state
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .phone_drop_pairing
+            .is_none(),
+        "pairing key must be cleared from RAM when locked"
+    );
+
+    let loaded = load_phone_drop_pairing(&session_path, uid)
+        .unwrap()
+        .expect("pairing must be persisted in per-user DPAPI file");
+    assert_eq!(loaded.channel_id.to_string(), created.channel_id);
 }

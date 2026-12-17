@@ -107,6 +107,22 @@ pub struct PersistedPhoneDropPairing {
     pub created_at: DateTime<Utc>,
 }
 
+impl Drop for PersistedPhoneDropPairing {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+        self.drop_base_url.zeroize();
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DpapiProtectedPhoneDrop {
+    pub version: u32,
+    pub user_id: Uuid,
+    #[serde(default)]
+    pub pairing: Option<PersistedPhoneDropPairing>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DpapiProtectedSession {
     pub user_id: Uuid,
@@ -496,4 +512,53 @@ pub fn load_emoji_prefs(
         return Err(PlatformError::DpapiUnprotectFailed);
     }
     Ok(Some(parsed))
+}
+
+pub fn phone_drop_pairing_path(session_path: &Path, user_id: Uuid) -> PathBuf {
+    session_path.with_file_name(format!("phone-drop-{user_id}.dpapi"))
+}
+
+pub fn save_phone_drop_pairing(
+    session_path: &Path,
+    user_id: Uuid,
+    pairing: Option<&PersistedPhoneDropPairing>,
+) -> Result<(), PlatformError> {
+    let path = phone_drop_pairing_path(session_path, user_id);
+    match pairing {
+        Some(p) => {
+            let payload = DpapiProtectedPhoneDrop {
+                version: 1,
+                user_id,
+                pairing: Some(p.clone()),
+            };
+            protect_and_save_json(&path, &payload)
+        }
+        None => {
+            if path.exists() {
+                fs::remove_file(&path).map_err(|_| PlatformError::IoError)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn load_phone_drop_pairing(
+    session_path: &Path,
+    expected_user_id: Uuid,
+) -> Result<Option<PersistedPhoneDropPairing>, PlatformError> {
+    let path = phone_drop_pairing_path(session_path, expected_user_id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let encrypted = fs::read(&path).map_err(|_| PlatformError::IoError)?;
+    if encrypted.is_empty() {
+        return Err(PlatformError::DpapiUnprotectFailed);
+    }
+    let plain = dpapi_unprotect(&encrypted)?;
+    let parsed = serde_json::from_slice::<DpapiProtectedPhoneDrop>(&plain)
+        .map_err(|_| PlatformError::DpapiUnprotectFailed)?;
+    if parsed.version != 1 || parsed.user_id != expected_user_id {
+        return Err(PlatformError::DpapiUnprotectFailed);
+    }
+    Ok(parsed.pairing.clone())
 }

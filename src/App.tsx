@@ -1335,12 +1335,25 @@ export function App() {
   const handleOpenPhoneDrop = useCallback(() => setActiveModal("phone_drop"), []);
 
   useEffect(() => {
+    setExternalPhoneDrop(null);
+  }, [selectedConversationId]);
+
+  useEffect(() => {
     if (!user || lockedSession) {
       setPhoneDropQueue([]);
+      setExternalPhoneDrop(null);
       return;
     }
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    const enqueueUnique = (incoming: import("./lib/types").PhoneDropReceivedEvent[]) => {
+      if (incoming.length === 0) return;
+      setPhoneDropQueue((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        const fresh = incoming.filter((x) => !seen.has(x.id));
+        return fresh.length > 0 ? [...prev, ...fresh] : prev;
+      });
+    };
     void tauriClient
       .phoneDropStatus()
       .then((st) => {
@@ -1350,16 +1363,12 @@ export function App() {
     void tauriClient
       .phoneDropPoll()
       .then((items) => {
-        if (!cancelled && items.length > 0) {
-          setPhoneDropQueue((prev) => [...prev, ...items]);
-        }
+        if (!cancelled) enqueueUnique(items);
       })
       .catch(() => {});
     void tauriClient
       .onPhoneDropReceived((evt) => {
-        if (!cancelled) {
-          setPhoneDropQueue((prev) => [...prev, evt]);
-        }
+        if (!cancelled) enqueueUnique([evt]);
       })
       .then((fn) => {
         if (cancelled) fn();
@@ -2123,6 +2132,7 @@ export function App() {
                   onSend={handleSendMessage}
                   onTypingChange={handleTypingChangeForActive}
                   externalPhoneDrop={externalPhoneDrop}
+                  onConsumePhoneDrop={() => setExternalPhoneDrop(null)}
                 />
               </>
             ) : (

@@ -245,6 +245,9 @@ pub async fn auth_register_core(
         dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
         dpapi_session.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
     }
+    dpapi_session.phone_drop_pairing =
+        crate::platform::dpapi::load_phone_drop_pairing(&state.session_path, profile.id)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
 
     let session_path = state.session_path.clone();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
@@ -295,12 +298,14 @@ async fn build_unlocked_session_and_persist(
 
     let session_path_local = state.session_path.clone();
     let uid = profile.id;
-    let (nicknames, emoji_prefs) = tokio::task::spawn_blocking(move || {
+    let (nicknames, emoji_prefs, loaded_phone_drop) = tokio::task::spawn_blocking(move || {
         let nicks = crate::platform::dpapi::load_contact_nicknames(&session_path_local, uid)
             .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?;
         let ep = crate::platform::dpapi::load_emoji_prefs(&session_path_local, uid)
             .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
-        Ok::<_, AppError>((nicks, ep))
+        let pd = crate::platform::dpapi::load_phone_drop_pairing(&session_path_local, uid)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
+        Ok::<_, AppError>((nicks, ep, pd))
     })
     .await
     .map_err(|_| AppError::new("DPAPI_ERROR", "Local DPAPI prefs load failed"))??;
@@ -331,12 +336,15 @@ async fn build_unlocked_session_and_persist(
         contact_nicknames: nicknames,
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
-        phone_drop_pairing: None,
+        phone_drop_pairing: loaded_phone_drop,
     };
     if let Some(ep) = emoji_prefs {
         dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
         dpapi_session.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
     }
+    dpapi_session.phone_drop_pairing =
+        crate::platform::dpapi::load_phone_drop_pairing(&state.session_path, profile.id)
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
 
     let dto = unlocked_restore_dto(&dpapi_session, profile_to_dto(&profile));
     let session_path = state.session_path.clone();
@@ -596,6 +604,11 @@ async fn auth_restore_session_core_inner(
                 restored.quick_send_emojis = ep.quick_send_emojis.clone();
                 restored.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
             }
+            restored.phone_drop_pairing = crate::platform::dpapi::load_phone_drop_pairing(
+                &session_path,
+                restored.user_id,
+            )
+            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
         }
         Ok(Some(restored))
     })
@@ -629,6 +642,7 @@ async fn auth_restore_session_core_inner(
             item.zeroize();
         }
         restored.quick_reaction_emojis.clear();
+        restored.phone_drop_pairing = None;
         let dto = locked_restore_dto(restored.username.clone(), restored.display_name.clone());
         *state.session.lock().expect("session mutex") = Some(restored);
         return Ok(dto);
@@ -1101,6 +1115,7 @@ pub fn seal_session_keys_immediately(state: &AppState) -> bool {
         val.zeroize();
     }
     cur.contact_nicknames.clear();
+    cur.phone_drop_pairing = None;
     cur.is_locked = true;
     true
 }
@@ -1138,6 +1153,7 @@ pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDt
                 item.zeroize();
             }
             cur.quick_reaction_emojis.clear();
+            cur.phone_drop_pairing = None;
             cur.is_locked = true;
             cur.clone()
         };
@@ -1182,7 +1198,7 @@ pub async fn auth_unlock_session_core(
     let pw = password.to_string();
     let session_path_local = state.session_path.clone();
     let uid = current.user_id;
-    let (keys, loaded_nicknames, loaded_emoji_prefs) = tokio::task::spawn_blocking(move || {
+    let (keys, loaded_nicknames, loaded_emoji_prefs, loaded_phone_drop) = tokio::task::spawn_blocking(move || {
         let wrapping_key = derive_key_wrapping_key(&pw, &salt)
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
         let keys = unwrap_private_key_bundle(&wrapped, &wrapping_key)
@@ -1194,7 +1210,10 @@ pub async fn auth_unlock_session_core(
         let ep = crate::platform::dpapi::load_emoji_prefs(&session_path_local, uid).map_err(
             |_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."),
         )?;
-        Ok::<_, AppError>((keys, nicks, ep))
+        let pd = crate::platform::dpapi::load_phone_drop_pairing(&session_path_local, uid).map_err(
+            |_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."),
+        )?;
+        Ok::<_, AppError>((keys, nicks, ep, pd))
     })
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "Unlock KDF task failed"))??;
@@ -1213,6 +1232,7 @@ pub async fn auth_unlock_session_core(
                 cur.quick_send_emojis.clear();
                 cur.quick_reaction_emojis.clear();
             }
+            cur.phone_drop_pairing = loaded_phone_drop;
             for entry in &mut cur.outbox {
                 if entry.status == crate::platform::dpapi::OutboxStatus::Sending {
                     entry.status = crate::platform::dpapi::OutboxStatus::Queued;
