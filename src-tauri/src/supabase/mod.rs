@@ -359,6 +359,15 @@ pub struct SupabaseClient {
 }
 
 impl SupabaseClient {
+    pub fn supabase_url_and_anon_key(&self) -> (String, String) {
+        match &self.config {
+            Some(cfg) => (cfg.url.clone(), cfg.anon_key.clone()),
+            None => (
+                "https://loopback.local".to_string(),
+                "loopback-anon".to_string(),
+            ),
+        }
+    }
     pub fn new(config: Option<SupabaseConfig>) -> Self {
         Self::with_timeouts(config, SupabaseTimeouts::default())
     }

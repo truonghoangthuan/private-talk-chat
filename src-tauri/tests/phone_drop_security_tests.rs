@@ -1,7 +1,17 @@
+use std::collections::HashMap;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+use private_talk_lib::commands::phone_drop::{
+    phone_drop_pair_create_core, phone_drop_poll_core, phone_drop_status_core,
+    PhoneDropReceivedDto,
+};
+use private_talk_lib::commands::AppState;
 use private_talk_lib::crypto::phone_drop::{
     decrypt_phone_drop, encrypt_phone_drop, hash_write_token, PhoneDropPayload,
 };
+use private_talk_lib::platform::dpapi::{AvailabilityStatus, DpapiProtectedSession};
 use private_talk_lib::supabase::{SupabaseClient, SupabaseError};
+use tempfile::tempdir;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -104,4 +114,152 @@ async fn loopback_write_token_auth_and_repair_revocation() {
 
     let items_after = client.list_phone_drop_items("tok", user_id).await.unwrap();
     assert!(items_after.is_empty());
+}
+
+fn make_test_session(user_id: Uuid, is_locked: bool) -> DpapiProtectedSession {
+    DpapiProtectedSession {
+        user_id,
+        username: "alice".to_string(),
+        display_name: "Alice".to_string(),
+        avatar_path: None,
+        supabase_access_token: "tok".to_string(),
+        supabase_refresh_token: "ref".to_string(),
+        x25519_private_key: [1u8; 32],
+        ed25519_private_key: [2u8; 32],
+        cached_epoch_keys: HashMap::new(),
+        is_locked,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
+        my_availability: AvailabilityStatus::Available,
+        my_status_note: None,
+        my_status_expires_at: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
+    }
+}
+
+#[tokio::test]
+async fn pair_create_validates_https_url_and_status_hides_secrets() {
+    let dir = tempdir().unwrap();
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
+    let uid = Uuid::new_v4();
+    *state.session.lock().unwrap() = Some(make_test_session(uid, false));
+
+    for bad in [
+        "http://example.com",
+        "javascript:alert(1)",
+        "https://example.com?a=1",
+        "https://example.com#frag",
+        "",
+    ] {
+        assert!(
+            phone_drop_pair_create_core(&state, bad.to_string()).await.is_err(),
+            "expected {bad:?} to be rejected"
+        );
+    }
+
+    let created = phone_drop_pair_create_core(&state, "https://drop.example.com/".to_string())
+        .await
+        .unwrap();
+    let frag = created.pairing_url.split('#').nth(1).unwrap();
+    let parts: Vec<&str> = frag.split('.').collect();
+    assert_eq!(parts.len(), 5);
+    for p in &parts {
+        assert!(!p.is_empty());
+        assert!(B64URL.decode(p).is_ok());
+    }
+
+    let status = phone_drop_status_core(&state).unwrap();
+    assert!(status.paired);
+    assert_eq!(status.channel_id.as_deref(), Some(created.channel_id.as_str()));
+    assert_eq!(
+        status.drop_base_url.as_deref(),
+        Some("https://drop.example.com/")
+    );
+}
+
+#[tokio::test]
+async fn poll_fails_closed_when_locked_then_stages_image_in_ram_and_deletes_on_unlock() {
+    let dir = tempdir().unwrap();
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
+    let uid = Uuid::new_v4();
+    *state.session.lock().unwrap() = Some(make_test_session(uid, false));
+
+    let created = phone_drop_pair_create_core(&state, "https://drop.example.com/".to_string())
+        .await
+        .unwrap();
+    let frag = created.pairing_url.split('#').nth(1).unwrap();
+    let parts: Vec<&str> = frag.split('.').collect();
+    let channel_id = Uuid::from_slice(&B64URL.decode(parts[0]).unwrap()).unwrap();
+    let key: [u8; 32] = B64URL.decode(parts[1]).unwrap().try_into().unwrap();
+    let write_token: [u8; 32] = B64URL.decode(parts[2]).unwrap().try_into().unwrap();
+
+    let item_id = Uuid::new_v4();
+    let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+    let (nonce, ct) = encrypt_phone_drop(
+        &key,
+        channel_id,
+        item_id,
+        &PhoneDropPayload::Image {
+            file_name: "phone.png".into(),
+            mime_type: "image/png".into(),
+            bytes: Zeroizing::new(png_bytes),
+        },
+    )
+    .unwrap();
+
+    state
+        .supabase
+        .submit_phone_drop(channel_id, &write_token, item_id, &nonce, &ct)
+        .await
+        .unwrap();
+
+    // Lock session -> poll must fail closed and leave item in Supabase
+    state.session.lock().unwrap().as_mut().unwrap().is_locked = true;
+    let err = phone_drop_poll_core(&state).await.unwrap_err();
+    assert_eq!(err.code, "SESSION_LOCKED");
+    assert_eq!(
+        state
+            .supabase
+            .list_phone_drop_items("tok", uid)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(state.staged_paste_cache.len(), 0);
+
+    // Unlock session -> poll decrypts, stages in RAM, deletes from Supabase
+    state.session.lock().unwrap().as_mut().unwrap().is_locked = false;
+    let items = phone_drop_poll_core(&state).await.unwrap();
+    assert_eq!(items.len(), 1);
+    match &items[0] {
+        PhoneDropReceivedDto::Image {
+            id,
+            file_name,
+            mime_type,
+            ..
+        } => {
+            assert_eq!(*id, item_id.to_string());
+            assert_eq!(file_name, "phone.png");
+            assert_eq!(mime_type, "image/png");
+        }
+        other => panic!("expected image dto, got {other:?}"),
+    }
+    assert_eq!(state.staged_paste_cache.len(), 1);
+    assert!(state
+        .supabase
+        .list_phone_drop_items("tok", uid)
+        .await
+        .unwrap()
+        .is_empty());
 }

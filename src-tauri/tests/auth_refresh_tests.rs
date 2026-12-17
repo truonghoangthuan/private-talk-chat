@@ -96,6 +96,7 @@ fn sample_session(user_id: Uuid, access_token: String, refresh_token: String) ->
         contact_nicknames: HashMap::new(),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
     }
 }
 

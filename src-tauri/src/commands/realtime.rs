@@ -456,6 +456,13 @@ pub fn connect_realtime_for_session<R: Runtime>(
                     tauri::async_runtime::spawn(async move {
                         let st = app_clone.state::<AppState>();
                         let _ = outbox::outbox_flush_core(&st, Some(&app_clone)).await;
+                        if st.is_session_unlocked() {
+                            if let Ok(items) = super::phone_drop::phone_drop_poll_core(&st).await {
+                                for dto in items {
+                                    let _ = app_clone.emit("phone_drop:received", &dto);
+                                }
+                            }
+                        }
                     });
                 } else if event == "presence_state" || event == "presence_diff" {
                     emit_presence_changed(&app_handle, &app_handle.state::<AppState>());
@@ -1040,6 +1047,49 @@ pub fn connect_realtime_for_session<R: Runtime>(
                         }
                         "contacts" | "contact_requests" | "blocked_users" => {
                             let _ = app_clone.emit("realtime:contact_added", serde_json::json!({}));
+                        }
+                        "phone_drop_items" => {
+                            let change_type = val
+                                .pointer("/payload/data/type")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if change_type == "INSERT" {
+                                if let Some(rec) = val.pointer("/payload/data/record").cloned() {
+                                    tauri::async_runtime::spawn(async move {
+                                        let st = app_clone.state::<AppState>();
+                                        if !st.is_session_unlocked() {
+                                            return;
+                                        }
+                                        let parse_bytea = |s: &str| -> Option<Vec<u8>> {
+                                            if let Some(h) = s.strip_prefix("\\x") {
+                                                hex::decode(h).ok()
+                                            } else {
+                                                use base64::Engine;
+                                                base64::engine::general_purpose::STANDARD.decode(s).ok()
+                                            }
+                                        };
+                                        let Some(id) = rec.get("id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) else { return; };
+                                        let Some(channel_id) = rec.get("channel_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) else { return; };
+                                        let Some(user_id) = rec.get("user_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) else { return; };
+                                        let Some(nonce) = rec.get("nonce").and_then(|v| v.as_str()).and_then(parse_bytea) else { return; };
+                                        let Some(ciphertext) = rec.get("ciphertext").and_then(|v| v.as_str()).and_then(parse_bytea) else { return; };
+                                        let Some(created_at) = rec.get("created_at").and_then(|v| v.as_str()).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&chrono::Utc)) else { return; };
+                                        let Some(expires_at) = rec.get("expires_at").and_then(|v| v.as_str()).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&chrono::Utc)) else { return; };
+                                        let row = crate::supabase::PhoneDropItemRow {
+                                            id,
+                                            channel_id,
+                                            user_id,
+                                            nonce,
+                                            ciphertext,
+                                            created_at,
+                                            expires_at,
+                                        };
+                                        if let Ok(dto) = super::phone_drop::process_phone_drop_item_core(&st, &row).await {
+                                            let _ = app_clone.emit("phone_drop:received", &dto);
+                                        }
+                                    });
+                                }
+                            }
                         }
                         _ => {}
                     }

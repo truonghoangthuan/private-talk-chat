@@ -631,6 +631,11 @@ pub fn run() {
             commands::updater::update_get_status,
             commands::updater::update_check,
             commands::updater::update_install,
+            commands::phone_drop::phone_drop_status,
+            commands::phone_drop::phone_drop_pair_create,
+            commands::phone_drop::phone_drop_unpair,
+            commands::phone_drop::phone_drop_poll,
+            commands::phone_drop::phone_drop_copy_staged_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zahoo application");

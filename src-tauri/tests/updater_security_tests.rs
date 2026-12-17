@@ -256,6 +256,7 @@ async fn t005_concurrent_lock_and_dpapi_session_preservation() {
         contact_nicknames: HashMap::new(),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
     };
     save_session_to_path(&session_path, &session).expect("dpapi save");
     let before_bytes = std::fs::read(&session_path).expect("read dpapi");

@@ -4,6 +4,7 @@ pub mod conversations;
 pub mod dto;
 pub mod messages;
 pub mod outbox;
+pub mod phone_drop;
 pub mod preferences;
 pub mod realtime;
 pub mod spoiler;
