@@ -139,7 +139,7 @@ export function MediaViewer({
         type="button"
         onClick={(e) => void handleCopyImage(e)}
         disabled={copyingImage}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
         title={imageCopied ? "Copied!" : "Copy image"}
         aria-label="Copy image"
       >
@@ -155,7 +155,7 @@ export function MediaViewer({
         type="button"
         onClick={(e) => void handleDownload(e)}
         disabled={downloading}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
         title="Download attachment"
         aria-label="Download attachment"
       >
@@ -168,7 +168,7 @@ export function MediaViewer({
       <button
         type="button"
         onClick={() => setLightboxOpen(false)}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-all"
         title="Close (Esc)"
         aria-label="Close image viewer"
       >
@@ -230,7 +230,7 @@ export function MediaViewer({
         )}
       </div>
       <div
-        className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
+        className="z-10 absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
         onClick={(e) => e.stopPropagation()}
       >
         <button

@@ -442,4 +442,24 @@ describe("MediaLightbox & gallery helpers", () => {
     );
     expect(spoilerMarkup).toContain("max-w-full max-h-full rounded-lg overflow-hidden");
   });
+
+  it("layers floating lightbox controls with z-10 above transformed zoomed images", () => {
+    const markup = renderToStaticMarkup(
+      <MediaLightbox items={sampleItems} activeMessageId="m1" onSelectMessageId={() => {}} />
+    );
+    expect(markup).toContain("z-10 absolute top-4 left-4");
+    expect(markup).toContain("z-10 absolute top-4 right-28");
+    expect(markup).toContain("z-10 absolute top-4 right-16");
+    expect(markup).toContain("z-10 absolute top-4 right-4");
+    expect(markup).toContain("z-10 absolute left-4 top-1/2");
+    expect(markup).toContain("z-10 absolute right-4 top-1/2");
+    expect(markup).toContain("z-10 absolute bottom-4 left-1/2");
+
+    initialState.mockReturnValueOnce(true);
+    const fallbackMarkup = renderImageAttachment();
+    expect(fallbackMarkup).toContain("z-10 absolute top-4 right-28");
+    expect(fallbackMarkup).toContain("z-10 absolute top-4 right-16");
+    expect(fallbackMarkup).toContain("z-10 absolute top-4 right-4");
+    expect(fallbackMarkup).toContain("z-10 absolute bottom-4 left-1/2");
+  });
 });

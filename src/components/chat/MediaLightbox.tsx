@@ -264,7 +264,7 @@ export function MediaLightbox({
       }}
     >
       <div
-        className="absolute top-4 left-4 flex items-center gap-2 rounded-lg bg-black/50 px-3 py-1.5 text-xs text-white"
+        className="z-10 absolute top-4 left-4 flex items-center gap-2 rounded-lg bg-black/50 px-3 py-1.5 text-xs text-white"
         onClick={(e) => e.stopPropagation()}
       >
         <span className="tabular-nums font-semibold">
@@ -280,7 +280,7 @@ export function MediaLightbox({
           type="button"
           onClick={(e) => void handleCopyImage(e)}
           disabled={copyingImage}
-          className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
+          className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-28 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
           title={imageCopied ? "Copied!" : "Copy image"}
           aria-label="Copy image"
         >
@@ -297,7 +297,7 @@ export function MediaLightbox({
         type="button"
         onClick={(e) => void handleDownload(e)}
         disabled={downloading}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-16 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 disabled:opacity-60 transition-all"
         title="Download attachment"
         aria-label="Download attachment"
       >
@@ -310,7 +310,7 @@ export function MediaLightbox({
       <button
         type="button"
         onClick={() => onSelectMessageId(null)}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-8 min-h-8 z-10 absolute top-4 right-4 p-2 rounded-lg bg-black/40 text-white hover:bg-black/60 transition-all"
         title="Close (Esc)"
         aria-label="Close image viewer"
       >
@@ -321,7 +321,7 @@ export function MediaLightbox({
         type="button"
         onClick={(e) => stepTo(-1, e)}
         disabled={!hasPrev}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-9 min-h-9 absolute left-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-9 min-h-9 z-10 absolute left-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-all"
         title="Previous media (Left arrow)"
         aria-label="Previous media"
       >
@@ -492,7 +492,7 @@ export function MediaLightbox({
         type="button"
         onClick={(e) => stepTo(1, e)}
         disabled={!hasNext}
-        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-9 min-h-9 absolute right-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-all"
+        className="ui-focus-ring motion-safe:active:scale-[0.97] min-w-9 min-h-9 z-10 absolute right-4 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/50 text-white hover:bg-black/75 disabled:opacity-30 disabled:hover:bg-black/50 transition-all"
         title="Next media (Right arrow)"
         aria-label="Next media"
       >
@@ -503,7 +503,7 @@ export function MediaLightbox({
         <div
           role="alert"
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg text-xs text-white bg-[var(--status-alert)] shadow-[var(--shadow-elevated)]"
+          className="z-10 absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg text-xs text-white bg-[var(--status-alert)] shadow-[var(--shadow-elevated)]"
         >
           {actionError}
         </div>
@@ -511,7 +511,7 @@ export function MediaLightbox({
 
       {!isVideo && !isLightboxBlurred && (
         <div
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
+          className="z-10 absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-lg bg-black/40 p-1 text-white"
           onClick={(e) => e.stopPropagation()}
         >
           <button
