@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { Download, Loader2, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
-import { AppShell } from "./components/layout/AppShell";
+import { AppShell, NARROW_LAYOUT_BREAKPOINT_PX } from "./components/layout/AppShell";
 import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
 import { Titlebar } from "./components/layout/Titlebar";
 import { UserStatusDock } from "./components/layout/UserStatusDock";
@@ -70,6 +70,9 @@ import {
   saveThemePreference,
   loadClockFormatPreference,
   saveClockFormatPreference,
+  loadComposerSendShortcutPreference,
+  saveComposerSendShortcutPreference,
+  type ComposerSendShortcut,
   shouldOpenConversationSearch,
   shouldOpenQuickSwitcher,
   shouldOpenShortcutsHelp,
@@ -146,6 +149,9 @@ export function App() {
   );
   const [use24Hour, setUse24Hour] = useState<boolean>(
     () => loadClockFormatPreference() === "24h"
+  );
+  const [composerSendShortcut, setComposerSendShortcut] = useState<ComposerSendShortcut>(
+    () => loadComposerSendShortcutPreference()
   );
   // App-wide text size preference (`Ctrl`/`Cmd` + `=`/`-`/`0`, or the
   // Profile Settings control), expressed as a percentage applied to the
@@ -302,6 +308,10 @@ export function App() {
   useEffect(() => {
     saveClockFormatPreference(use24Hour ? "24h" : "12h");
   }, [use24Hour]);
+
+  useEffect(() => {
+    saveComposerSendShortcutPreference(composerSendShortcut);
+  }, [composerSendShortcut]);
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${appZoom}%`;
@@ -466,6 +476,9 @@ export function App() {
   const handleSelectConversation = useCallback(
     (conversationId: string) => {
       setSelectedConversationId(conversationId);
+      if (typeof window !== "undefined" && window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX) {
+        setSidebarCollapsed(true);
+      }
       if (!user) return;
       setManuallyUnreadConversationIds((prev) => {
         if (!prev.includes(conversationId)) return prev;
@@ -988,10 +1001,10 @@ export function App() {
     async (contactId: string) => {
       const conv = await tauriClient.conversationStartDirect(contactId);
       await refreshContactsAndConversations();
-      setSelectedConversationId(conv.id);
+      handleSelectConversation(conv.id);
       setSidebarTab("conversations");
     },
-    [refreshContactsAndConversations]
+    [refreshContactsAndConversations, handleSelectConversation]
   );
 
   const handleOpenCreateGroup = useCallback(() => setActiveModal("group_create"), []);
@@ -1334,10 +1347,6 @@ export function App() {
   const handleToggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
   const handleOpenShortcuts = useCallback(() => setActiveModal("shortcuts"), []);
   const handleOpenProfile = useCallback(() => setActiveModal("profile"), []);
-  const handleOpenPhoneDrop = useCallback(
-    () => setSelectedConversationId(PHONE_DROP_CONVERSATION_ID),
-    [setSelectedConversationId]
-  );
 
   const refreshPhoneDropItems = useCallback(async () => {
     try {
@@ -1478,7 +1487,6 @@ export function App() {
           onLockSession={handleLockSession}
           onOpenShortcuts={handleOpenShortcuts}
           onOpenProfile={handleOpenProfile}
-          onOpenPhoneDrop={handleOpenPhoneDrop}
         />
       ) : null,
     [
@@ -1492,20 +1500,22 @@ export function App() {
       handleLockSession,
       handleOpenShortcuts,
       handleOpenProfile,
-      handleOpenPhoneDrop,
     ]
   );
 
   const handleJumpToBookmark = useCallback(
     (cid: string, mid: string) => {
       if (cid === selectedConversationIdRef.current) {
+        if (typeof window !== "undefined" && window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX) {
+          setSidebarCollapsed(true);
+        }
         scrollToMessage(mid);
       } else {
         scheduleJumpToMessage(cid, mid);
-        setSelectedConversationId(cid);
+        handleSelectConversation(cid);
       }
     },
-    [scrollToMessage, scheduleJumpToMessage]
+    [scrollToMessage, scheduleJumpToMessage, handleSelectConversation]
   );
 
   const handleRemoveBookmark = useCallback((cid: string, mid: string) => {
@@ -1791,6 +1801,8 @@ export function App() {
         >
         <AppShell
         sidebarCollapsed={sidebarCollapsed}
+        onCloseSidebar={() => setSidebarCollapsed(true)}
+        appZoom={appZoom}
         sidebar={
           <Sidebar
             currentUserId={user.id}
@@ -2027,7 +2039,6 @@ export function App() {
                   onToggleSearch={handleToggleSearch}
                   onOpenGroupDrawer={handleOpenGroupDrawer}
                   contactNicknames={contactNicknames}
-                  onEditNickname={setNicknameTarget}
                   isWindowFocused={isWindowFocused}
                   onAvatarClick={handleAvatarClick}
                 />
@@ -2111,14 +2122,14 @@ export function App() {
                   )}
                   onAvatarClick={handleAvatarClick}
                 />
-                <div className="min-h-6 shrink-0 flex items-center">
-                  {activeTypingUsers.length > 0 && (
+                {activeTypingUsers.length > 0 && (
+                  <div className="min-h-6 shrink-0 flex items-center">
                     <TypingIndicator
                       typingUsers={activeTypingUsers}
                       contactNicknames={contactNicknames}
                     />
-                  )}
-                </div>
+                  </div>
+                )}
                 <MessageComposer
                   key={`composer-${activeConversation.id}`}
                   conversationId={activeConversation.id}
@@ -2156,6 +2167,7 @@ export function App() {
                   onCancelReply={handleCancelReply}
                   onSend={handleSendMessage}
                   onTypingChange={handleTypingChangeForActive}
+                  sendShortcut={composerSendShortcut}
                 />
               </>
             ) : (
@@ -2166,12 +2178,37 @@ export function App() {
                   className="w-14 h-14 rounded-2xl object-cover shadow-md mb-3"
                 />
                 <h2 className="text-base font-semibold mb-1">
-                  Zahoo E2EE Workspace
+                  Zahoo Vault
                 </h2>
-                <p className="text-xs text-[var(--text-muted)] max-w-xs">
+                <p className="text-xs text-[var(--text-muted)] max-w-xs mb-5">
                   Select a conversation or add a contact by exact username to
                   start an encrypted chat.
                 </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSidebarTab("contacts");
+                      setSidebarCollapsed(false);
+                      saveSidebarCollapsed(false);
+                      requestAnimationFrame(() => {
+                        document
+                          .querySelector<HTMLInputElement>('#sidebar-panel-contacts input[type="text"]')
+                          ?.focus();
+                      });
+                    }}
+                    className="ui-btn-primary text-xs font-medium"
+                  >
+                    Add Contact
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal("quick_switcher")}
+                    className="ui-btn-secondary text-xs font-medium"
+                  >
+                    Quick Switcher (Ctrl+K)
+                  </button>
+                </div>
               </div>
             )}
           </>
@@ -2188,6 +2225,8 @@ export function App() {
         setContactNicknames={setContactNicknames}
         use24Hour={use24Hour}
         setUse24Hour={setUse24Hour}
+        sendShortcut={composerSendShortcut}
+        setSendShortcut={setComposerSendShortcut}
         appZoom={appZoom}
         setAppZoom={setAppZoom}
         desktopPreferences={desktopPreferences}
@@ -2204,7 +2243,6 @@ export function App() {
         activeConversation={activeConversation}
         conversations={conversations}
         setConversations={setConversations}
-        setSelectedConversationId={setSelectedConversationId}
         selectedConversationIdRef={selectedConversationIdRef}
         handleLeaveGroup={handleLeaveGroup}
         nicknameTarget={nicknameTarget}

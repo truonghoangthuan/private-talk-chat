@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from "react";
-import { Lock, NotebookPen, PanelRight, Search, Settings2, Tag, Timer, Users } from "lucide-react";
+import { Lock, NotebookPen, PanelRight, Search, Settings2, Timer, Users } from "lucide-react";
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { formatDisappearingTimerLabel, formatLastActiveLabel, getInitials } from "../../lib/formatting";
 import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
@@ -17,11 +17,6 @@ interface ChatHeaderProps {
   onToggleSearch: () => void;
   onOpenGroupDrawer: () => void;
   contactNicknames?: Record<string, string>;
-  onEditNickname?: (target: {
-    userId: string;
-    originalDisplayName: string;
-    username: string;
-  }) => void;
   isWindowFocused?: boolean;
   onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
 }
@@ -38,7 +33,6 @@ export const ChatHeader = memo(function ChatHeader({
   onToggleSearch,
   onOpenGroupDrawer,
   contactNicknames,
-  onEditNickname,
   isWindowFocused = true,
   onAvatarClick,
 }: ChatHeaderProps) {
@@ -118,7 +112,7 @@ export const ChatHeader = memo(function ChatHeader({
     : peerMeta?.dotClass ?? "bg-[var(--status-offline)]";
 
   return (
-    <header className="h-14 shrink-0 px-3 sm:px-5 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
+    <header className="h-16 shrink-0 px-3 sm:px-5 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
       <div className="flex items-center gap-3 min-w-0">
         <div className="relative shrink-0">
           {conversation.is_group && conversation.avatar_url && !avatarFailed ? (
@@ -200,29 +194,8 @@ export const ChatHeader = memo(function ChatHeader({
             >
               {title}
             </h2>
-            {!conversation.is_group && !conversation.is_self && peer && onEditNickname && (
-              <button
-                type="button"
-                onClick={() =>
-                  onEditNickname({
-                    userId: peer.user_id,
-                    originalDisplayName: peer.display_name,
-                    username: peer.username,
-                  })
-                }
-                aria-label="Edit local nickname"
-                title={
-                  contactNicknames?.[peer.user_id]
-                    ? `Edit local nickname (${peer.display_name} @${peer.username})`
-                    : "Set local nickname"
-                }
-                className="ui-icon-btn-sm shrink-0 hover:!text-[var(--accent-text)]"
-              >
-                <Tag className="w-3.5 h-3.5" />
-              </button>
-            )}
             <span
-              className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--status-online)]/10 text-[var(--status-online-text)] text-xs font-medium"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--seal-bg)] text-[var(--seal-accent)] text-xs font-medium"
               title="End-to-End Encrypted with ChaCha20-Poly1305 & Ed25519"
             >
               <Lock className="w-3 h-3" />
@@ -267,7 +240,7 @@ export const ChatHeader = memo(function ChatHeader({
             className="ui-btn-secondary px-2.5 py-1.5 text-xs gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)]/50"
           >
             <Settings2 aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden xl:inline">Group Settings</span>
+            <span className="hidden @lg:inline">Group Settings</span>
           </button>
         )}
 
@@ -284,7 +257,7 @@ export const ChatHeader = memo(function ChatHeader({
           }`}
         >
           <PanelRight aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">Inspector</span>
+          <span className="hidden @lg:inline">Inspector</span>
           {pinnedCount > 0 && (
             <span
               className={`px-1.5 rounded-full text-xs font-semibold tabular-nums ${

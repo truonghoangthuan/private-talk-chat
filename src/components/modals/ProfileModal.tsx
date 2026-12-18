@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
   Clock,
+  CornerDownLeft,
   Download,
   LogOut,
   Minus,
@@ -30,10 +31,13 @@ import type {
   UserProfileDto,
 } from "../../lib/types";
 import {
+  type ComposerSendShortcut,
   extractFileName,
   getInitials,
+  loadComposerSendShortcutPreference,
   MAX_APP_ZOOM,
   MIN_APP_ZOOM,
+  saveComposerSendShortcutPreference,
   validateAvatarPath,
 } from "../../lib/ui-polish";
 
@@ -44,6 +48,8 @@ interface ProfileModalProps {
   /** Whether message timestamps render in 24-hour time (issue #108). */
   use24Hour: boolean;
   onToggleClockFormat: () => void;
+  sendShortcut?: ComposerSendShortcut;
+  onChangeSendShortcut?: (shortcut: ComposerSendShortcut) => void;
   /** App-wide text size, as a percentage (80-150, default 100). */
   appZoom: number;
   onZoomIn: () => void;
@@ -80,6 +86,8 @@ export function ProfileModal({
   contactNicknames,
   use24Hour,
   onToggleClockFormat,
+  sendShortcut: sendShortcutProp,
+  onChangeSendShortcut,
   appZoom,
   onZoomIn,
   onZoomOut,
@@ -98,6 +106,10 @@ export function ProfileModal({
 }: ProfileModalProps) {
   const titleId = useId();
   const [displayName, setDisplayName] = useState(user.display_name);
+  const [localSendShortcut, setLocalSendShortcut] = useState<ComposerSendShortcut>(
+    () => sendShortcutProp ?? loadComposerSendShortcutPreference()
+  );
+  const effectiveSendShortcut = sendShortcutProp ?? localSendShortcut;
   const [avatarFilePath, setAvatarFilePath] = useState<string>("");
   const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -332,6 +344,34 @@ export function ProfileModal({
               aria-checked={use24Hour}
               onClick={onToggleClockFormat}
               title={use24Hour ? "Switch to 12-hour clock" : "Switch to 24-hour clock"}
+              className="ui-switch ui-focus-ring shrink-0"
+            >
+              <span className="ui-switch-thumb" />
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CornerDownLeft className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              <div>
+                <h3 className="text-xs font-semibold">Send with Ctrl+Enter</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Require Ctrl/Cmd + Enter to send; Enter inserts a newline
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Send with Ctrl+Enter"
+              aria-checked={effectiveSendShortcut === "ctrl_enter"}
+              onClick={() => {
+                const next: ComposerSendShortcut =
+                  effectiveSendShortcut === "ctrl_enter" ? "enter" : "ctrl_enter";
+                setLocalSendShortcut(next);
+                saveComposerSendShortcutPreference(next);
+                onChangeSendShortcut?.(next);
+              }}
+              title="Toggle Send with Ctrl+Enter"
               className="ui-switch ui-focus-ring shrink-0"
             >
               <span className="ui-switch-thumb" />

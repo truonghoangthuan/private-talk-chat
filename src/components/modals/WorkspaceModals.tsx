@@ -13,7 +13,7 @@ import type {
   UpdateStatusDto,
   UserProfileDto,
 } from "../../lib/types";
-import { DEFAULT_APP_ZOOM, stepAppZoomLevel, type buildConversationMediaGallery } from "../../lib/ui-polish";
+import { type ComposerSendShortcut, DEFAULT_APP_ZOOM, stepAppZoomLevel, type buildConversationMediaGallery } from "../../lib/ui-polish";
 
 const MediaLightbox = lazy(() =>
   import("../chat/MediaLightbox").then((m) => ({ default: m.MediaLightbox }))
@@ -68,6 +68,8 @@ export interface WorkspaceModalsProps {
   setContactNicknames: Setter<Record<string, string>>;
   use24Hour: boolean;
   setUse24Hour: Setter<boolean>;
+  sendShortcut: ComposerSendShortcut;
+  setSendShortcut: Setter<ComposerSendShortcut>;
   appZoom: number;
   setAppZoom: Setter<number>;
   desktopPreferences: DesktopPreferencesDto;
@@ -84,7 +86,6 @@ export interface WorkspaceModalsProps {
   activeConversation: ConversationDto | null;
   conversations: ConversationDto[];
   setConversations: Setter<ConversationDto[]>;
-  setSelectedConversationId: Setter<string | null>;
   selectedConversationIdRef: MutableRefObject<string | null>;
   handleLeaveGroup: GroupProps["onLeaveGroup"];
   nicknameTarget: NicknameTarget | null;
@@ -111,10 +112,10 @@ export interface WorkspaceModalsProps {
 
 export function WorkspaceModals({
   user, activeModal, setActiveModal, setUser, updateStatus, contactNicknames, setContactNicknames,
-  use24Hour, setUse24Hour, appZoom, setAppZoom, desktopPreferences, handleUpdateDesktopPreferences,
+  use24Hour, setUse24Hour, sendShortcut, setSendShortcut, appZoom, setAppZoom, desktopPreferences, handleUpdateDesktopPreferences,
   contactRequests, handleUnblockUser, handleCheckUpdate, handleInstallUpdate, handleSignOut,
   quickReactionEmojis, setQuickSendEmojis, setQuickReactionEmojis, contacts, activeConversation,
-  conversations, setConversations, setSelectedConversationId, selectedConversationIdRef,
+  conversations, setConversations, selectedConversationIdRef,
   handleLeaveGroup, nicknameTarget, setNicknameTarget, forwardingMessageIds, setForwardingMessageIds,
   refreshContactsAndConversations, pinnedConversationIds, handleSelectConversation,
   handleOpenNoteToSelf, scrollToMessage, scheduleJumpToMessage, setMessages, handleMessageCommitted,
@@ -130,6 +131,8 @@ export function WorkspaceModals({
           contactNicknames={contactNicknames}
           use24Hour={use24Hour}
           onToggleClockFormat={() => setUse24Hour((v) => !v)}
+          sendShortcut={sendShortcut}
+          onChangeSendShortcut={setSendShortcut}
           appZoom={appZoom}
           onZoomIn={() => setAppZoom((z) => stepAppZoomLevel(z, 1))}
           onZoomOut={() => setAppZoom((z) => stepAppZoomLevel(z, -1))}
@@ -170,7 +173,7 @@ export function WorkspaceModals({
               topic
             );
             setConversations((prev) => mergeConversationUpdate(prev, created));
-            setSelectedConversationId(created.id);
+            handleSelectConversation(created.id);
           }}
           onRenameGroup={async (cid, name) => {
             const updated = await tauriClient.conversationRenameGroup(cid, name);

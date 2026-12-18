@@ -18,7 +18,7 @@ export function TypingIndicator({ typingUsers, contactNicknames }: TypingIndicat
       : `${names.join(", ")} are typing...`;
 
   return (
-    <div className="px-5 pb-1.5 flex items-center gap-2 text-xs text-[var(--text-muted)]">
+    <div className="w-full max-w-4xl mx-auto px-3 sm:px-5 pb-1.5 flex items-center gap-2 text-xs text-[var(--text-muted)]">
       <span className="inline-flex shrink-0 items-center gap-1 px-2 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
         <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] typing-dot-1" />
         <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] typing-dot-2" />

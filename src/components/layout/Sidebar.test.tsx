@@ -525,7 +525,9 @@ it("unmounts aside and resize separator when AppShell sidebarCollapsed is true a
       onCollapseSidebar={() => {}}
     />
   );
-  expect(sidebarWithCollapse).toContain('aria-label="Collapse sidebar"');
+  expect(sidebarWithCollapse).toContain(">Vault<");
+  expect(sidebarWithCollapse).not.toContain(">Workspace<");
+  expect(sidebarWithCollapse).not.toContain('aria-label="Collapse sidebar"');
   expect(PREWARM_DWELL_MS).toBe(150);
 });
 
@@ -571,4 +573,8 @@ it("renders Phone Drop row, rolls its unread into Chats/Unread counts, and respe
   expect(html).toContain("Image · receipt.png");
   expect(html).toContain("Unread (1)");
   expect(html).toContain('aria-current="true"');
+  expect(html).toContain("bg-[var(--bg-surface)]");
+  expect(html).not.toContain("bg-[var(--accent-primary)]/15");
+  expect(html).not.toContain("text-[10px]");
+  expect(html).not.toContain("text-[11px]");
 });

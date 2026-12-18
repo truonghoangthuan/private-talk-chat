@@ -453,14 +453,14 @@ export const MessageTimeline = memo(function MessageTimeline({
         role="region"
         aria-label="Message history"
         tabIndex={0}
-        className="ui-focus-ring-inset relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 pt-5 pb-4"
+        className="ui-focus-ring-inset relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-5 pt-5 pb-4"
       >
         {timelineItems.length === 0 ? (
           loadingMessages ? (
             <div
               role="status"
               aria-label="Loading messages"
-              className="flex flex-col justify-end gap-3 h-full py-2"
+              className="w-full max-w-4xl mx-auto flex flex-col justify-end gap-3 h-full py-2"
             >
               {(
                 [
@@ -511,7 +511,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             </div>
           )
         ) : (
-          <>
+          <div className="w-full max-w-4xl mx-auto">
             {onLoadEarlier && hasMoreHistory && (
               <div className="flex justify-center mb-3">
                 <button
@@ -605,7 +605,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 />
               )
             )}
-          </>
+          </div>
         )}
         <div ref={bottomRef} />
       </div>

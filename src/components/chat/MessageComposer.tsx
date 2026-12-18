@@ -2,8 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   BarChart3,
   Check,
-  CornerDownLeft,
   Paperclip,
+  Plus,
   Send,
   Smile,
   X,
@@ -26,6 +26,7 @@ import {
   applyEmojiShortcodeSelection,
   applyMentionSelection,
   type ComposerFormatStyle,
+  type ComposerSendShortcut,
   computeComposerCharacterState,
   copyTextWithFeedback,
   detectEmojiShortcodeQuery,
@@ -48,7 +49,6 @@ import {
   resolveComposerFormatShortcut,
   resolveFailedSendRecovery,
   saveComposerFormattingOpen,
-  saveComposerSendShortcutPreference,
   saveRecentEmojis,
   scheduleTextareaResize,
   shouldAutoFocusComposer,
@@ -97,6 +97,7 @@ interface MessageComposerProps {
   unlocked?: boolean;
   hasOpenModal?: boolean;
   searchOpen?: boolean;
+  sendShortcut?: ComposerSendShortcut;
 }
 
 export async function stagePastedImageViaIpc(
@@ -140,6 +141,7 @@ export function MessageComposer({
   unlocked = true,
   hasOpenModal = false,
   searchOpen = false,
+  sendShortcut: sendShortcutProp,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
@@ -155,7 +157,11 @@ export function MessageComposer({
   const [linkPreview, setLinkPreview] = useState<LinkPreviewDto | null>(null);
   const [dismissedPreviewUrl, setDismissedPreviewUrl] = useState<string | null>(null);
   const previewSeqRef = useRef(0);
-  const [sendShortcut, setSendShortcut] = useState(() => loadComposerSendShortcutPreference());
+  const sendShortcut = sendShortcutProp ?? loadComposerSendShortcutPreference();
+  const [showMoreActions, setShowMoreActions] = useState(false);
+  const moreActionsRef = useRef<HTMLDivElement>(null);
+  const moreActionsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const composerRootRef = useRef<HTMLDivElement | null>(null);
   const [mentionState, setMentionState] = useState<{ query: string; start: number } | null>(
     null
   );
@@ -207,6 +213,43 @@ export function MessageComposer({
 
   const stagedAttachmentsRef = useRef<StagedAttachmentItem[]>([]);
   stagedAttachmentsRef.current = stagedAttachments;
+
+  useEscapeLayer({
+    active: showMoreActions,
+    onEscape: () => {
+      setShowMoreActions(false);
+      moreActionsButtonRef.current?.focus();
+    },
+  });
+
+  useEffect(() => {
+    if (!showMoreActions) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (moreActionsRef.current && !moreActionsRef.current.contains(e.target as Node)) {
+        setShowMoreActions(false);
+      }
+    };
+    const handleWindowBlur = () => {
+      setShowMoreActions(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("blur", handleWindowBlur);
+    const rootEl = composerRootRef.current;
+    const ro =
+      typeof ResizeObserver !== "undefined" && rootEl
+        ? new ResizeObserver(() => {
+            if (rootEl.clientWidth >= 448) {
+              setShowMoreActions(false);
+            }
+          })
+        : null;
+    ro?.observe(rootEl!);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("blur", handleWindowBlur);
+      ro?.disconnect();
+    };
+  }, [showMoreActions]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -915,14 +958,6 @@ export function MessageComposer({
     });
   };
 
-  const toggleSendShortcut = () => {
-    setSendShortcut((prev) => {
-      const next = prev === "ctrl_enter" ? "enter" : "ctrl_enter";
-      saveComposerSendShortcutPreference(next);
-      return next;
-    });
-  };
-
   const charState = computeComposerCharacterState(text.length);
 
   const handleApplyFormat = (style: ComposerFormatStyle) => {
@@ -941,10 +976,12 @@ export function MessageComposer({
 
   return (
     <div
+      ref={composerRootRef}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
-      className="relative px-2.5 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
+      className="relative px-3 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
     >
+      <div className="w-full max-w-4xl mx-auto">
       {isDragOver && (
         <div className="animate-fade-in absolute inset-1 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-surface)]/95 text-xs font-medium text-[var(--accent-text)] pointer-events-none">
           <Paperclip className="w-3.5 h-3.5" />
@@ -1074,7 +1111,61 @@ export function MessageComposer({
 
       {showFormattingToolbar && <ComposerFormattingToolbar onApplyFormat={handleApplyFormat} />}
 
-      <form onSubmit={handleSubmit} className="flex items-end gap-1 sm:gap-2 relative">
+      <form
+        onSubmit={handleSubmit}
+        className="flex items-end gap-1 sm:gap-2 relative rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2 py-1.5 transition-[border-color,box-shadow] focus-within:border-[var(--focus-ring)] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--focus-ring)_22%,transparent)]"
+      >
+        <div ref={moreActionsRef} className="relative shrink-0 @md:hidden">
+          <button
+            ref={moreActionsButtonRef}
+            type="button"
+            onClick={() => setShowMoreActions((v) => !v)}
+            className={`ui-icon-btn min-w-8 min-h-9 @md:hidden ${
+              showMoreActions
+                ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
+                : "hover:text-[var(--accent-text)]"
+            }`}
+            aria-label="More composer actions"
+            aria-expanded={showMoreActions}
+            title="More actions"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          {showMoreActions && (
+            <div className="absolute bottom-full left-0 mb-2 z-20 min-w-44 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-elevated)]">
+              <button
+                type="button"
+                aria-pressed={showFormattingToolbar}
+                onClick={() => {
+                  setShowFormattingToolbar((v) => {
+                    const next = !v;
+                    saveComposerFormattingOpen(next);
+                    return next;
+                  });
+                  setShowMoreActions(false);
+                  textareaRef.current?.focus();
+                }}
+                className="ui-focus-ring-inset w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <span>Formatting</span>
+                <span className="text-xs text-[var(--text-muted)]">Aa</span>
+              </button>
+              {isGroup && onOpenPollCreator && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreActions(false);
+                    onOpenPollCreator();
+                  }}
+                  className="ui-focus-ring-inset w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <BarChart3 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  <span>Create Poll</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <div className="relative shrink-0">
           <button
             ref={emojiButtonRef}
@@ -1113,7 +1204,7 @@ export function MessageComposer({
               return next;
             })
           }
-          className={`ui-icon-btn shrink-0 !w-auto min-h-9 px-2 sm:px-2.5 text-xs font-semibold ${
+          className={`ui-icon-btn shrink-0 hidden @md:inline-flex !w-auto min-h-9 px-2 sm:px-2.5 text-xs font-semibold ${
             showFormattingToolbar
               ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
               : "hover:text-[var(--accent-text)]"
@@ -1139,32 +1230,13 @@ export function MessageComposer({
           <button
             type="button"
             onClick={onOpenPollCreator}
-            className="ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
+            className="ui-icon-btn shrink-0 hidden @md:inline-flex min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
             aria-label="Create poll"
             title="Create group poll"
           >
             <BarChart3 className="w-4 h-4" />
           </button>
         )}
-
-        <button
-          type="button"
-          onClick={toggleSendShortcut}
-          className={`ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 ${
-            sendShortcut === "ctrl_enter"
-              ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
-              : "hover:text-[var(--accent-text)]"
-          }`}
-          aria-label="Require Ctrl or Command plus Enter to send"
-          aria-pressed={sendShortcut === "ctrl_enter"}
-          title={
-            sendShortcut === "ctrl_enter"
-              ? "Send with: Ctrl+Enter (Enter inserts a newline). Click to switch to Enter-to-send."
-              : "Send with: Enter (Shift+Enter inserts a newline). Click to switch to Ctrl+Enter-to-send."
-          }
-        >
-          <CornerDownLeft className="w-4 h-4" />
-        </button>
 
         <div className="relative flex-1 min-w-0 flex">
           {mentionState && mentionCandidates.length > 0 && (
@@ -1185,7 +1257,7 @@ export function MessageComposer({
             onKeyDown={handleKeyDown}
             aria-label="Write an encrypted message"
             placeholder="Write an encrypted message..."
-            className="ui-input flex-1 min-w-0 min-h-9 px-3 sm:px-3.5 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden"
+            className="flex-1 min-w-0 min-h-9 px-2 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden bg-transparent border-0 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
         </div>
 
@@ -1267,6 +1339,7 @@ export function MessageComposer({
             : `${charState.remaining} characters remaining`}
         </p>
       )}
+      </div>
     </div>
   );
 }

@@ -94,10 +94,10 @@ export const SidebarRow = memo(function SidebarRow({
         e.preventDefault();
         onOpenContextMenu(e.clientX, e.clientY, conv);
       }}
-      className={`group relative w-full flex items-center px-1 py-0.5 rounded-xl transition-colors ${
+      className={`group relative w-full flex items-center px-1 py-0.5 rounded-xl border transition-colors ${
         active
-          ? "bg-[var(--accent-primary)]/15 text-[var(--text-primary)]"
-          : "hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover-strong)] text-[var(--text-primary)]"
+          ? "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]"
+          : "border-transparent hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover-strong)] text-[var(--text-primary)]"
       }`}
     >
       <button

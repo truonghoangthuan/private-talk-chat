@@ -23,7 +23,7 @@ it.each([true, false])("labels the settings button only for group chats (is_grou
   );
 
   expect(markup).toContain('flex items-center gap-2 shrink-0');
-  expect(markup.includes('aria-label="Group Settings"') && /<span class="hidden xl:inline">Group Settings<\/span>/.test(markup)).toBe(isGroup);
+  expect(markup.includes('aria-label="Group Settings"') && /<span class="hidden @lg:inline">Group Settings<\/span>/.test(markup)).toBe(isGroup);
 });
 
 it.each([null, "/demo-avatar.png"])("keeps the header avatar decorative (%s)", (avatarUrl) => {
@@ -239,4 +239,38 @@ it("renders relative last_active_at when peer is offline and falls back to Offli
     />,
   );
   expect(withLastActive).toContain("Active 10m ago");
+});
+
+it("omits Tag nickname button and uses seal tokens for E2EE badge", () => {
+  const markup = renderToStaticMarkup(
+    <ChatHeader
+      conversation={{
+        id: "dm-1",
+        is_group: false,
+        name: null,
+        host_id: null,
+        current_epoch: 1,
+        needs_rekey: false,
+        channel_fingerprint: null,
+        members: [],
+        latest_preview: null,
+        latest_timestamp: null,
+        unread_count: 0,
+        is_self: false,
+        unread_attention_message_ids: [],
+        updated_at: "",
+      }}
+      currentUserId="me"
+      onlineUserIds={new Set()}
+      inspectorOpen={false}
+      pinnedCount={0}
+      searchOpen={false}
+      onToggleInspector={() => {}}
+      onToggleSearch={() => {}}
+      onOpenGroupDrawer={() => {}}
+    />,
+  );
+  expect(markup).not.toContain('aria-label="Edit local nickname"');
+  expect(markup).toContain("bg-[var(--seal-bg)]");
+  expect(markup).toContain("text-[var(--seal-accent)]");
 });

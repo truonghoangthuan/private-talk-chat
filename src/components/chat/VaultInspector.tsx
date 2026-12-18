@@ -106,7 +106,7 @@ function LeaderboardAvatar({
   return (
     <span
       aria-hidden="true"
-      className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-[0.6875rem] font-semibold flex items-center justify-center shrink-0"
+      className="w-6 h-6 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center shrink-0"
     >
       {getInitials(displayName)}
     </span>
@@ -398,7 +398,7 @@ export function VaultInspector({
   const content = (
     <aside
       aria-label="Vault Inspector"
-      className="w-80 shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col overflow-hidden"
+      className="w-80 max-w-[calc(100vw-2rem)] shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col overflow-hidden"
     >
       <div className="h-14 shrink-0 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
         <div className="flex items-center gap-2 min-w-0">
