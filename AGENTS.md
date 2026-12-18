@@ -5,7 +5,7 @@ Guidance for coding agents working in `private-talk-chat`.
 ## Authority & Spec Hierarchy
 
 1. **Constitution (`.specify/memory/constitution.md`, v1.0.0)**: Non-negotiable security and engineering rules. Supersedes convenience conventions.
-2. **Feature Specs & Contracts (`specs/001-private-talk-chat/`, `specs/004-privacy-blur-replies-pins/`)**:
+2. **Feature Specs & Contracts (`specs/001-private-talk-chat/` .. `specs/021-remediate-audit-findings/`)**:
    - `spec.md`: Requirements and user acceptance scenarios
    - `data-model.md`: Cryptographic structs, key lifecycle, DPAPI schema
    - `contracts/tauri-ipc.md`: IPC commands, events, and fail-closed UI contract
@@ -16,18 +16,20 @@ Verify compliance with the Constitution before finalizing any design or code cha
 
 ## Architecture & Module Boundaries
 
-- **WebView UI (`src/`)**: React 19, TypeScript (`strict: true`, `noUnusedLocals`, `noUnusedParameters`), Tailwind CSS v4, Radix UI, Lucide icons.
+- **WebView UI (`src/`)**: React 19, TypeScript (`strict: true`, `noUnusedLocals`, `noUnusedParameters`), Tailwind CSS v4, Lucide icons.
   - Pure presentation and UI state only.
   - All backend, auth, crypto, and OS calls go through `src/lib/tauri-client.ts` (`invoke` / `listen`) using DTOs in `src/lib/types.ts`.
   - **Never** import Supabase clients, store tokens/keys, or perform cryptography in `src/`.
+- **Phone Drop Companion (`phone-drop-web/`)**: Static web app (`index.html`, `manifest.json`) for two-way 24h E2EE Phone Drop (`AES-256-GCM` with `phone-drop-v2` AAD, lazy image fetch, server unpair).
 - **Rust Core (`src-tauri/src/`)**:
-  - `crypto/`: `kdf.rs` (split-credential `HKDF` + `Argon2id`), `keys.rs` (`X25519` + `Ed25519` + bundle/epoch wrapping), `aead.rs` (`ChaCha20-Poly1305` + `Ed25519` message/media/reaction/poll envelopes), `emoji_catalog.rs`.
-  - `platform/`: Windows-native `dpapi.rs` (`CryptProtectData`/`CryptUnprotectData`), `preferences.rs` (`preferences.json`), `startup.rs` (HKCU `Run\Bloop --minimized`), `tray.rs` (system tray), `taskbar.rs` (`ITaskbarList3`), `notifications.rs`. Guard Win32 code with `#[cfg(windows)]`.
-  - `state/media_cache.rs`: `DecryptedMediaCache` storing `Zeroizing<Vec<u8>>` in RAM (max 64 entries / 150 MiB).
-  - `supabase/`: HTTP/WebSocket clients (`auth.rs`, `postgrest.rs`, `storage.rs`, `realtime.rs`) plus `LocalLoopbackStore` fallback when Supabase env vars are absent.
-  - `commands/`: Tauri IPC handlers (`auth.rs` including `auth_lock_session`, `auth_unlock_session`, `avatar_preview_file`, `contacts.rs`, `conversations.rs` including `conversation_mark_all_read`, `messages/` including `polls.rs`, `bookmarks.rs`, `pins.rs`, `reactions.rs`, `media.rs`, `search.rs`, `preferences.rs`, `outbox.rs`, `realtime.rs`).
-  - `lib.rs`: Initializes tracing, registers `privatetalk-media://` custom URI handler, emits `window:focus_changed`, and registers all Tauri commands.
-- **Database (`supabase/`)**: PostgreSQL schema, `citext`, RLS policies, `SECURITY DEFINER` RPCs, `avatars` / `chat-media` storage buckets in `supabase/migrations/0001_private_talk_schema.sql` through `0010_group_polls.sql` (`poll_votes`, `poll_closures`).
+  - `crypto/`: `kdf.rs` (split-credential `HKDF` + `Argon2id`), `keys.rs` (`X25519` + `Ed25519` + bundle/epoch wrapping), `aead.rs` (`ChaCha20-Poly1305` + `Ed25519` message/media/reaction/poll envelopes), `phone_drop.rs` (`AES-256-GCM` + `phone-drop-v2` AAD), `emoji_catalog.rs`.
+  - `platform/`: Windows-native `dpapi.rs` (`CryptProtectData`/`CryptUnprotectData`), `preferences.rs` (`preferences.json`), `startup.rs` (HKCU `Run\Zahoo --startup-minimized`, migrating legacy `Bloop` entries), `tray.rs` (system tray), `taskbar.rs` (`ITaskbarList3`), `notifications.rs`, `clipboard.rs`, `window.rs`. Guard Win32 code with `#[cfg(windows)]`.
+  - `state/`: `media_cache.rs` (`DecryptedMediaCache` storing `Zeroizing<Vec<u8>>` in RAM, max 64 entries / 150 MiB), `search_index.rs`.
+  - `supabase/`: HTTP/WebSocket clients (`auth.rs`, `postgrest/` for profiles/conversations/messages/polls/reactions_pins/phone_drop, `storage.rs`, `realtime.rs`) plus `LocalLoopbackStore` fallback when Supabase env vars are absent.
+  - `commands/`: Tauri IPC handlers (`auth/` including `recovery.rs`, `contacts.rs`, `conversations/` including `lifecycle.rs`, `epoch_keys.rs`, `settings.rs`, `messages/` including `bookmarks.rs`, `delivery.rs`, `hydration.rs`, `link_preview.rs`, `media.rs`, `pins.rs`, `polls.rs`, `reactions.rs`, `rekey.rs`, `search.rs`, `outbox.rs`, `phone_drop.rs`, `preferences.rs`, `realtime.rs`, `spoiler.rs`, `updater.rs`, `dto.rs`).
+  - `updater/mod.rs` & `bin/sign_release.rs`: Signed GitHub release auto-updater.
+  - `lib.rs`: Initializes tracing, registers `privatetalk-media://` custom URI handler (chat media and `phone-drop/`), emits `window:focus_changed` and `session:locked`, and registers all Tauri commands.
+- **Database (`supabase/`)**: PostgreSQL schema, `citext`, RLS policies, `SECURITY DEFINER` RPCs, `avatars` / `chat-media` storage buckets in `supabase/migrations/0001_private_talk_schema.sql` through `0018_phone_drop_two_way.sql`.
 
 ## Non-Negotiable Security Invariants
 

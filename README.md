@@ -1,23 +1,24 @@
-# Bloop
+# Zahoo
 
-Bloop is a desktop messaging app for 64-bit Windows 10 and 11. It supports one-to-one and group chats with end-to-end encryption for messages and attachments.
+Zahoo is a desktop messaging app for 64-bit Windows 10 and 11. It supports one-to-one and group chats with end-to-end encryption for messages and attachments.
 
 [Download for Windows](https://github.com/truonghoangthuan/private-talk-chat/releases/latest) · [Changelog](CHANGELOG.md)
 
 ## Install on Windows
 
-Open the [latest GitHub release](https://github.com/truonghoangthuan/private-talk-chat/releases/latest) and download the `PrivateTalk_<version>_x64-setup.exe` installer from **Assets**. The installer still uses the `PrivateTalk` filename, but the app is named Bloop. Bloop uses the Microsoft Edge WebView2 Runtime.
+Open the [latest GitHub release](https://github.com/truonghoangthuan/private-talk-chat/releases/latest) and download the `PrivateTalk_<version>_x64-setup.exe` installer from **Assets**. The installer still uses the `PrivateTalk` filename, while the app is named Zahoo. Zahoo uses the Microsoft Edge WebView2 Runtime.
 
 After installing, create an account with a username and password. Add a contact by their exact username to start a chat, or select contacts when creating a group.
 
 ## Features
 
-- **Messaging:** Reply to messages, edit or remove your own, and pin messages for everyone in a conversation. See typing indicators, online presence, and read receipts in real time.
-- **Media:** Send encrypted image and video attachments up to 50 MB. Supported formats are PNG, JPEG, WebP, GIF, MP4, and WebM.
-- **Groups:** Invite contacts, manage membership, and share conversation history with new members. Bloop rotates the group encryption key when a member leaves or is removed.
-- **Windows integration:** Get native notifications and unread taskbar badges. Bloop blurs its window when it loses focus.
+- **Messaging:** Reply to, forward, edit, or remove your own messages, pin messages, react with emoji, create group polls, send spoilers and disappearing messages, and keep private notes in Note to Self. See typing indicators, online presence, and read receipts in real time.
+- **Media:** Send encrypted image and video attachments up to 50 MB via a multi-file queue. Supported formats are PNG, JPEG, WebP, GIF, MP4, and WebM.
+- **Phone Drop:** Transfer encrypted text and images between your phone and desktop over a two-way 24-hour feed paired by QR code.
+- **Groups:** Invite contacts, manage membership, and share conversation history with new members. Zahoo rotates the group encryption key when a member leaves or is removed.
+- **Windows integration:** Get native notifications, unread taskbar badges, system tray support, optional launch at startup, and idle session locking. Zahoo blurs its window when it loses focus.
 
-## How Bloop handles chat data
+## How Zahoo handles chat data
 
 The Rust core encrypts messages and attachments before sending them to Supabase and verifies incoming content before displaying it. It uses ChaCha20-Poly1305 for authenticated encryption, X25519 for key agreement, and Ed25519 for signatures. The app derives a separate credential for Supabase Auth rather than sending the raw password, and protects its local session cache with Windows DPAPI.
 
@@ -48,7 +49,7 @@ supabase migration up --local
 supabase status
 ```
 
-Set the project URL and the client-facing anon key in the same PowerShell session you’ll use to launch Bloop. For a hosted project, apply all repository migrations to that project and use its URL and anon key instead. Do not use a service-role key in the desktop app.
+Set the project URL and the client-facing anon key in the same PowerShell session you’ll use to launch Zahoo. For a hosted project, apply all repository migrations to that project and use its URL and anon key instead. Do not use a service-role key in the desktop app.
 
 ```powershell
 $env:PRIVATE_TALK_SUPABASE_URL = "http://127.0.0.1:54321"
@@ -72,6 +73,7 @@ If neither Supabase setting is configured, an unconfigured development build use
 ## Repository layout
 
 - [`src/`](src/) contains the React, TypeScript, and Tailwind CSS frontend.
-- [`src-tauri/`](src-tauri/) contains the Tauri v2 app, Rust cryptography, Supabase client, and Windows integrations.
+- [`src-tauri/`](src-tauri/) contains the Tauri v2 app, Rust cryptography, Supabase client, auto-updater, and Windows integrations.
+- [`phone-drop-web/`](phone-drop-web/) contains the static web companion for two-way Phone Drop.
 - [`supabase/`](supabase/) contains local backend configuration and PostgreSQL migrations.
 - [`specs/`](specs/) contains feature specifications, contracts, and validation scenarios. Start with the [core chat quickstart](specs/001-private-talk-chat/quickstart.md).
