@@ -177,6 +177,178 @@ async fn loopback_write_token_auth_and_repair_revocation() {
     assert!(items_after.is_empty());
 }
 
+#[tokio::test]
+async fn loopback_two_way_send_delta_inlining_and_lazy_get() {
+    let client = SupabaseClient::new_local();
+    let user_id = Uuid::new_v4();
+    let ch = Uuid::new_v4();
+    let token = [0xA2u8; 32];
+    let hash = hash_write_token(&token);
+
+    client
+        .upsert_phone_drop_channel("tok", user_id, ch, &hash)
+        .await
+        .unwrap();
+
+    let small_id = Uuid::new_v4();
+    let small_nonce = [0x11u8; 12];
+    let small_ct = vec![0x22u8; 64];
+    client
+        .submit_phone_drop(ch, &token, small_id, &small_nonce, &small_ct)
+        .await
+        .unwrap();
+
+    let large_id = Uuid::new_v4();
+    let large_nonce = [0x33u8; 12];
+    let large_ct = vec![0x44u8; 200 * 1024];
+    let desktop_row = client
+        .send_phone_drop_from_desktop("tok", user_id, ch, large_id, &large_nonce, &large_ct)
+        .await
+        .unwrap();
+    assert_eq!(desktop_row.sender, PhoneDropSender::Desktop);
+
+    let first_list = client
+        .list_phone_drop_items_for_phone(ch, &token, &[])
+        .await
+        .unwrap();
+    assert_eq!(first_list.len(), 2);
+    assert_eq!(first_list[0].id, small_id);
+    assert_eq!(first_list[0].sender, PhoneDropSender::Phone);
+    assert_eq!(first_list[0].nonce.as_deref(), Some(small_nonce.as_slice()));
+    assert_eq!(first_list[0].ciphertext.as_deref(), Some(small_ct.as_slice()));
+
+    assert_eq!(first_list[1].id, large_id);
+    assert_eq!(first_list[1].sender, PhoneDropSender::Desktop);
+    assert_eq!(first_list[1].byte_size, 200 * 1024);
+    assert!(first_list[1].nonce.is_none());
+    assert!(first_list[1].ciphertext.is_none());
+
+    let fetched = client
+        .get_phone_drop_item_for_phone(ch, &token, large_id)
+        .await
+        .unwrap()
+        .expect("large item");
+    assert_eq!(fetched.ciphertext, large_ct);
+
+    let wrong_token = [0xEEu8; 32];
+    let err = client
+        .get_phone_drop_item_for_phone(ch, &wrong_token, large_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SupabaseError::Forbidden(_)));
+
+    let second_list = client
+        .list_phone_drop_items_for_phone(ch, &token, &[small_id, large_id])
+        .await
+        .unwrap();
+    assert_eq!(second_list.len(), 2);
+    assert!(second_list.iter().all(|e| e.nonce.is_none() && e.ciphertext.is_none()));
+
+    let too_many_known: Vec<Uuid> = (0..201).map(|_| Uuid::new_v4()).collect();
+    assert!(client
+        .list_phone_drop_items_for_phone(ch, &token, &too_many_known)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn loopback_enforces_50_item_and_40mib_caps_after_pruning_expired() {
+    let client = SupabaseClient::new_local();
+    let user_id = Uuid::new_v4();
+    let ch = Uuid::new_v4();
+    let token = [0xA3u8; 32];
+    client
+        .upsert_phone_drop_channel("tok", user_id, ch, &hash_write_token(&token))
+        .await
+        .unwrap();
+
+    let nonce = [0x55u8; 12];
+    let ct = vec![0x66u8; 32];
+    for i in 0..50 {
+        let id = Uuid::new_v4();
+        if i % 2 == 0 {
+            client.submit_phone_drop(ch, &token, id, &nonce, &ct).await.unwrap();
+        } else {
+            client
+                .send_phone_drop_from_desktop("tok", user_id, ch, id, &nonce, &ct)
+                .await
+                .unwrap();
+        }
+    }
+
+    let items = client.list_phone_drop_items("tok", user_id).await.unwrap();
+    assert_eq!(items.len(), 50);
+    let ttl_secs = (items[0].expires_at - items[0].created_at).num_seconds();
+    assert!((24 * 3600 - 5..=24 * 3600 + 5).contains(&ttl_secs));
+
+    let err_phone = client
+        .submit_phone_drop(ch, &token, Uuid::new_v4(), &nonce, &ct)
+        .await
+        .unwrap_err();
+    assert!(matches!(err_phone, SupabaseError::Conflict("TOO_MANY_REQUESTS")));
+
+    let err_desktop = client
+        .send_phone_drop_from_desktop("tok", user_id, ch, Uuid::new_v4(), &nonce, &ct)
+        .await
+        .unwrap_err();
+    assert!(matches!(err_desktop, SupabaseError::Conflict("TOO_MANY_REQUESTS")));
+
+    // 40 MiB cap on fresh channel
+    let ch2 = Uuid::new_v4();
+    let token2 = [0xA4u8; 32];
+    client
+        .upsert_phone_drop_channel("tok", user_id, ch2, &hash_write_token(&token2))
+        .await
+        .unwrap();
+    let chunk = vec![0x77u8; 4 * 1024 * 1024]; // 4 MiB each -> 10 = 40 MiB
+    for _ in 0..10 {
+        client
+            .submit_phone_drop(ch2, &token2, Uuid::new_v4(), &nonce, &chunk)
+            .await
+            .unwrap();
+    }
+    let err_bytes = client
+        .send_phone_drop_from_desktop("tok", user_id, ch2, Uuid::new_v4(), &nonce, &ct)
+        .await
+        .unwrap_err();
+    assert!(matches!(err_bytes, SupabaseError::Conflict("TOO_MANY_REQUESTS")));
+}
+
+#[tokio::test]
+async fn loopback_phone_unpair_revokes_channel_and_cascades_items() {
+    let client = SupabaseClient::new_local();
+    let user_id = Uuid::new_v4();
+    let ch = Uuid::new_v4();
+    let token = [0xA5u8; 32];
+    client
+        .upsert_phone_drop_channel("tok", user_id, ch, &hash_write_token(&token))
+        .await
+        .unwrap();
+    client
+        .submit_phone_drop(ch, &token, Uuid::new_v4(), &[1u8; 12], &[2u8; 32])
+        .await
+        .unwrap();
+
+    let wrong = [0xFFu8; 32];
+    let err = client
+        .unpair_phone_drop_by_token(ch, &wrong)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SupabaseError::Forbidden(_)));
+
+    client.unpair_phone_drop_by_token(ch, &token).await.unwrap();
+    assert!(client
+        .get_phone_drop_channel("tok", user_id)
+        .await
+        .unwrap()
+        .is_none());
+    let err_list = client
+        .list_phone_drop_items_for_phone(ch, &token, &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(err_list, SupabaseError::Forbidden(_)));
+}
+
 fn make_test_session(user_id: Uuid, is_locked: bool) -> DpapiProtectedSession {
     DpapiProtectedSession {
         user_id,
