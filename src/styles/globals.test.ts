@@ -57,4 +57,32 @@ describe("globals.css Batch 1 design-system contract", () => {
   it("scopes base cursor and select option rules inside @layer base so @layer utilities wins", () => {
     expect(css).toMatch(/@layer\s+base\s*\{[\s\S]*button:not\(:disabled\)[\s\S]*select\s+option[\s\S]*\}/);
   });
+
+  it("defines Alabaster & Ink light theme tokens and Obsidian Stone dark theme tokens", () => {
+    const lightBlock = css.match(/:root\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    expect(lightBlock).toContain("--bg-canvas: #F3F1EC;");
+    expect(lightBlock).toContain("--bg-surface: #FFFFFF;");
+    expect(lightBlock).toContain("--bg-bubble: #1A2E28;");
+    expect(lightBlock).toContain("--accent-primary: #1A2E28;");
+    expect(lightBlock).toContain("--seal-accent: #8E6E43;");
+    expect(lightBlock).toContain("--shadow-sheet:");
+
+    const darkBlock = css.match(/\.dark\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    expect(darkBlock).toContain("--bg-canvas: #101211;");
+    expect(darkBlock).toContain("--bg-surface: #161918;");
+    expect(darkBlock).toContain("--bg-bubble: #1F3D34;");
+    expect(darkBlock).toContain("--seal-accent: #D4B483;");
+    expect(darkBlock).toContain("--shadow-sheet:");
+  });
+
+  it("uses Windows-native Segoe UI Variable font stack without unbundled Inter/Geist", () => {
+    expect(css).toMatch(/font-family:\s*"Segoe UI Variable Text"/);
+    expect(css).not.toContain('"Inter"');
+    expect(css).not.toContain('"Geist"');
+  });
+
+  it("defines .ui-btn-sm in @layer components with 1.75rem min-height", () => {
+    const componentsLayer = css.match(/@layer\s+components\s*\{[\s\S]*\}/)?.[0] ?? "";
+    expect(componentsLayer).toMatch(/\.ui-btn-sm\s*\{[^}]*min-height:\s*1\.75rem;/s);
+  });
 });
