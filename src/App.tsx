@@ -1001,10 +1001,10 @@ export function App() {
     async (contactId: string) => {
       const conv = await tauriClient.conversationStartDirect(contactId);
       await refreshContactsAndConversations();
-      setSelectedConversationId(conv.id);
+      handleSelectConversation(conv.id);
       setSidebarTab("conversations");
     },
-    [refreshContactsAndConversations]
+    [refreshContactsAndConversations, handleSelectConversation]
   );
 
   const handleOpenCreateGroup = useCallback(() => setActiveModal("group_create"), []);
@@ -1509,10 +1509,10 @@ export function App() {
         scrollToMessage(mid);
       } else {
         scheduleJumpToMessage(cid, mid);
-        setSelectedConversationId(cid);
+        handleSelectConversation(cid);
       }
     },
-    [scrollToMessage, scheduleJumpToMessage]
+    [scrollToMessage, scheduleJumpToMessage, handleSelectConversation]
   );
 
   const handleRemoveBookmark = useCallback((cid: string, mid: string) => {

@@ -991,10 +991,10 @@ export const Sidebar = memo(function Sidebar({
                 aria-current={
                   selectedConversationId === PHONE_DROP_CONVERSATION_ID ? "true" : undefined
                 }
-                className={`ui-focus-ring-inset w-full text-left px-2.5 py-2 rounded-xl flex items-center gap-2.5 transition-colors ${
+                className={`ui-focus-ring-inset w-full text-left px-2.5 py-2 rounded-xl border flex items-center gap-2.5 transition-colors ${
                   selectedConversationId === PHONE_DROP_CONVERSATION_ID
-                    ? "bg-[var(--accent-primary)]/15 text-[var(--text-primary)]"
-                    : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                    ? "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    : "border-transparent hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                 }`}
               >
                 <div className="relative shrink-0">

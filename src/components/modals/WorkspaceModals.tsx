@@ -86,7 +86,7 @@ export interface WorkspaceModalsProps {
   activeConversation: ConversationDto | null;
   conversations: ConversationDto[];
   setConversations: Setter<ConversationDto[]>;
-  setSelectedConversationId: Setter<string | null>;
+  setSelectedConversationId?: Setter<string | null>;
   selectedConversationIdRef: MutableRefObject<string | null>;
   handleLeaveGroup: GroupProps["onLeaveGroup"];
   nicknameTarget: NicknameTarget | null;
@@ -116,7 +116,7 @@ export function WorkspaceModals({
   use24Hour, setUse24Hour, sendShortcut, setSendShortcut, appZoom, setAppZoom, desktopPreferences, handleUpdateDesktopPreferences,
   contactRequests, handleUnblockUser, handleCheckUpdate, handleInstallUpdate, handleSignOut,
   quickReactionEmojis, setQuickSendEmojis, setQuickReactionEmojis, contacts, activeConversation,
-  conversations, setConversations, setSelectedConversationId, selectedConversationIdRef,
+  conversations, setConversations, selectedConversationIdRef,
   handleLeaveGroup, nicknameTarget, setNicknameTarget, forwardingMessageIds, setForwardingMessageIds,
   refreshContactsAndConversations, pinnedConversationIds, handleSelectConversation,
   handleOpenNoteToSelf, scrollToMessage, scheduleJumpToMessage, setMessages, handleMessageCommitted,
@@ -174,7 +174,7 @@ export function WorkspaceModals({
               topic
             );
             setConversations((prev) => mergeConversationUpdate(prev, created));
-            setSelectedConversationId(created.id);
+            handleSelectConversation(created.id);
           }}
           onRenameGroup={async (cid, name) => {
             const updated = await tauriClient.conversationRenameGroup(cid, name);

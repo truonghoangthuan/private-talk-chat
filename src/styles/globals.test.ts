@@ -64,7 +64,8 @@ describe("globals.css Batch 1 design-system contract", () => {
     expect(lightBlock).toContain("--bg-surface: #FFFFFF;");
     expect(lightBlock).toContain("--bg-bubble: #1A2E28;");
     expect(lightBlock).toContain("--accent-primary: #1A2E28;");
-    expect(lightBlock).toContain("--seal-accent: #8E6E43;");
+    expect(lightBlock).toContain("--seal-accent: #7A5C35;");
+    expect(lightBlock).toContain("--status-warning-text: #A14705;");
     expect(lightBlock).toContain("--shadow-sheet:");
 
     const darkBlock = css.match(/\.dark\s*\{[\s\S]*?\}/)?.[0] ?? "";

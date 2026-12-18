@@ -6,7 +6,8 @@ import type { ConversationDto } from "../../lib/types";
 
 describe("AppShell responsive layout", () => {
   it("clamps sidebar width so stage retains at least 320px while respecting MIN_SIDEBAR_WIDTH", () => {
-    expect(computeEffectiveSidebarWidth(480, 640)).toBe(320);
+    expect(computeEffectiveSidebarWidth(480, 720)).toBe(348);
+    expect(computeEffectiveSidebarWidth(480, 1240, 558)).toBe(362);
     expect(computeEffectiveSidebarWidth(280, 440)).toBe(220);
     expect(computeEffectiveSidebarWidth(280, 1280)).toBe(280);
   });

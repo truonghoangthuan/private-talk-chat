@@ -160,6 +160,7 @@ export function MessageComposer({
   const sendShortcut = sendShortcutProp ?? loadComposerSendShortcutPreference();
   const [showMoreActions, setShowMoreActions] = useState(false);
   const moreActionsRef = useRef<HTMLDivElement>(null);
+  const moreActionsButtonRef = useRef<HTMLButtonElement | null>(null);
   const [mentionState, setMentionState] = useState<{ query: string; start: number } | null>(
     null
   );
@@ -212,6 +213,14 @@ export function MessageComposer({
   const stagedAttachmentsRef = useRef<StagedAttachmentItem[]>([]);
   stagedAttachmentsRef.current = stagedAttachments;
 
+  useEscapeLayer({
+    active: showMoreActions,
+    onEscape: () => {
+      setShowMoreActions(false);
+      moreActionsButtonRef.current?.focus();
+    },
+  });
+
   useEffect(() => {
     if (!showMoreActions) return;
     const handlePointerDown = (e: MouseEvent) => {
@@ -219,16 +228,14 @@ export function MessageComposer({
         setShowMoreActions(false);
       }
     };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShowMoreActions(false);
-      }
+    const handleWindowBlur = () => {
+      setShowMoreActions(false);
     };
     document.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKey);
+    window.addEventListener("blur", handleWindowBlur);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKey);
+      window.removeEventListener("blur", handleWindowBlur);
     };
   }, [showMoreActions]);
 
@@ -1097,6 +1104,7 @@ export function MessageComposer({
       >
         <div ref={moreActionsRef} className="relative shrink-0 @md:hidden">
           <button
+            ref={moreActionsButtonRef}
             type="button"
             onClick={() => setShowMoreActions((v) => !v)}
             className={`ui-icon-btn min-w-8 min-h-9 @md:hidden ${
@@ -1114,6 +1122,7 @@ export function MessageComposer({
             <div className="absolute bottom-full left-0 mb-2 z-20 min-w-44 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-elevated)]">
               <button
                 type="button"
+                aria-pressed={showFormattingToolbar}
                 onClick={() => {
                   setShowFormattingToolbar((v) => {
                     const next = !v;
@@ -1121,6 +1130,7 @@ export function MessageComposer({
                     return next;
                   });
                   setShowMoreActions(false);
+                  textareaRef.current?.focus();
                 }}
                 className="ui-focus-ring-inset w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
