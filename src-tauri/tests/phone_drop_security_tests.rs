@@ -7,8 +7,12 @@ use private_talk_lib::commands::phone_drop::{
     PhoneDropReceivedDto,
 };
 use private_talk_lib::commands::AppState;
+use aes_gcm::{
+    aead::{Aead, KeyInit, Payload},
+    Aes256Gcm, Nonce,
+};
 use private_talk_lib::crypto::phone_drop::{
-    decrypt_phone_drop, encrypt_phone_drop, hash_write_token, PhoneDropPayload,
+    decrypt_phone_drop, encrypt_phone_drop, hash_write_token, PhoneDropPayload, PhoneDropSender,
 };
 use private_talk_lib::platform::dpapi::{
     load_phone_drop_pairing, AvailabilityStatus, DpapiProtectedSession,
@@ -23,10 +27,18 @@ fn roundtrips_text_and_png_image() {
     let key = [0x42u8; 32];
     let cid = Uuid::new_v4();
     let iid = Uuid::new_v4();
-    let (nonce, ct) =
-        encrypt_phone_drop(&key, cid, iid, &PhoneDropPayload::Text("hello".into())).unwrap();
-    let out = decrypt_phone_drop(&key, cid, iid, &nonce, &ct).unwrap();
-    assert!(matches!(out, PhoneDropPayload::Text(s) if s == "hello"));
+    for sender in [PhoneDropSender::Phone, PhoneDropSender::Desktop] {
+        let (nonce, ct) = encrypt_phone_drop(
+            &key,
+            cid,
+            iid,
+            sender,
+            &PhoneDropPayload::Text("hello".into()),
+        )
+        .unwrap();
+        let out = decrypt_phone_drop(&key, cid, iid, sender, &nonce, &ct).unwrap();
+        assert!(matches!(out, PhoneDropPayload::Text(s) if s == "hello"));
+    }
 
     let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
     let img = PhoneDropPayload::Image {
@@ -34,8 +46,10 @@ fn roundtrips_text_and_png_image() {
         mime_type: "image/png".into(),
         bytes: Zeroizing::new(png_bytes.clone()),
     };
-    let (n2, ct2) = encrypt_phone_drop(&key, cid, iid, &img).unwrap();
-    let out2 = decrypt_phone_drop(&key, cid, iid, &n2, &ct2).unwrap();
+    let (n2, ct2) =
+        encrypt_phone_drop(&key, cid, iid, PhoneDropSender::Desktop, &img).unwrap();
+    let out2 =
+        decrypt_phone_drop(&key, cid, iid, PhoneDropSender::Desktop, &n2, &ct2).unwrap();
     assert!(
         matches!(out2, PhoneDropPayload::Image { mime_type, bytes, .. } if mime_type == "image/png" && *bytes == png_bytes)
     );
@@ -46,12 +60,38 @@ fn rejects_cross_channel_aad_replay_and_tampered_ciphertext() {
     let key = [0x11u8; 32];
     let cid = Uuid::new_v4();
     let iid = Uuid::new_v4();
-    let (nonce, mut ct) =
-        encrypt_phone_drop(&key, cid, iid, &PhoneDropPayload::Text("secret".into())).unwrap();
-    assert!(decrypt_phone_drop(&key, Uuid::new_v4(), iid, &nonce, &ct).is_err());
-    assert!(decrypt_phone_drop(&key, cid, Uuid::new_v4(), &nonce, &ct).is_err());
+    let (nonce, mut ct) = encrypt_phone_drop(
+        &key,
+        cid,
+        iid,
+        PhoneDropSender::Phone,
+        &PhoneDropPayload::Text("secret".into()),
+    )
+    .unwrap();
+    assert!(decrypt_phone_drop(&key, Uuid::new_v4(), iid, PhoneDropSender::Phone, &nonce, &ct).is_err());
+    assert!(decrypt_phone_drop(&key, cid, Uuid::new_v4(), PhoneDropSender::Phone, &nonce, &ct).is_err());
+    // Direction-spoofing rejection
+    assert!(decrypt_phone_drop(&key, cid, iid, PhoneDropSender::Desktop, &nonce, &ct).is_err());
+
+    // Legacy v1 AAD must be rejected (no v1 downgrade)
+    let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+    let v1_aad = format!("phone-drop-v1:{cid}:{iid}").into_bytes();
+    let mut v1_msg = Vec::from((br#"{"kind":"text","text":"hi"}"#.len() as u32).to_be_bytes());
+    v1_msg.extend_from_slice(br#"{"kind":"text","text":"hi"}"#);
+    let v1_nonce = [0x33u8; 12];
+    let v1_ct = cipher
+        .encrypt(
+            Nonce::from_slice(&v1_nonce),
+            Payload {
+                msg: &v1_msg,
+                aad: &v1_aad,
+            },
+        )
+        .unwrap();
+    assert!(decrypt_phone_drop(&key, cid, iid, PhoneDropSender::Phone, &v1_nonce, &v1_ct).is_err());
+
     ct[0] ^= 0xFF;
-    assert!(decrypt_phone_drop(&key, cid, iid, &nonce, &ct).is_err());
+    assert!(decrypt_phone_drop(&key, cid, iid, PhoneDropSender::Phone, &nonce, &ct).is_err());
 }
 
 #[test]
@@ -64,8 +104,26 @@ fn rejects_spoofed_image_mime_magic_bytes() {
         mime_type: "image/png".into(),
         bytes: Zeroizing::new(b"<svg onload=alert(1)>".to_vec()),
     };
-    let (nonce, ct) = encrypt_phone_drop(&key, cid, iid, &fake_png).unwrap();
-    assert!(decrypt_phone_drop(&key, cid, iid, &nonce, &ct).is_err());
+    assert!(encrypt_phone_drop(&key, cid, iid, PhoneDropSender::Desktop, &fake_png).is_err());
+
+    // Manually construct an encrypted payload with spoofed PNG magic bytes
+    let meta = br#"{"kind":"image","file_name":"evil.png","mime_type":"image/png"}"#;
+    let mut frame = Vec::from((meta.len() as u32).to_be_bytes());
+    frame.extend_from_slice(meta);
+    frame.extend_from_slice(b"<svg onload=alert(1)>");
+    let nonce = [0x44u8; 12];
+    let aad = format!("phone-drop-v2:{cid}:{iid}:phone").into_bytes();
+    let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+    let ct = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &frame,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    assert!(decrypt_phone_drop(&key, cid, iid, PhoneDropSender::Phone, &nonce, &ct).is_err());
 }
 
 #[tokio::test]
@@ -212,6 +270,7 @@ async fn poll_fails_closed_when_locked_then_stages_image_in_ram_and_deletes_on_u
         &key,
         channel_id,
         item_id,
+        PhoneDropSender::Phone,
         &PhoneDropPayload::Image {
             file_name: "phone.png".into(),
             mime_type: "image/png".into(),
@@ -289,6 +348,7 @@ async fn concurrent_phone_drop_poll_delivers_once_without_orphaned_cache() {
         &key,
         channel_id,
         item_id,
+        PhoneDropSender::Phone,
         &PhoneDropPayload::Image {
             file_name: "concurrent.png".into(),
             mime_type: "image/png".into(),

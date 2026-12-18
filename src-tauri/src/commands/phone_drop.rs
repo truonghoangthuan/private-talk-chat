@@ -9,7 +9,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::commands::{AppError, AppState};
-use crate::crypto::phone_drop::{decrypt_phone_drop, hash_write_token, PhoneDropPayload};
+use crate::crypto::phone_drop::{decrypt_phone_drop, hash_write_token, PhoneDropPayload, PhoneDropSender};
 use crate::platform::clipboard::copy_image_bytes;
 use crate::platform::dpapi::PersistedPhoneDropPairing;
 use crate::state::media_cache::StagedPasteEntry;
@@ -225,6 +225,7 @@ pub async fn process_phone_drop_item_core(
         &pairing.key,
         pairing.channel_id,
         item.id,
+        PhoneDropSender::Phone,
         &item.nonce,
         &item.ciphertext,
     )
