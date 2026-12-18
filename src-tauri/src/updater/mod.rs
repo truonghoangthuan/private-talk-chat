@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use crate::commands::AppError;
 
 pub const DEFAULT_UPDATE_FEED_URL: &str =
-    "https://github.com/truonghoangthuan/private-talk-chat/releases/latest/download/latest.json";
+    "https://github.com/truonghoangthuan/zahoo/releases/latest/download/latest.json";
 pub const OFFICIAL_RELEASE_URL_PREFIX: &str =
-    "https://github.com/truonghoangthuan/private-talk-chat/releases/download/";
+    "https://github.com/truonghoangthuan/zahoo/releases/download/";
 
 /// Compile-time embedded 32-byte Ed25519 public key (hex or base64 via `PRIVATE_TALK_UPDATER_PUBKEY`).
 const COMPILE_TIME_PUBKEY: Option<&str> = option_env!("PRIVATE_TALK_UPDATER_PUBKEY");

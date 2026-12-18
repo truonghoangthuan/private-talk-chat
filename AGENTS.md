@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in `private-talk-chat`.
+Guidance for coding agents working in `zahoo`.
 
 ## Authority & Spec Hierarchy
 

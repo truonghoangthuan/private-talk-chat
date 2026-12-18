@@ -72,7 +72,7 @@ fn sample_manifest(seed: &[u8; 32], version: &str, bytes: &[u8]) -> ReleaseManif
         version,
         Utc::now(),
         "Security and auto-update release",
-        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/truonghoangthuan/zahoo/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
         "PrivateTalk_0.2.0_x64-setup.exe",
         bytes,
     )
@@ -311,7 +311,7 @@ async fn t010_manifest_signing_roundtrip_and_key_mismatch_fail_closed() {
         "v0.2.0",
         Utc::now(),
         "Signed release",
-        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/truonghoangthuan/zahoo/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
         "PrivateTalk_0.2.0_x64-setup.exe",
         &installer,
     )
@@ -600,7 +600,7 @@ async fn v2_manifest_rejects_tampered_url_filename_notes_and_off_origin_urls() {
     // 1. Tampering with installer_url (even within official origin) fails signature check
     let mut tampered_url = sample_manifest(&seed, "0.2.0", &installer);
     tampered_url.installer_url =
-        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/Other.exe"
+        "https://github.com/truonghoangthuan/zahoo/releases/download/v0.2.0/Other.exe"
             .to_string();
     let mgr1 = UpdaterManager::new(
         test_config(dir.path().join("v2_url"), pubkey, "https://github.com/test/latest.json"),
@@ -650,9 +650,9 @@ async fn v2_manifest_rejects_tampered_url_filename_notes_and_off_origin_urls() {
     // 4. Off-origin HTTPS URLs, userinfo (@), and .. traversal fail manifest validation even if signed
     for bad_origin in [
         "https://evil.example.com/PrivateTalk_0.2.0_x64-setup.exe",
-        "https://github.com/other-org/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
-        "https://user@github.com/truonghoangthuan/private-talk-chat/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
-        "https://github.com/truonghoangthuan/private-talk-chat/releases/download/../PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/other-org/zahoo/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://user@github.com/truonghoangthuan/zahoo/releases/download/v0.2.0/PrivateTalk_0.2.0_x64-setup.exe",
+        "https://github.com/truonghoangthuan/zahoo/releases/download/../PrivateTalk_0.2.0_x64-setup.exe",
     ] {
         assert!(
             build_signed_manifest(
