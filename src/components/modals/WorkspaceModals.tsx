@@ -105,6 +105,8 @@ export interface WorkspaceModalsProps {
   spoilerResetVersion: number;
   phoneDropStatus?: PhoneDropStatusDto;
   setPhoneDropStatus?: Setter<PhoneDropStatusDto>;
+  onPhoneDropPairCreated?: () => void;
+  onPhoneDropUnpaired?: () => void;
 }
 
 export function WorkspaceModals({
@@ -117,7 +119,7 @@ export function WorkspaceModals({
   refreshContactsAndConversations, pinnedConversationIds, handleSelectConversation,
   handleOpenNoteToSelf, scrollToMessage, scheduleJumpToMessage, setMessages, handleMessageCommitted,
   lightboxMessageId, setLightboxMessageId, galleryItems, spoilerResetVersion,
-  phoneDropStatus, setPhoneDropStatus,
+  phoneDropStatus, setPhoneDropStatus, onPhoneDropPairCreated, onPhoneDropUnpaired,
 }: WorkspaceModalsProps) {
   return (
       <Suspense fallback={null}>
@@ -289,6 +291,7 @@ export function WorkspaceModals({
               drop_base_url: dropBaseUrl.trim(),
               created_at: created.created_at,
             });
+            onPhoneDropPairCreated?.();
             return created;
           }}
           onUnpair={async () => {
@@ -299,6 +302,7 @@ export function WorkspaceModals({
               drop_base_url: null,
               created_at: null,
             });
+            onPhoneDropUnpaired?.();
           }}
           onClose={() => setActiveModal(null)}
         />

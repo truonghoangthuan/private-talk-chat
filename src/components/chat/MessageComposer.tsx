@@ -97,18 +97,6 @@ interface MessageComposerProps {
   unlocked?: boolean;
   hasOpenModal?: boolean;
   searchOpen?: boolean;
-  externalPhoneDrop?:
-    | { seq: number; kind: "text"; text: string }
-    | {
-        seq: number;
-        kind: "image";
-        paste_id: string;
-        file_name: string;
-        mime_type: string;
-        byte_size: number;
-      }
-    | null;
-  onConsumePhoneDrop?: () => void;
 }
 
 export async function stagePastedImageViaIpc(
@@ -152,8 +140,6 @@ export function MessageComposer({
   unlocked = true,
   hasOpenModal = false,
   searchOpen = false,
-  externalPhoneDrop = null,
-  onConsumePhoneDrop,
 }: MessageComposerProps) {
   const [text, setText] = useState(initialText);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachmentItem[]>([]);
@@ -221,40 +207,6 @@ export function MessageComposer({
 
   const stagedAttachmentsRef = useRef<StagedAttachmentItem[]>([]);
   stagedAttachmentsRef.current = stagedAttachments;
-
-  const lastPhoneDropSeqRef = useRef<number>(0);
-  useEffect(() => {
-    if (!externalPhoneDrop || externalPhoneDrop.seq === lastPhoneDropSeqRef.current) return;
-    lastPhoneDropSeqRef.current = externalPhoneDrop.seq;
-    if (externalPhoneDrop.kind === "text") {
-      setText((prev) => {
-        const next = prev ? `${prev}\n${externalPhoneDrop.text}` : externalPhoneDrop.text;
-        latestTextRef.current = next;
-        scheduleDraftSync(next);
-        return next;
-      });
-      textareaRef.current?.focus();
-    } else {
-      setStagedAttachments((prev) => {
-        if (prev.length >= MAX_STAGED_ATTACHMENTS) return prev;
-        return [
-          ...prev,
-          {
-            id: `phone-drop-${externalPhoneDrop.paste_id}`,
-            source: "pasted",
-            pastedBlobId: externalPhoneDrop.paste_id,
-            fileName: externalPhoneDrop.file_name,
-            mimeType: externalPhoneDrop.mime_type,
-            sizeBytes: externalPhoneDrop.byte_size,
-            kind: "image",
-            previewUrl: null,
-            isExecutable: false,
-          },
-        ];
-      });
-    }
-    onConsumePhoneDrop?.();
-  }, [externalPhoneDrop, onConsumePhoneDrop, scheduleDraftSync]);
 
   useEffect(() => {
     mountedRef.current = true;

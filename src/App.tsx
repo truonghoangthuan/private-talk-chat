@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Download, Loader2, Smartphone, Wifi, WifiOff, X } from "lucide-react";
+import { Download, Loader2, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { AppShell } from "./components/layout/AppShell";
 import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
@@ -11,6 +11,15 @@ import { PinnedMessageBanner } from "./components/chat/PinnedMessageBanner";
 import { MessageTimeline } from "./components/chat/MessageTimeline";
 import { TypingIndicator } from "./components/chat/TypingIndicator";
 import { MessageComposer } from "./components/chat/MessageComposer";
+import { PhoneDropConversationView } from "./components/chat/PhoneDropConversationView";
+import {
+  buildPhoneDropSidebarPreview,
+  countUnreadPhoneDropItems,
+  filterActivePhoneDropItems,
+  getPhoneDropLastReadAt,
+  setPhoneDropLastReadAt,
+} from "./lib/phone-drop";
+import { PHONE_DROP_CONVERSATION_ID, type PhoneDropItemDto } from "./lib/types";
 import { playNotificationChime } from "./lib/sound";
 import { applyHydratedSessionRestore } from "./lib/window-focus";
 
@@ -178,22 +187,8 @@ export function App() {
     drop_base_url: null,
     created_at: null,
   });
-  const [phoneDropQueue, setPhoneDropQueue] = useState<
-    import("./lib/types").PhoneDropReceivedEvent[]
-  >([]);
-  const [externalPhoneDrop, setExternalPhoneDrop] = useState<
-    | { seq: number; kind: "text"; text: string }
-    | {
-        seq: number;
-        kind: "image";
-        paste_id: string;
-        file_name: string;
-        mime_type: string;
-        byte_size: number;
-      }
-    | null
-  >(null);
-  const phoneDropSeqRef = useRef(0);
+  const [phoneDropItems, setPhoneDropItems] = useState<PhoneDropItemDto[]>([]);
+  const [phoneDropLastReadAt, setPhoneDropLastReadAtState] = useState<string | null>(null);
   const [forwardingMessageIds, setForwardingMessageIds] = useState<string[] | null>(null);
   const [lightboxMessageId, setLightboxMessageId] = useState<string | null>(null);
   const [hydratedSharedMedia, setHydratedSharedMedia] = useState<SharedMediaItemDto[]>([]);
@@ -717,8 +712,14 @@ export function App() {
       saveManuallyUnreadConversationIds(user.id, []);
       return [];
     });
+    const latestTs =
+      phoneDropItems.length > 0
+        ? phoneDropItems[phoneDropItems.length - 1].created_at
+        : new Date().toISOString();
+    setPhoneDropLastReadAt(user.id, latestTs);
+    setPhoneDropLastReadAtState(latestTs);
     await refreshContactsAndConversations();
-  }, [user, refreshContactsAndConversations]);
+  }, [user, phoneDropItems, refreshContactsAndConversations]);
 
   useEffect(() => {
     void tauriClient.windowSetTheme(darkMode).catch(() => {});
@@ -1332,54 +1333,138 @@ export function App() {
   const handleToggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
   const handleOpenShortcuts = useCallback(() => setActiveModal("shortcuts"), []);
   const handleOpenProfile = useCallback(() => setActiveModal("profile"), []);
-  const handleOpenPhoneDrop = useCallback(() => setActiveModal("phone_drop"), []);
+  const handleOpenPhoneDrop = useCallback(
+    () => setSelectedConversationId(PHONE_DROP_CONVERSATION_ID),
+    [setSelectedConversationId]
+  );
+
+  const refreshPhoneDropItems = useCallback(async () => {
+    try {
+      const items = await tauriClient.phoneDropListItems();
+      setPhoneDropItems(filterActivePhoneDropItems(items));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("NOT_PAIRED")) {
+        setPhoneDropStatus({
+          paired: false,
+          channel_id: null,
+          drop_base_url: null,
+          created_at: null,
+        });
+        setPhoneDropItems([]);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    setExternalPhoneDrop(null);
-  }, [selectedConversationId]);
+    if (!user?.id) {
+      setPhoneDropLastReadAtState(null);
+      return;
+    }
+    setPhoneDropLastReadAtState(getPhoneDropLastReadAt(user.id));
+  }, [user?.id]);
 
   useEffect(() => {
     if (!user || lockedSession) {
-      setPhoneDropQueue([]);
-      setExternalPhoneDrop(null);
+      setPhoneDropItems([]);
       return;
     }
     let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    const enqueueUnique = (incoming: import("./lib/types").PhoneDropReceivedEvent[]) => {
-      if (incoming.length === 0) return;
-      setPhoneDropQueue((prev) => {
-        const seen = new Set(prev.map((x) => x.id));
-        const fresh = incoming.filter((x) => !seen.has(x.id));
-        return fresh.length > 0 ? [...prev, ...fresh] : prev;
-      });
-    };
+    const unlisteners: Array<() => void> = [];
+
     void tauriClient
       .phoneDropStatus()
       .then((st) => {
-        if (!cancelled) setPhoneDropStatus(st);
+        if (cancelled) return;
+        setPhoneDropStatus(st);
+        if (st.paired) {
+          void refreshPhoneDropItems();
+        } else {
+          setPhoneDropItems([]);
+        }
       })
       .catch(() => {});
-    void tauriClient
-      .phoneDropPoll()
-      .then((items) => {
-        if (!cancelled) enqueueUnique(items);
+
+    void Promise.all([
+      tauriClient.onPhoneDropItemAdded((item) => {
+        if (cancelled) return;
+        setPhoneDropItems((prev) => {
+          const filtered = filterActivePhoneDropItems(prev);
+          if (filtered.some((x) => x.id === item.id)) return filtered;
+          return [...filtered, item].sort((a, b) =>
+            a.created_at.localeCompare(b.created_at)
+          );
+        });
+      }),
+      tauriClient.onPhoneDropItemDeleted(({ id }) => {
+        if (cancelled) return;
+        setPhoneDropItems((prev) => prev.filter((x) => x.id !== id));
+      }),
+      tauriClient.onPhoneDropUnpaired(() => {
+        if (cancelled) return;
+        setPhoneDropStatus({
+          paired: false,
+          channel_id: null,
+          drop_base_url: null,
+          created_at: null,
+        });
+        setPhoneDropItems([]);
+      }),
+      tauriClient.onPhoneDropSyncNeeded(() => {
+        if (cancelled) return;
+        void tauriClient
+          .phoneDropStatus()
+          .then((st) => {
+            if (cancelled) return;
+            setPhoneDropStatus(st);
+            if (st.paired) void refreshPhoneDropItems();
+            else setPhoneDropItems([]);
+          })
+          .catch(() => {});
+      }),
+    ])
+      .then((fns) => {
+        if (cancelled) {
+          fns.forEach((fn) => fn());
+        } else {
+          unlisteners.push(...fns);
+        }
       })
       .catch(() => {});
-    void tauriClient
-      .onPhoneDropReceived((evt) => {
-        if (!cancelled) enqueueUnique([evt]);
-      })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
+
+    const sweepTimer = window.setInterval(() => {
+      setPhoneDropItems((prev) => filterActivePhoneDropItems(prev));
+    }, 60_000);
+
     return () => {
       cancelled = true;
-      unlisten?.();
+      window.clearInterval(sweepTimer);
+      unlisteners.forEach((fn) => fn());
     };
-  }, [user?.id, lockedSession]);
+  }, [user?.id, lockedSession, refreshPhoneDropItems]);
+
+  useEffect(() => {
+    if (!user?.id || selectedConversationId !== PHONE_DROP_CONVERSATION_ID) return;
+    const latestTs =
+      phoneDropItems.length > 0
+        ? phoneDropItems[phoneDropItems.length - 1].created_at
+        : new Date().toISOString();
+    if (!phoneDropLastReadAt || latestTs > phoneDropLastReadAt) {
+      setPhoneDropLastReadAt(user.id, latestTs);
+      setPhoneDropLastReadAtState(latestTs);
+    }
+  }, [user?.id, selectedConversationId, phoneDropItems, phoneDropLastReadAt]);
+
+  const phoneDropUnreadCount = useMemo(
+    () => countUnreadPhoneDropItems(phoneDropItems, phoneDropLastReadAt),
+    [phoneDropItems, phoneDropLastReadAt]
+  );
+  const latestPhoneDropItem =
+    phoneDropItems.length > 0 ? phoneDropItems[phoneDropItems.length - 1] : null;
+  const phoneDropPreview = useMemo(
+    () => buildPhoneDropSidebarPreview(phoneDropStatus.paired, latestPhoneDropItem),
+    [phoneDropStatus.paired, latestPhoneDropItem]
+  );
 
   const statusDockNode = useMemo(
     () =>
@@ -1706,100 +1791,6 @@ export function App() {
           }
           aria-hidden={!isWindowFocused}
         >
-        {phoneDropQueue.length > 0 && (() => {
-          const item = phoneDropQueue[0];
-          const dismiss = () => setPhoneDropQueue((prev) => prev.slice(1));
-          return (
-            <div className="shrink-0 flex items-center justify-between gap-3 px-3 py-2 bg-[var(--bg-surface-elevated)] border-b border-[var(--border-subtle)] text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <Smartphone className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
-                {item.kind === "text" ? (
-                  <span className="truncate text-[var(--text-primary)]">
-                    Phone Drop: {item.text}
-                  </span>
-                ) : (
-                  <span className="truncate text-[var(--text-primary)]">
-                    Phone Drop image: {item.file_name} ({Math.max(1, Math.round(item.byte_size / 1024))} KiB)
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {item.kind === "text" ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(item.text).catch(() => {});
-                        dismiss();
-                      }}
-                      className="ui-btn-secondary px-2 py-1 text-xs"
-                    >
-                      Copy
-                    </button>
-                    {activeConversation && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          phoneDropSeqRef.current += 1;
-                          setExternalPhoneDrop({
-                            seq: phoneDropSeqRef.current,
-                            kind: "text",
-                            text: item.text,
-                          });
-                          dismiss();
-                        }}
-                        className="ui-btn-primary px-2 py-1 text-xs"
-                      >
-                        Insert in Chat
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void tauriClient.phoneDropCopyStagedImage(item.paste_id).catch(() => {});
-                        dismiss();
-                      }}
-                      className="ui-btn-secondary px-2 py-1 text-xs"
-                    >
-                      Copy Image
-                    </button>
-                    {activeConversation && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          phoneDropSeqRef.current += 1;
-                          setExternalPhoneDrop({
-                            seq: phoneDropSeqRef.current,
-                            kind: "image",
-                            paste_id: item.paste_id,
-                            file_name: item.file_name,
-                            mime_type: item.mime_type,
-                            byte_size: item.byte_size,
-                          });
-                          dismiss();
-                        }}
-                        className="ui-btn-primary px-2 py-1 text-xs"
-                      >
-                        Attach to Chat
-                      </button>
-                    )}
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={dismiss}
-                  aria-label="Dismiss phone drop"
-                  className="ui-icon-btn-sm"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          );
-        })()}
         <AppShell
         sidebarCollapsed={sidebarCollapsed}
         sidebar={
@@ -1850,6 +1841,9 @@ export function App() {
             onPrewarmConversation={
               Boolean(user) && !lockedSession && isOnline ? prewarmConversation : undefined
             }
+            phoneDropPreview={phoneDropPreview}
+            phoneDropTimestamp={latestPhoneDropItem?.created_at ?? null}
+            phoneDropUnreadCount={phoneDropUnreadCount}
           />
         }
         inspector={
@@ -1988,7 +1982,40 @@ export function App() {
                 </div>
               </div>
             )}
-            {activeConversation ? (
+            {selectedConversationId === PHONE_DROP_CONVERSATION_ID ? (
+              <PhoneDropConversationView
+                status={phoneDropStatus}
+                items={phoneDropItems}
+                use24Hour={use24Hour}
+                onOpenPairingModal={() => setActiveModal("phone_drop")}
+                onSendText={async (text) => {
+                  const item = await tauriClient.phoneDropSendText(text);
+                  setPhoneDropItems((prev) =>
+                    prev.some((x) => x.id === item.id) ? prev : [...prev, item]
+                  );
+                }}
+                onSendImage={async (fileName, mimeType, bytesBase64) => {
+                  const item = await tauriClient.phoneDropSendImage(
+                    fileName,
+                    mimeType,
+                    bytesBase64
+                  );
+                  setPhoneDropItems((prev) =>
+                    prev.some((x) => x.id === item.id) ? prev : [...prev, item]
+                  );
+                }}
+                onCopyImage={async (itemId) => {
+                  await tauriClient.phoneDropCopyImage(itemId);
+                }}
+                onSaveImage={async (itemId) => {
+                  await tauriClient.phoneDropSaveImage(itemId);
+                }}
+                onDeleteItem={async (itemId) => {
+                  await tauriClient.phoneDropDeleteItem(itemId);
+                  setPhoneDropItems((prev) => prev.filter((x) => x.id !== itemId));
+                }}
+              />
+            ) : activeConversation ? (
               <>
                 <ChatHeader
                   conversation={activeConversation}
@@ -2131,8 +2158,6 @@ export function App() {
                   onCancelReply={handleCancelReply}
                   onSend={handleSendMessage}
                   onTypingChange={handleTypingChangeForActive}
-                  externalPhoneDrop={externalPhoneDrop}
-                  onConsumePhoneDrop={() => setExternalPhoneDrop(null)}
                 />
               </>
             ) : (
@@ -2202,6 +2227,12 @@ export function App() {
         spoilerResetVersion={spoilerResetVersion}
         phoneDropStatus={phoneDropStatus}
         setPhoneDropStatus={setPhoneDropStatus}
+        onPhoneDropPairCreated={() => {
+          void refreshPhoneDropItems();
+        }}
+        onPhoneDropUnpaired={() => {
+          setPhoneDropItems([]);
+        }}
       />
 
       {messageToasts.length > 0 && (

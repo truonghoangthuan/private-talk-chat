@@ -10,12 +10,15 @@ import {
   NotebookPen,
   PanelLeftClose,
   Search,
+  Smartphone,
+  Timer,
   UserMinus,
   UserPlus,
   X,
 } from "lucide-react";
-import type {
-  ContactDto,
+import {
+  PHONE_DROP_CONVERSATION_ID,
+  type ContactDto,
   ContactRequestResultDto,
   ContactRequestsOverviewDto,
   ConversationDto,
@@ -111,6 +114,9 @@ interface SidebarProps {
   }) => void;
   onCollapseSidebar?: () => void;
   onPrewarmConversation?: (conversationId: string) => void;
+  phoneDropPreview?: string;
+  phoneDropTimestamp?: string | null;
+  phoneDropUnreadCount?: number;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -160,6 +166,9 @@ export const Sidebar = memo(function Sidebar({
   onEditNickname,
   onCollapseSidebar,
   onPrewarmConversation,
+  phoneDropPreview = "Pair phone to start",
+  phoneDropTimestamp = null,
+  phoneDropUnreadCount = 0,
 }: SidebarProps) {
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -313,9 +322,16 @@ export const Sidebar = memo(function Sidebar({
     () =>
       conversations.filter(
         (c) => !archivedSet.has(c.id) && isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
-      ).length,
-    [conversations, archivedSet, manuallyUnreadConversationIds]
+      ).length + (phoneDropUnreadCount > 0 ? 1 : 0),
+    [conversations, archivedSet, manuallyUnreadConversationIds, phoneDropUnreadCount]
   );
+  const showPhoneDropRow = useMemo(() => {
+    const matchesFilter =
+      convFilter === "all" || (convFilter === "unread" && phoneDropUnreadCount > 0);
+    if (!matchesFilter) return false;
+    const q = conversationQuery.trim().toLowerCase();
+    return q.length === 0 || "phone drop".includes(q);
+  }, [convFilter, phoneDropUnreadCount, conversationQuery]);
   const archivedCount = useMemo(
     () => conversations.filter((c) => archivedSet.has(c.id)).length,
     [conversations, archivedSet]
@@ -984,15 +1000,62 @@ export const Sidebar = memo(function Sidebar({
               </button>
             )}
           </div>
-          {conversations.length === 0 ? (
+          {showPhoneDropRow && (
+            <div className="relative group">
+              <button
+                type="button"
+                onClick={() => onSelectConversation(PHONE_DROP_CONVERSATION_ID)}
+                aria-current={
+                  selectedConversationId === PHONE_DROP_CONVERSATION_ID ? "true" : undefined
+                }
+                className={`ui-focus-ring-inset w-full text-left px-2.5 py-2 rounded-xl flex items-center gap-2.5 transition-colors ${
+                  selectedConversationId === PHONE_DROP_CONVERSATION_ID
+                    ? "bg-[var(--accent-primary)]/15 text-[var(--text-primary)]"
+                    : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                }`}
+              >
+                <div className="relative shrink-0">
+                  <div className="w-9 h-9 rounded-full bg-[var(--accent-primary)]/20 text-[var(--accent-text)] flex items-center justify-center">
+                    <Smartphone className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 min-w-0">
+                      <span className="text-[0.84375rem] leading-5 font-semibold truncate">
+                        Phone Drop
+                      </span>
+                      <Timer className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                    </span>
+                    {phoneDropTimestamp && (
+                      <span className="text-[11px] text-[var(--text-muted)] shrink-0 tabular-nums">
+                        {formatSidebarTimestamp(phoneDropTimestamp, new Date(), use24Hour)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mt-0.5">
+                    <span className="text-xs text-[var(--text-muted)] truncate">
+                      {phoneDropPreview}
+                    </span>
+                    {phoneDropUnreadCount > 0 && (
+                      <span className="shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full bg-[var(--accent-primary)] text-white text-[10px] font-semibold inline-flex items-center justify-center tabular-nums">
+                        {phoneDropUnreadCount > 99 ? "99+" : phoneDropUnreadCount}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+            </div>
+          )}
+          {conversations.length === 0 && !showPhoneDropRow ? (
             <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
               No conversations yet. Select a contact or create a group.
             </div>
-          ) : filteredConversations.length === 0 ? (
+          ) : filteredConversations.length === 0 && !showPhoneDropRow ? (
             <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
               No conversations match "{conversationQuery.trim()}".
             </div>
-          ) : orderedConversations.length === 0 ? (
+          ) : orderedConversations.length === 0 && !showPhoneDropRow ? (
             <div className="px-3 py-6 text-xs text-center text-[var(--text-muted)]">
               {convFilter === "unread"
                 ? "No unread conversations."

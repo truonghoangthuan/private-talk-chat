@@ -487,6 +487,10 @@ export interface UpdateStatusDto {
   error_message: string | null;
 }
 
+export const PHONE_DROP_CONVERSATION_ID = "__phone_drop__";
+
+export type PhoneDropSender = "phone" | "desktop";
+
 export interface PhoneDropStatusDto {
   paired: boolean;
   channel_id: string | null;
@@ -500,19 +504,18 @@ export interface PhoneDropPairCreatedDto {
   created_at: string;
 }
 
-export type PhoneDropReceivedEvent =
-  | {
-      kind: "text";
-      id: string;
-      text: string;
-      created_at: string;
-    }
-  | {
-      kind: "image";
-      id: string;
-      paste_id: string;
-      file_name: string;
-      mime_type: string;
-      byte_size: number;
-      created_at: string;
-    };
+export interface PhoneDropItemDto {
+  id: string;
+  sender: PhoneDropSender;
+  created_at: string;
+  expires_at: string;
+  status: "ok" | "verification_failed";
+  kind: "text" | "image" | null;
+  text: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+  byte_size: number | null;
+  media_url: string | null;
+  width: number | null;
+  height: number | null;
+}

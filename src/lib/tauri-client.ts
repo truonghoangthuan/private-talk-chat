@@ -11,8 +11,8 @@ import type {
   MessageDto,
   NotificationPrivacyMode,
   PastedAttachmentInput,
+  PhoneDropItemDto,
   PhoneDropPairCreatedDto,
-  PhoneDropReceivedEvent,
   PhoneDropStatusDto,
   PinnedMessageDto,
   PollStateDto,
@@ -797,15 +797,42 @@ export const tauriClient = {
 
   phoneDropUnpair: () => invoke<void>("phone_drop_unpair"),
 
-  phoneDropPoll: () => invoke<PhoneDropReceivedEvent[]>("phone_drop_poll"),
+  phoneDropListItems: () => invoke<PhoneDropItemDto[]>("phone_drop_list_items"),
 
-  phoneDropCopyStagedImage: (pasteId: string) =>
-    invoke<void>("phone_drop_copy_staged_image", { pasteId }),
+  phoneDropSendText: (text: string) =>
+    invoke<PhoneDropItemDto>("phone_drop_send_text", { text }),
 
-  onPhoneDropReceived: (
-    cb: (payload: PhoneDropReceivedEvent) => void
+  phoneDropSendImage: (fileName: string, mimeType: string, bytesBase64: string) =>
+    invoke<PhoneDropItemDto>("phone_drop_send_image", {
+      fileName,
+      mimeType,
+      bytesBase64,
+    }),
+
+  phoneDropDeleteItem: (itemId: string) =>
+    invoke<void>("phone_drop_delete_item", { itemId }),
+
+  phoneDropCopyImage: (itemId: string) =>
+    invoke<void>("phone_drop_copy_image", { itemId }),
+
+  phoneDropSaveImage: (itemId: string) =>
+    invoke<boolean>("phone_drop_save_image", { itemId }),
+
+  onPhoneDropItemAdded: (
+    cb: (payload: PhoneDropItemDto) => void
   ): Promise<UnlistenFn> =>
-    listen("phone_drop:received", (e) => cb(e.payload as PhoneDropReceivedEvent)),
+    listen("phone_drop:item_added", (e) => cb(e.payload as PhoneDropItemDto)),
+
+  onPhoneDropItemDeleted: (
+    cb: (payload: { id: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen("phone_drop:item_deleted", (e) => cb(e.payload as { id: string })),
+
+  onPhoneDropUnpaired: (cb: () => void): Promise<UnlistenFn> =>
+    listen("phone_drop:unpaired", () => cb()),
+
+  onPhoneDropSyncNeeded: (cb: () => void): Promise<UnlistenFn> =>
+    listen("phone_drop:sync_needed", () => cb()),
 };
 
 export function handleExternalLinkClick(
