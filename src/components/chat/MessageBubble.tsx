@@ -557,7 +557,7 @@ export const MessageBubble = memo(function MessageBubble({
         </span>
       )}
 
-      <div className="relative flex items-end gap-1.5 max-w-[75%]">
+      <div className="relative flex items-end gap-1.5 max-w-[min(75%,42rem)]">
         {!editing && !message.pending && !isOutbox && !selectionMode && (
           <div
             data-no-dblclick-reply="true"
@@ -690,7 +690,7 @@ export const MessageBubble = memo(function MessageBubble({
                   ) : (
                     <div
                       aria-hidden="true"
-                      className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-[0.6875rem] font-semibold flex items-center justify-center"
+                      className="w-7 h-7 rounded-full bg-[var(--accent-primary)]/18 text-[var(--accent-text)] text-xs font-semibold flex items-center justify-center"
                     >
                       {getInitials(senderDisplay)}
                     </div>
@@ -777,7 +777,7 @@ export const MessageBubble = memo(function MessageBubble({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </form>
-              <p className="mt-1 text-[0.6875rem] text-white/75">Enter to save · Esc to cancel</p>
+              <p className="mt-1 text-xs text-white/75">Enter to save · Esc to cancel</p>
             </div>
           ) : (
             <>

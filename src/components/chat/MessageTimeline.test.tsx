@@ -1165,4 +1165,35 @@ describe("peer vs own theme tokens in MessageFileAttachment and MessageBubblePol
     expect(bubbleHtml).toContain("absolute -top-3");
     expect(bubbleHtml).not.toContain("absolute -top-4");
   });
+
+  it("uses unified px-3 sm:px-5 gutters, max-w-4xl stream measure, max-w-[min(75%,42rem)] bubbles, and text-xs avatar fallback", () => {
+    const timelineHtml = renderToStaticMarkup(
+      <MessageTimeline
+        conversationId="c1"
+        messages={[makeMessage()]}
+        currentUserId="u1"
+        highlightedMessageId={null}
+        onEditMessage={async () => {}}
+        onRemoveMessage={async () => {}}
+        onReplyMessage={() => {}}
+        onTogglePinMessage={async () => {}}
+        onJumpToMessage={() => {}}
+      />
+    );
+    expect(timelineHtml).toContain("px-3 sm:px-5");
+    expect(timelineHtml).toContain("w-full max-w-4xl mx-auto");
+
+    const peerBubbleHtml = renderToStaticMarkup(
+      <MessageBubble
+        message={makeMessage({ sender_id: "u2", sender_display_name: "Bob" })}
+        isOwn={false}
+        onEdit={async () => {}}
+        onRemove={async () => {}}
+        onReply={() => {}}
+        onTogglePin={async () => {}}
+      />
+    );
+    expect(peerBubbleHtml).toContain("max-w-[min(75%,42rem)]");
+    expect(peerBubbleHtml).not.toContain("text-[0.6875rem]");
+  });
 });

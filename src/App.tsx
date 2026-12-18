@@ -2109,14 +2109,14 @@ export function App() {
                   )}
                   onAvatarClick={handleAvatarClick}
                 />
-                <div className="min-h-6 shrink-0 flex items-center">
-                  {activeTypingUsers.length > 0 && (
+                {activeTypingUsers.length > 0 && (
+                  <div className="min-h-6 shrink-0 flex items-center">
                     <TypingIndicator
                       typingUsers={activeTypingUsers}
                       contactNicknames={contactNicknames}
                     />
-                  )}
-                </div>
+                  </div>
+                )}
                 <MessageComposer
                   key={`composer-${activeConversation.id}`}
                   conversationId={activeConversation.id}
