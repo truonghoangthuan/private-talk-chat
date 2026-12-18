@@ -108,11 +108,8 @@ it("exposes the emoji picker trigger as initially collapsed", () => {
   expect(trigger).toContain('aria-label="Insert emoji"');
 });
 
-it.each([
-  ["enter", false],
-  ["ctrl_enter", true],
-] as const)("exposes the send shortcut toggle in %s mode", (shortcut, pressed) => {
-  const preference = vi.spyOn(preferences, "loadComposerSendShortcutPreference").mockReturnValue(shortcut);
+it("omits permanent send-shortcut toolbar button, uses unified layout, and renders narrow + overflow menu", () => {
+  const preference = vi.spyOn(preferences, "loadComposerSendShortcutPreference").mockReturnValue("ctrl_enter");
   try {
     const markup = renderToStaticMarkup(
       <MessageComposer
@@ -120,12 +117,17 @@ it.each([
         onCancelReply={() => {}}
         onSend={async () => {}}
         onTypingChange={() => {}}
+        onOpenPollCreator={() => {}}
+        sendShortcut="ctrl_enter"
       />,
     );
-    const trigger = markup.match(/<button\b[^>]*title="Send with:[^>]*>/)?.[0];
 
-    expect(trigger).toContain('aria-label="Require Ctrl or Command plus Enter to send"');
-    expect(trigger).toContain(`aria-pressed="${pressed}"`);
+    expect(markup).not.toContain('aria-label="Require Ctrl or Command plus Enter to send"');
+    expect(markup).toContain("px-3 sm:px-5");
+    expect(markup).toContain("w-full max-w-4xl mx-auto");
+    const moreBtn = markup.match(/<button\b[^>]*aria-label="More composer actions"[^>]*>/)?.[0];
+    expect(moreBtn).toBeDefined();
+    expect(moreBtn).toContain("@md:hidden");
   } finally {
     preference.mockRestore();
   }

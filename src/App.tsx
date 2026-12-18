@@ -70,6 +70,9 @@ import {
   saveThemePreference,
   loadClockFormatPreference,
   saveClockFormatPreference,
+  loadComposerSendShortcutPreference,
+  saveComposerSendShortcutPreference,
+  type ComposerSendShortcut,
   shouldOpenConversationSearch,
   shouldOpenQuickSwitcher,
   shouldOpenShortcutsHelp,
@@ -146,6 +149,9 @@ export function App() {
   );
   const [use24Hour, setUse24Hour] = useState<boolean>(
     () => loadClockFormatPreference() === "24h"
+  );
+  const [composerSendShortcut, setComposerSendShortcut] = useState<ComposerSendShortcut>(
+    () => loadComposerSendShortcutPreference()
   );
   // App-wide text size preference (`Ctrl`/`Cmd` + `=`/`-`/`0`, or the
   // Profile Settings control), expressed as a percentage applied to the
@@ -302,6 +308,10 @@ export function App() {
   useEffect(() => {
     saveClockFormatPreference(use24Hour ? "24h" : "12h");
   }, [use24Hour]);
+
+  useEffect(() => {
+    saveComposerSendShortcutPreference(composerSendShortcut);
+  }, [composerSendShortcut]);
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${appZoom}%`;
@@ -2154,6 +2164,7 @@ export function App() {
                   onCancelReply={handleCancelReply}
                   onSend={handleSendMessage}
                   onTypingChange={handleTypingChangeForActive}
+                  sendShortcut={composerSendShortcut}
                 />
               </>
             ) : (
@@ -2205,6 +2216,8 @@ export function App() {
         setContactNicknames={setContactNicknames}
         use24Hour={use24Hour}
         setUse24Hour={setUse24Hour}
+        sendShortcut={composerSendShortcut}
+        setSendShortcut={setComposerSendShortcut}
         appZoom={appZoom}
         setAppZoom={setAppZoom}
         desktopPreferences={desktopPreferences}

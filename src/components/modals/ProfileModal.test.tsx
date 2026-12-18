@@ -66,6 +66,8 @@ describe("ProfileModal", () => {
         }}
         use24Hour={true}
         onToggleClockFormat={() => {}}
+        sendShortcut="ctrl_enter"
+        onChangeSendShortcut={() => {}}
         appZoom={100}
         onZoomIn={() => {}}
         onZoomOut={() => {}}
@@ -82,8 +84,9 @@ describe("ProfileModal", () => {
         onSave={async () => {}}
       />
     );
-    expect(html.match(/role="switch"/g)).toHaveLength(9);
-    expect(html.match(/ui-switch-thumb/g)).toHaveLength(9);
+    expect(html.match(/role="switch"/g)).toHaveLength(10);
+    expect(html.match(/ui-switch-thumb/g)).toHaveLength(10);
+    expect(html).toContain("Send with Ctrl+Enter");
   });
 
   it("copyTextWithFeedback sets copied state only on resolved clipboard write and swallows rejections", async () => {
