@@ -1506,6 +1506,9 @@ export function App() {
   const handleJumpToBookmark = useCallback(
     (cid: string, mid: string) => {
       if (cid === selectedConversationIdRef.current) {
+        if (typeof window !== "undefined" && window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX) {
+          setSidebarCollapsed(true);
+        }
         scrollToMessage(mid);
       } else {
         scheduleJumpToMessage(cid, mid);
@@ -1799,6 +1802,7 @@ export function App() {
         <AppShell
         sidebarCollapsed={sidebarCollapsed}
         onCloseSidebar={() => setSidebarCollapsed(true)}
+        appZoom={appZoom}
         sidebar={
           <Sidebar
             currentUserId={user.id}

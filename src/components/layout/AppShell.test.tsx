@@ -23,6 +23,38 @@ describe("AppShell responsive layout", () => {
     expect(mainTag).toContain("rounded-2xl");
   });
 
+  it("renders flush <main> without rounded-2xl and z-[45] drawer below 720px, and skips inline inspector reservation below 1240px", () => {
+    const prevWindow = globalThis.window;
+    try {
+      (globalThis as unknown as { window: { innerWidth: number; matchMedia: (q: string) => { matches: boolean } } }).window = {
+        innerWidth: 680,
+        matchMedia: (q: string) => ({ matches: q.includes("719px") }),
+      };
+      const narrowHtml = renderToStaticMarkup(
+        <AppShell sidebar={<div>Sidebar</div>} stage={<div>Stage</div>} onCloseSidebar={vi.fn()} />
+      );
+      const narrowMain = narrowHtml.match(/<main[^>]*>/)?.[0] ?? "";
+      expect(narrowMain).not.toContain("rounded-2xl");
+      expect(narrowHtml).toContain("z-[45]");
+
+      (globalThis as unknown as { window: { innerWidth: number; matchMedia: (q: string) => { matches: boolean } } }).window = {
+        innerWidth: 900,
+        matchMedia: () => ({ matches: false }),
+      };
+      const midHtml = renderToStaticMarkup(
+        <AppShell
+          sidebar={<div>Sidebar</div>}
+          stage={<div>Stage</div>}
+          inspector={<div>Inspector</div>}
+        />
+      );
+      const midAside = midHtml.match(/<aside[^>]*>/)?.[0] ?? "";
+      expect(midAside).toContain("width:280px");
+    } finally {
+      (globalThis as unknown as { window: typeof prevWindow }).window = prevWindow;
+    }
+  });
+
   it("caps VaultInspector aside width with max-w-[calc(100vw-2rem)]", () => {
     const conversation: ConversationDto = {
       id: "conv-1",

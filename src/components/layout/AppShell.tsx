@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
+import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 import {
   clampSidebarWidth,
   DEFAULT_SIDEBAR_WIDTH,
@@ -15,6 +15,7 @@ interface AppShellProps {
   inspector?: ReactNode;
   sidebarCollapsed?: boolean;
   onCloseSidebar?: () => void;
+  appZoom?: number;
 }
 
 const KEYBOARD_RESIZE_STEP_PX = 16;
@@ -22,6 +23,7 @@ export const NARROW_LAYOUT_BREAKPOINT_PX = 720;
 const MIN_STAGE_WIDTH_PX = 320;
 const WIDE_SHELL_CHROME_PX = 52;
 const INLINE_INSPECTOR_WIDTH_PX = 320;
+const INLINE_INSPECTOR_BREAKPOINT_PX = 1240;
 
 export function computeEffectiveSidebarWidth(
   preferredWidth: number,
@@ -39,6 +41,7 @@ export function AppShell({
   inspector,
   sidebarCollapsed = false,
   onCloseSidebar,
+  appZoom = 100,
 }: AppShellProps) {
   const sidebarId = useId();
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
@@ -58,15 +61,21 @@ export function AppShell({
   const rafRef = useRef<number | null>(null);
   const pendingWidthRef = useRef<number | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  useEscapeLayer({
+  useDialogFocusAndEscape(drawerRef, {
     active: isNarrow && !sidebarCollapsed && Boolean(onCloseSidebar),
     onEscape: () => onCloseSidebar?.(),
   });
 
   useEffect(() => {
+    if (typeof document === "undefined") return;
     if (isNarrow && !sidebarCollapsed) {
+      previousFocusRef.current = document.activeElement as HTMLElement | null;
       drawerRef.current?.focus();
+    } else if (previousFocusRef.current) {
+      previousFocusRef.current.focus();
+      previousFocusRef.current = null;
     }
   }, [isNarrow, sidebarCollapsed]);
 
@@ -131,13 +140,11 @@ export function AppShell({
     };
   }, [isResizing]);
 
-  const zoomScale =
-    typeof window !== "undefined" && typeof getComputedStyle === "function"
-      ? (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16
-      : 1;
+  const zoomScale = appZoom / 100;
+  const isInspectorInline = Boolean(inspector) && viewportWidth >= INLINE_INSPECTOR_BREAKPOINT_PX;
   const reservedWidthPx =
     Math.ceil(WIDE_SHELL_CHROME_PX * zoomScale) +
-    (inspector ? Math.ceil(INLINE_INSPECTOR_WIDTH_PX * zoomScale) : 0);
+    (isInspectorInline ? Math.ceil(INLINE_INSPECTOR_WIDTH_PX * zoomScale) : 0);
   const effectiveSidebarWidth = computeEffectiveSidebarWidth(
     sidebarWidth,
     viewportWidth,
@@ -152,7 +159,7 @@ export function AppShell({
     >
       {!sidebarCollapsed && isNarrow && (
         <div
-          className="fixed top-8 inset-x-0 bottom-0 z-40 flex bg-black/50 backdrop-blur-xs"
+          className="fixed top-8 inset-x-0 bottom-0 z-[45] flex bg-black/50 backdrop-blur-xs"
           onClick={() => onCloseSidebar?.()}
         >
           <aside
@@ -217,7 +224,13 @@ export function AppShell({
           />
         </>
       )}
-      <main className="@container flex-1 min-w-0 flex flex-col overflow-hidden bg-[var(--bg-surface)] sm:rounded-2xl sm:border sm:border-[var(--border-subtle)] sm:shadow-[var(--shadow-sheet)]">
+      <main
+        className={`@container flex-1 min-w-0 flex flex-col overflow-hidden bg-[var(--bg-surface)] ${
+          !isNarrow
+            ? "rounded-2xl border border-[var(--border-subtle)] shadow-[var(--shadow-sheet)]"
+            : ""
+        }`}
+      >
         {stage}
       </main>
       {inspector}
