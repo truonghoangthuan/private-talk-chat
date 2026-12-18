@@ -540,3 +540,35 @@ it("uses concise Chats tab label, fades row metadata on hover, and expands AppSh
   expect(shell).toContain("after:-inset-x-1");
   expect(shell).toContain("Double-click to reset");
 });
+
+it("renders Phone Drop row, rolls its unread into Chats/Unread counts, and respects filters", () => {
+  const html = renderToStaticMarkup(
+    <Sidebar
+      currentUserId="demo"
+      contacts={[]}
+      conversations={[]}
+      selectedConversationId="__phone_drop__"
+      onlineUserIds={new Set()}
+      typingByConversation={{}}
+      mutedConversationIds={[]}
+      manuallyUnreadConversationIds={[]}
+      drafts={{}}
+      activeTab="conversations"
+      onTabChange={() => {}}
+      onToggleMuted={() => {}}
+      onToggleManuallyUnread={() => {}}
+      onMarkAllRead={async () => {}}
+      onAddContactByUsername={async () => {}}
+      onStartDirectChat={async () => {}}
+      onSelectConversation={() => {}}
+      onOpenCreateGroup={() => {}}
+      phoneDropPreview="Image · receipt.png"
+      phoneDropTimestamp="2026-12-18T10:00:00Z"
+      phoneDropUnreadCount={2}
+    />,
+  );
+  expect(html).toContain("Phone Drop");
+  expect(html).toContain("Image · receipt.png");
+  expect(html).toContain("Unread (1)");
+  expect(html).toContain('aria-current="true"');
+});

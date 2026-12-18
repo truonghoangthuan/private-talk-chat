@@ -22,127 +22,224 @@
       --ok: #22c55e;
     }
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      min-height: 100dvh;
+      height: 100dvh;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    body {
       display: flex;
       justify-content: center;
-      padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
     }
     main {
       width: 100%;
-      max-width: 440px;
+      max-width: 520px;
+      height: 100dvh;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      padding: max(10px, env(safe-area-inset-top)) 12px max(10px, env(safe-area-inset-bottom));
+      gap: 10px;
     }
     header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       padding: 4px 2px;
+      shrink: 0;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
     }
     h1 {
       margin: 0;
-      font-size: 1.15rem;
+      font-size: 1.05rem;
       font-weight: 600;
       letter-spacing: -0.01em;
     }
     .badge {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       color: var(--ok);
       border: 1px solid rgba(34, 197, 94, 0.35);
       background: rgba(34, 197, 94, 0.1);
-      padding: 3px 8px;
+      padding: 2px 8px;
       border-radius: 999px;
     }
+    .unpair {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font: inherit;
+      font-size: 0.75rem;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .toast {
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      display: none;
+      border: 1px solid var(--border);
+      background: #162032;
+      flex-shrink: 0;
+    }
+    .toast.show { display: block; }
+    .toast.ok { border-color: rgba(34, 197, 94, 0.45); color: #bbf7d0; }
+    .toast.err { border-color: rgba(239, 68, 68, 0.5); color: #fecaca; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 14px;
+      padding: 16px;
       display: flex;
       flex-direction: column;
       gap: 10px;
     }
-    label {
-      font-size: 0.8rem;
+    .muted { color: var(--muted); font-size: 0.88rem; line-height: 1.45; margin: 0; }
+    #paired-view {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .feed {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 4px 2px;
+    }
+    .empty-feed {
+      margin: auto;
+      text-align: center;
       color: var(--muted);
-      font-weight: 500;
+      font-size: 0.85rem;
+      padding: 20px;
+    }
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 84%;
+      gap: 4px;
+    }
+    .msg-row.desktop { align-self: flex-start; }
+    .msg-row.phone { align-self: flex-end; }
+    .bubble {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .msg-row.phone .bubble {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(59, 130, 246, 0.38);
+    }
+    .bubble-text {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      font-size: 0.92rem;
+      line-height: 1.42;
+    }
+    .bubble-img {
+      max-width: 100%;
+      max-height: 280px;
+      border-radius: 10px;
+      object-fit: contain;
+      background: #080b11;
+    }
+    .bubble-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+    .mini-btn {
+      background: #1f293a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 3px 8px;
+      font: inherit;
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    .composer {
+      flex-shrink: 0;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
     textarea {
       width: 100%;
-      min-height: 112px;
-      resize: vertical;
+      min-height: 54px;
+      max-height: 130px;
+      resize: none;
       background: #0e141f;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 10px 12px;
+      padding: 9px 11px;
       font: inherit;
-      font-size: 0.95rem;
+      font-size: 0.92rem;
     }
     .row {
       display: flex;
       gap: 8px;
     }
-    button {
+    .btn {
       flex: 1;
       border: 0;
       border-radius: 10px;
-      padding: 11px 14px;
+      padding: 10px 12px;
       font: inherit;
-      font-size: 0.9rem;
+      font-size: 0.86rem;
       font-weight: 600;
       cursor: pointer;
       color: #fff;
       background: var(--accent);
+      text-align: center;
     }
-    button:hover:not(:disabled) { background: var(--accent-hover); }
-    button.secondary {
+    .btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn.secondary {
       background: #1f293a;
       border: 1px solid var(--border);
       color: var(--text);
     }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    input[type="file"] {
-      width: 100%;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }
-    .toast {
-      padding: 10px 12px;
-      border-radius: 10px;
-      font-size: 0.85rem;
-      display: none;
-      border: 1px solid var(--border);
-      background: #162032;
-    }
-    .toast.show { display: block; }
-    .toast.ok { border-color: rgba(34, 197, 94, 0.45); color: #bbf7d0; }
-    .toast.err { border-color: rgba(239, 68, 68, 0.5); color: #fecaca; }
-    .unpair {
-      align-self: center;
-      background: transparent;
-      color: var(--muted);
-      font-size: 0.78rem;
-      font-weight: 500;
-      padding: 6px 10px;
-      flex: 0;
-      text-decoration: underline;
-    }
-    .muted { color: var(--muted); font-size: 0.9rem; line-height: 1.45; margin: 0; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <h1>Zahoo Drop</h1>
-      <span id="status-badge" class="badge hidden">E2EE Paired</span>
+      <div class="header-left">
+        <h1>Zahoo Drop</h1>
+        <span id="status-badge" class="badge hidden">24h E2EE</span>
+      </div>
+      <button id="btn-unpair" type="button" class="unpair hidden">Unpair</button>
     </header>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -152,23 +249,17 @@
       <p class="muted">2. Open that pairing link once on this phone, then tap <strong>Add to Home Screen</strong>.</p>
     </section>
 
-    <section id="paired-view" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
-      <div class="card">
-        <label for="drop-text">Text or link (end-to-end encrypted)</label>
-        <textarea id="drop-text" placeholder="Type or paste text to send to your laptop..."></textarea>
+    <section id="paired-view" class="hidden">
+      <div id="feed" class="feed"></div>
+      <div class="composer">
+        <textarea id="drop-text" placeholder="Send text or link to laptop..."></textarea>
+        <input id="drop-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
         <div class="row">
-          <button id="btn-send-text" type="button">Send Text</button>
-          <button id="btn-paste-send" type="button" class="secondary">Paste &amp; Send</button>
+          <button id="btn-send-text" type="button" class="btn">Send</button>
+          <button id="btn-paste-send" type="button" class="btn secondary">Paste &amp; Send</button>
+          <button id="btn-pick-image" type="button" class="btn secondary">Image</button>
         </div>
       </div>
-
-      <div class="card">
-        <label for="drop-file">Image (PNG, JPEG, WEBP, GIF)</label>
-        <input id="drop-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
-        <button id="btn-send-image" type="button">Send Image</button>
-      </div>
-
-      <button id="btn-unpair" type="button" class="unpair">Unpair this phone</button>
     </section>
   </main>
 
@@ -178,19 +269,30 @@
       const MAX_TEXT_BYTES = 65536;
       const MAX_RAW_IMAGE_BYTES = 3 * 1024 * 1024;
       const MAX_CIPHERTEXT_BYTES = 4194304;
+      const POLL_INTERVAL_MS = 3000;
+      const MAX_LAZY_CONCURRENCY = 2;
       const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
       const enc = new TextEncoder();
+      const dec = new TextDecoder("utf-8", { fatal: true });
       const toastEl = document.getElementById("toast");
       const badgeEl = document.getElementById("status-badge");
+      const btnUnpair = document.getElementById("btn-unpair");
       const unpairedEl = document.getElementById("unpaired-view");
       const pairedEl = document.getElementById("paired-view");
+      const feedEl = document.getElementById("feed");
       const textEl = document.getElementById("drop-text");
       const fileEl = document.getElementById("drop-file");
       const btnSendText = document.getElementById("btn-send-text");
       const btnPasteSend = document.getElementById("btn-paste-send");
-      const btnSendImage = document.getElementById("btn-send-image");
-      const btnUnpair = document.getElementById("btn-unpair");
+      const btnPickImage = document.getElementById("btn-pick-image");
+
+      const itemsById = new Map();
+      const lazyQueue = [];
+      const inFlightIds = new Set();
+      let activeLazyCount = 0;
+      let pollTimer = null;
+      let syncInFlight = false;
 
       function showToast(msg, kind) {
         toastEl.textContent = msg;
@@ -215,9 +317,42 @@
         return btoa(bin);
       }
 
+      function b64ToBytes(b64) {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
       function bytesToUuid(bytes) {
         const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
         return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      }
+
+      function sanitizeFileName(raw) {
+        const cleaned = String(raw || "image")
+          .replace(/[/\\]/g, "_")
+          .replace(/[^a-zA-Z0-9._-]/g, "_")
+          .slice(0, 120);
+        return cleaned || "image";
+      }
+
+      function validateImageMagic(mime, bytes) {
+        if (mime === "image/png") {
+          return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+        }
+        if (mime === "image/jpeg") {
+          return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+        }
+        if (mime === "image/webp") {
+          return bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+        }
+        if (mime === "image/gif") {
+          if (bytes.length < 6) return false;
+          const sig = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+          return sig === "GIF87a" || sig === "GIF89a";
+        }
+        return false;
       }
 
       function tryImportFragment() {
@@ -268,24 +403,342 @@
         }
       }
 
+      function clearLocalItems() {
+        for (const item of itemsById.values()) {
+          if (item.blobUrl) URL.revokeObjectURL(item.blobUrl);
+        }
+        itemsById.clear();
+        lazyQueue.length = 0;
+        inFlightIds.clear();
+      }
+
+      function stopPolling() {
+        if (pollTimer !== null) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      function formatTime(iso) {
+        try {
+          return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        } catch {
+          return "";
+        }
+      }
+
+      function renderFeed() {
+        const items = Array.from(itemsById.values()).sort((a, b) =>
+          String(a.created_at).localeCompare(String(b.created_at))
+        );
+        feedEl.replaceChildren();
+        if (items.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "empty-feed";
+          empty.textContent = "No drops in the last 24h. Send text or an image below.";
+          feedEl.appendChild(empty);
+          return;
+        }
+
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.className = `msg-row ${item.sender === "phone" ? "phone" : "desktop"}`;
+
+          const bubble = document.createElement("div");
+          bubble.className = "bubble";
+
+          if (item.status === "loading") {
+            const p = document.createElement("p");
+            p.className = "bubble-text";
+            p.textContent = "Loading encrypted image...";
+            bubble.appendChild(p);
+          } else if (item.status === "verification_failed") {
+            const p = document.createElement("p");
+            p.className = "bubble-text";
+            p.textContent = "Verification failed — payload rejected.";
+            bubble.appendChild(p);
+          } else if (item.kind === "text") {
+            const p = document.createElement("p");
+            p.className = "bubble-text";
+            p.textContent = item.text;
+            bubble.appendChild(p);
+          } else if (item.kind === "image" && item.blobUrl) {
+            const img = document.createElement("img");
+            img.className = "bubble-img";
+            img.src = item.blobUrl;
+            img.alt = item.fileName || "Phone Drop image";
+            bubble.appendChild(img);
+          }
+
+          const meta = document.createElement("div");
+          meta.className = "bubble-meta";
+          const who = document.createElement("span");
+          who.textContent = `${item.sender === "phone" ? "Phone" : "Laptop"} · ${formatTime(item.created_at)}`;
+          meta.appendChild(who);
+
+          if (item.status === "ok" && item.kind === "text") {
+            const copyBtn = document.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "mini-btn";
+            copyBtn.textContent = "Copy";
+            copyBtn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(item.text);
+                showToast("Copied to clipboard.", "ok");
+              } catch {
+                showToast("Clipboard copy failed.", "err");
+              }
+            });
+            meta.appendChild(copyBtn);
+          } else if (item.status === "ok" && item.kind === "image" && item.blobUrl) {
+            const saveLink = document.createElement("a");
+            saveLink.className = "mini-btn";
+            saveLink.href = item.blobUrl;
+            saveLink.download = sanitizeFileName(item.fileName);
+            saveLink.textContent = "Save";
+            meta.appendChild(saveLink);
+          }
+
+          bubble.appendChild(meta);
+          row.appendChild(bubble);
+          feedEl.appendChild(row);
+        }
+        feedEl.scrollTop = feedEl.scrollHeight;
+      }
+
       function render() {
         const pairing = loadPairing();
         if (pairing) {
           badgeEl.classList.remove("hidden");
+          btnUnpair.classList.remove("hidden");
           unpairedEl.classList.add("hidden");
           pairedEl.classList.remove("hidden");
+          renderFeed();
         } else {
           badgeEl.classList.add("hidden");
+          btnUnpair.classList.add("hidden");
           pairedEl.classList.add("hidden");
           unpairedEl.classList.remove("hidden");
         }
       }
 
-      function b64ToBytes(b64) {
-        const bin = atob(b64);
-        const out = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-        return out;
+      async function decryptItem(pairing, row) {
+        try {
+          if (row.sender !== "phone" && row.sender !== "desktop") {
+            throw new Error("Invalid sender");
+          }
+          const iv = b64ToBytes(row.nonce_b64);
+          const ct = b64ToBytes(row.ciphertext_b64);
+          if (iv.length !== 12 || ct.length < 17 || ct.length > MAX_CIPHERTEXT_BYTES) {
+            throw new Error("Invalid frame bounds");
+          }
+          const aad = enc.encode(`phone-drop-v2:${pairing.channelId}:${row.id}:${row.sender}`);
+          const keyBytes = b64ToBytes(pairing.keyB64);
+          const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
+          const ptBuf = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv, additionalData: aad },
+            cryptoKey,
+            ct
+          );
+          const pt = new Uint8Array(ptBuf);
+          if (pt.length < 4) throw new Error("Truncated frame");
+          const metaLen = new DataView(pt.buffer, pt.byteOffset, pt.byteLength).getUint32(0, false);
+          const metaEnd = 4 + metaLen;
+          if (metaEnd > pt.length) throw new Error("Truncated meta");
+          const meta = JSON.parse(dec.decode(pt.subarray(4, metaEnd)));
+          const rawBytes = pt.subarray(metaEnd);
+
+          if (meta.kind === "text") {
+            if (rawBytes.length !== 0) throw new Error("Trailing text bytes");
+            const text = String(meta.text || "");
+            const textBytes = enc.encode(text);
+            if (textBytes.length === 0 || textBytes.length > MAX_TEXT_BYTES) {
+              throw new Error("Text length out of bounds");
+            }
+            return {
+              id: row.id,
+              sender: row.sender,
+              created_at: row.created_at,
+              expires_at: row.expires_at,
+              status: "ok",
+              kind: "text",
+              text,
+            };
+          }
+          if (meta.kind === "image") {
+            if (!ALLOWED_MIMES.has(meta.mime_type) || rawBytes.length === 0 || !validateImageMagic(meta.mime_type, rawBytes)) {
+              throw new Error("Invalid image payload");
+            }
+            const blobUrl = URL.createObjectURL(new Blob([rawBytes], { type: meta.mime_type }));
+            return {
+              id: row.id,
+              sender: row.sender,
+              created_at: row.created_at,
+              expires_at: row.expires_at,
+              status: "ok",
+              kind: "image",
+              fileName: sanitizeFileName(meta.file_name),
+              mimeType: meta.mime_type,
+              blobUrl,
+            };
+          }
+          throw new Error("Unknown kind");
+        } catch {
+          return {
+            id: row.id,
+            sender: row.sender === "desktop" ? "desktop" : "phone",
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+            status: "verification_failed",
+          };
+        }
+      }
+
+      function pumpLazyQueue(pairing) {
+        while (activeLazyCount < MAX_LAZY_CONCURRENCY && lazyQueue.length > 0) {
+          const itemId = lazyQueue.shift();
+          if (inFlightIds.has(itemId) || !itemsById.has(itemId)) continue;
+          inFlightIds.add(itemId);
+          activeLazyCount += 1;
+          (async () => {
+            try {
+              const resp = await fetch(`${pairing.supabaseUrl}/rest/v1/rpc/get_phone_drop_item`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  apikey: pairing.anonKey,
+                  Authorization: `Bearer ${pairing.anonKey}`,
+                },
+                body: JSON.stringify({
+                  p_channel_id: pairing.channelId,
+                  p_write_token_b64: pairing.writeTokenB64,
+                  p_item_id: itemId,
+                }),
+              });
+              if (resp.status === 401 || resp.status === 403) {
+                stopPolling();
+                showToast("Pairing revoked — re-pair on laptop.", "err");
+                return;
+              }
+              if (!resp.ok) {
+                itemsById.delete(itemId);
+                return;
+              }
+              const rows = await resp.json();
+              if (!Array.isArray(rows) || rows.length === 0) {
+                itemsById.delete(itemId);
+                return;
+              }
+              const decrypted = await decryptItem(pairing, rows[0]);
+              if (!loadPairing() || !itemsById.has(itemId)) {
+                if (decrypted.blobUrl) URL.revokeObjectURL(decrypted.blobUrl);
+                return;
+              }
+              const existing = itemsById.get(itemId);
+              if (existing && existing.blobUrl) URL.revokeObjectURL(existing.blobUrl);
+              itemsById.set(itemId, decrypted);
+              renderFeed();
+            } catch {
+              itemsById.delete(itemId);
+            } finally {
+              inFlightIds.delete(itemId);
+              activeLazyCount -= 1;
+              pumpLazyQueue(pairing);
+            }
+          })();
+        }
+      }
+
+      async function syncItems() {
+        const pairing = loadPairing();
+        if (!pairing || syncInFlight) return;
+        syncInFlight = true;
+        try {
+          const knownIds = Array.from(itemsById.entries())
+            .filter(([, item]) => item.status !== "loading")
+            .map(([id]) => id);
+          const resp = await fetch(`${pairing.supabaseUrl}/rest/v1/rpc/list_phone_drop_items`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              apikey: pairing.anonKey,
+              Authorization: `Bearer ${pairing.anonKey}`,
+            },
+            body: JSON.stringify({
+              p_channel_id: pairing.channelId,
+              p_write_token_b64: pairing.writeTokenB64,
+              p_known_ids: knownIds,
+            }),
+          });
+          if (resp.status === 401 || resp.status === 403) {
+            stopPolling();
+            showToast("Pairing revoked — re-pair on laptop.", "err");
+            return;
+          }
+          if (!resp.ok) {
+            const errText = await resp.text().catch(() => "");
+            if (errText.includes("FORBIDDEN")) {
+              stopPolling();
+              showToast("Pairing revoked — re-pair on laptop.", "err");
+            }
+            return;
+          }
+          const rows = await resp.json();
+          if (!Array.isArray(rows) || !loadPairing()) return;
+
+          const activeIds = new Set(rows.map((r) => r.id));
+          let changed = false;
+          for (const [id, item] of itemsById.entries()) {
+            if (!activeIds.has(id)) {
+              if (item.blobUrl) URL.revokeObjectURL(item.blobUrl);
+              itemsById.delete(id);
+              changed = true;
+            }
+          }
+
+          for (const row of rows) {
+            if (itemsById.has(row.id)) continue;
+            if (row.nonce_b64 && row.ciphertext_b64) {
+              const decrypted = await decryptItem(pairing, row);
+              if (!loadPairing()) {
+                if (decrypted.blobUrl) URL.revokeObjectURL(decrypted.blobUrl);
+                return;
+              }
+              itemsById.set(row.id, decrypted);
+              changed = true;
+            } else {
+              itemsById.set(row.id, {
+                id: row.id,
+                sender: row.sender === "desktop" ? "desktop" : "phone",
+                created_at: row.created_at,
+                expires_at: row.expires_at,
+                status: "loading",
+              });
+              lazyQueue.push(row.id);
+              changed = true;
+            }
+          }
+
+          if (changed) renderFeed();
+          if (lazyQueue.length > 0) pumpLazyQueue(pairing);
+        } catch {
+          // transient network error; retry on next poll
+        } finally {
+          syncInFlight = false;
+        }
+      }
+
+      function startPolling() {
+        stopPolling();
+        if (!loadPairing()) return;
+        if (document.visibilityState === "visible") {
+          void syncItems();
+        }
+        pollTimer = setInterval(() => {
+          if (document.visibilityState === "visible") {
+            void syncItems();
+          }
+        }, POLL_INTERVAL_MS);
       }
 
       function makeUuid() {
@@ -308,7 +761,7 @@
         frame.set(rawBytes, 4 + metaBytes.length);
 
         const iv = crypto.getRandomValues(new Uint8Array(12));
-        const aadBytes = enc.encode(`phone-drop-v1:${pairing.channelId}:${itemId}`);
+        const aadBytes = enc.encode(`phone-drop-v2:${pairing.channelId}:${itemId}:phone`);
         const keyBytes = b64ToBytes(pairing.keyB64);
         const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
         const ctBuf = await crypto.subtle.encrypt(
@@ -338,15 +791,17 @@
         });
 
         if (resp.status === 401 || resp.status === 403) {
+          stopPolling();
           throw new Error("Pairing revoked — re-pair on laptop.");
         }
         if (!resp.ok) {
           const errText = await resp.text().catch(() => "");
           if (errText.includes("FORBIDDEN")) {
+            stopPolling();
             throw new Error("Pairing revoked — re-pair on laptop.");
           }
           if (errText.includes("TOO_MANY_REQUESTS")) {
-            throw new Error("Laptop queue full (20 pending drops). Unlock laptop to clear.");
+            throw new Error("Phone Drop channel is full (50 items or 40 MiB).");
           }
           throw new Error(`Upload failed (${resp.status}).`);
         }
@@ -366,7 +821,8 @@
         try {
           await encryptAndSubmit({ kind: "text", text }, new Uint8Array(0));
           textEl.value = "";
-          showToast("Sent to laptop.", "ok");
+          showToast("Sent.", "ok");
+          await syncItems();
         } catch (err) {
           showToast(err && err.message ? err.message : "Failed to send text.", "err");
         } finally {
@@ -406,7 +862,7 @@
       function setBusy(busy) {
         btnSendText.disabled = busy;
         btnPasteSend.disabled = busy;
-        btnSendImage.disabled = busy;
+        btnPickImage.disabled = busy;
       }
 
       btnSendText.addEventListener("click", () => sendTextValue(textEl.value));
@@ -429,14 +885,14 @@
         }
       });
 
-      btnSendImage.addEventListener("click", async () => {
+      btnPickImage.addEventListener("click", () => fileEl.click());
+
+      fileEl.addEventListener("change", async () => {
         const file = fileEl.files && fileEl.files[0];
-        if (!file) {
-          showToast("Choose an image first.", "err");
-          return;
-        }
+        if (!file) return;
         if (!ALLOWED_MIMES.has(file.type)) {
           showToast("Unsupported image type. Use PNG, JPEG, WEBP, or GIF.", "err");
+          fileEl.value = "";
           return;
         }
         setBusy(true);
@@ -456,7 +912,8 @@
             payload.bytes
           );
           fileEl.value = "";
-          showToast("Image sent to laptop.", "ok");
+          showToast("Image sent.", "ok");
+          await syncItems();
         } catch (err) {
           showToast(err && err.message ? err.message : "Failed to send image.", "err");
         } finally {
@@ -464,14 +921,38 @@
         }
       });
 
-      btnUnpair.addEventListener("click", () => {
+      btnUnpair.addEventListener("click", async () => {
+        const pairing = loadPairing();
+        stopPolling();
+        if (pairing) {
+          await fetch(`${pairing.supabaseUrl}/rest/v1/rpc/unpair_phone_drop`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              apikey: pairing.anonKey,
+              Authorization: `Bearer ${pairing.anonKey}`,
+            },
+            body: JSON.stringify({
+              p_channel_id: pairing.channelId,
+              p_write_token_b64: pairing.writeTokenB64,
+            }),
+          }).catch(() => {});
+        }
+        clearLocalItems();
         localStorage.removeItem(STORAGE_KEY);
         showToast("Unpaired this phone.", "ok");
         render();
       });
 
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && loadPairing()) {
+          void syncItems();
+        }
+      });
+
       tryImportFragment();
       render();
+      startPolling();
     })();
   </script>
 </body>

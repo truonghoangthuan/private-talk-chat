@@ -11,7 +11,32 @@ use zeroize::Zeroizing;
 use crate::platform::clipboard::sanitize_download_filename;
 
 pub const PHONE_DROP_MAX_TEXT_BYTES: usize = 65_536;
+pub const PHONE_DROP_MAX_RAW_IMAGE_BYTES: usize = 3 * 1024 * 1024;
 pub const PHONE_DROP_MAX_CIPHERTEXT_BYTES: usize = 4_194_304;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneDropSender {
+    Phone,
+    Desktop,
+}
+
+impl PhoneDropSender {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    pub fn from_str_strict(s: &str) -> Result<Self, String> {
+        match s {
+            "phone" => Ok(Self::Phone),
+            "desktop" => Ok(Self::Desktop),
+            _ => Err("invalid phone drop sender".to_string()),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum PhoneDropPayload {
@@ -35,8 +60,8 @@ enum PhoneDropMeta {
     },
 }
 
-pub fn build_phone_drop_aad(channel_id: Uuid, item_id: Uuid) -> Vec<u8> {
-    format!("phone-drop-v1:{channel_id}:{item_id}").into_bytes()
+pub fn build_phone_drop_aad(channel_id: Uuid, item_id: Uuid, sender: PhoneDropSender) -> Vec<u8> {
+    format!("phone-drop-v2:{channel_id}:{item_id}:{}", sender.as_str()).into_bytes()
 }
 
 pub fn hash_write_token(write_token: &[u8; 32]) -> [u8; 32] {
@@ -61,6 +86,7 @@ pub fn encrypt_phone_drop(
     key: &[u8; 32],
     channel_id: Uuid,
     item_id: Uuid,
+    sender: PhoneDropSender,
     payload: &PhoneDropPayload,
 ) -> Result<([u8; 12], Vec<u8>), String> {
     let (meta, raw_bytes): (PhoneDropMeta, &[u8]) = match payload {
@@ -78,12 +104,10 @@ pub fn encrypt_phone_drop(
             if bytes.is_empty() {
                 return Err("image payload cannot be empty".to_string());
             }
-            if !matches!(
-                mime_type.as_str(),
-                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-            ) {
-                return Err("unsupported image mime type".to_string());
+            if bytes.len() > PHONE_DROP_MAX_RAW_IMAGE_BYTES {
+                return Err("image payload exceeds 3 MiB limit".to_string());
             }
+            validate_image_magic(mime_type, bytes)?;
             (
                 PhoneDropMeta::Image {
                     file_name: file_name.clone(),
@@ -107,7 +131,7 @@ pub fn encrypt_phone_drop(
     OsRng.fill_bytes(&mut nonce_bytes);
 
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "invalid key".to_string())?;
-    let aad = build_phone_drop_aad(channel_id, item_id);
+    let aad = build_phone_drop_aad(channel_id, item_id, sender);
     let ciphertext = cipher
         .encrypt(
             Nonce::from_slice(&nonce_bytes),
@@ -129,6 +153,7 @@ pub fn decrypt_phone_drop(
     key: &[u8; 32],
     channel_id: Uuid,
     item_id: Uuid,
+    sender: PhoneDropSender,
     nonce: &[u8],
     ciphertext: &[u8],
 ) -> Result<PhoneDropPayload, String> {
@@ -140,7 +165,7 @@ pub fn decrypt_phone_drop(
     }
 
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "invalid key".to_string())?;
-    let aad = build_phone_drop_aad(channel_id, item_id);
+    let aad = build_phone_drop_aad(channel_id, item_id, sender);
     let plaintext = Zeroizing::new(
         cipher
             .decrypt(

@@ -282,8 +282,20 @@ pub struct PhoneDropItemRow {
     pub id: Uuid,
     pub channel_id: Uuid,
     pub user_id: Uuid,
+    pub sender: crate::crypto::phone_drop::PhoneDropSender,
     pub nonce: Vec<u8>,
     pub ciphertext: Vec<u8>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneDropPhoneListEntry {
+    pub id: Uuid,
+    pub sender: crate::crypto::phone_drop::PhoneDropSender,
+    pub byte_size: usize,
+    pub nonce: Option<Vec<u8>>,
+    pub ciphertext: Option<Vec<u8>>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
