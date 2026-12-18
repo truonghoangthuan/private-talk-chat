@@ -13,23 +13,62 @@ interface AppShellProps {
   stage: ReactNode;
   inspector?: ReactNode;
   sidebarCollapsed?: boolean;
+  onCloseSidebar?: () => void;
 }
 
 const KEYBOARD_RESIZE_STEP_PX = 16;
+export const NARROW_LAYOUT_BREAKPOINT_PX = 720;
+const MIN_STAGE_WIDTH_PX = 320;
+
+export function computeEffectiveSidebarWidth(preferredWidth: number, viewportWidth: number): number {
+  const clampedPreferred = clampSidebarWidth(preferredWidth);
+  const maxForStage = viewportWidth - MIN_STAGE_WIDTH_PX;
+  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(clampedPreferred, maxForStage));
+}
 
 export function AppShell({
   sidebar,
   stage,
   inspector,
   sidebarCollapsed = false,
+  onCloseSidebar,
 }: AppShellProps) {
   const sidebarId = useId();
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth());
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280
+  );
+  const [isNarrow, setIsNarrow] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    if (typeof window.matchMedia === "function") {
+      return window.matchMedia(`(max-width: ${NARROW_LAYOUT_BREAKPOINT_PX - 1}px)`).matches;
+    }
+    return window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX;
+  });
   const [isResizing, setIsResizing] = useState(false);
   const widthRef = useRef(sidebarWidth);
   widthRef.current = sidebarWidth;
   const rafRef = useRef<number | null>(null);
   const pendingWidthRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia(`(max-width: ${NARROW_LAYOUT_BREAKPOINT_PX - 1}px)`)
+        : null;
+    const syncViewport = () => {
+      setViewportWidth(window.innerWidth);
+      setIsNarrow(mq ? mq.matches : window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX);
+    };
+    syncViewport();
+    window.addEventListener("resize", syncViewport);
+    mq?.addEventListener("change", syncViewport);
+    return () => {
+      window.removeEventListener("resize", syncViewport);
+      mq?.removeEventListener("change", syncViewport);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isResizing) return;
@@ -73,18 +112,34 @@ export function AppShell({
     };
   }, [isResizing]);
 
+  const effectiveSidebarWidth = computeEffectiveSidebarWidth(sidebarWidth, viewportWidth);
+
   return (
     <div
       className={`flex flex-1 min-h-0 w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] select-none ${
-        isResizing && !sidebarCollapsed ? "cursor-col-resize" : ""
-      }`}
+        !isNarrow ? "px-3 pb-3 gap-3" : ""
+      } ${isResizing && !sidebarCollapsed && !isNarrow ? "cursor-col-resize" : ""}`}
     >
-      {!sidebarCollapsed && (
+      {!sidebarCollapsed && isNarrow && (
+        <div
+          className="fixed top-8 inset-x-0 bottom-0 z-40 flex bg-black/50 backdrop-blur-xs"
+          onClick={() => onCloseSidebar?.()}
+        >
+          <aside
+            id={sidebarId}
+            onClick={(e) => e.stopPropagation()}
+            className="w-72 max-w-[calc(100vw-3rem)] h-full bg-[var(--bg-canvas)] border-r border-[var(--border-subtle)] shadow-[var(--shadow-elevated)] flex flex-col"
+          >
+            {sidebar}
+          </aside>
+        </div>
+      )}
+      {!sidebarCollapsed && !isNarrow && (
         <>
           <aside
             id={sidebarId}
-            style={{ width: sidebarWidth }}
-            className="shrink-0 max-w-full border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col"
+            style={{ width: effectiveSidebarWidth }}
+            className="shrink-0 max-w-full bg-[var(--bg-canvas)] flex flex-col"
           >
             {sidebar}
           </aside>
@@ -95,8 +150,8 @@ export function AppShell({
             aria-controls={sidebarId}
             aria-valuemin={MIN_SIDEBAR_WIDTH}
             aria-valuemax={MAX_SIDEBAR_WIDTH}
-            aria-valuenow={sidebarWidth}
-            aria-valuetext={`${sidebarWidth} pixels`}
+            aria-valuenow={effectiveSidebarWidth}
+            aria-valuetext={`${effectiveSidebarWidth} pixels`}
             tabIndex={0}
             title="Drag, use Left/Right arrows, or Double-click to reset sidebar width"
             onDoubleClick={() => {
@@ -127,7 +182,7 @@ export function AppShell({
           />
         </>
       )}
-      <main className="flex-1 min-w-0 flex flex-col bg-[var(--bg-canvas)]">
+      <main className="@container flex-1 min-w-0 flex flex-col overflow-hidden bg-[var(--bg-surface)] sm:rounded-2xl sm:border sm:border-[var(--border-subtle)] sm:shadow-[var(--shadow-sheet)]">
         {stage}
       </main>
       {inspector}

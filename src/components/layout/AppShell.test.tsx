@@ -1,0 +1,59 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { AppShell, computeEffectiveSidebarWidth } from "./AppShell";
+import { VaultInspector } from "../chat/VaultInspector";
+import type { ConversationDto } from "../../lib/types";
+
+describe("AppShell responsive layout", () => {
+  it("clamps sidebar width so stage retains at least 320px while respecting MIN_SIDEBAR_WIDTH", () => {
+    expect(computeEffectiveSidebarWidth(480, 640)).toBe(320);
+    expect(computeEffectiveSidebarWidth(280, 440)).toBe(220);
+    expect(computeEffectiveSidebarWidth(280, 1280)).toBe(280);
+  });
+
+  it("renders <main> with @container and Alabaster & Ink floating sheet styling on wide viewports", () => {
+    const html = renderToStaticMarkup(
+      <AppShell sidebar={<div>Sidebar</div>} stage={<div>Stage</div>} />
+    );
+    const mainTag = html.match(/<main[^>]*>/)?.[0] ?? "";
+    expect(mainTag).toContain("@container");
+    expect(mainTag).toContain("bg-[var(--bg-surface)]");
+    expect(mainTag).toContain("shadow-[var(--shadow-sheet)]");
+    expect(mainTag).toContain("rounded-2xl");
+  });
+
+  it("caps VaultInspector aside width with max-w-[calc(100vw-2rem)]", () => {
+    const conversation: ConversationDto = {
+      id: "conv-1",
+      is_group: false,
+      name: "Alice",
+      host_id: null,
+      current_epoch: 1,
+      needs_rekey: false,
+      channel_fingerprint: "fp-1",
+      members: [],
+      latest_preview: null,
+      latest_timestamp: null,
+      unread_count: 0,
+      is_self: false,
+      unread_attention_message_ids: [],
+      updated_at: "2026-11-26T10:00:00Z",
+    };
+    const html = renderToStaticMarkup(
+      <VaultInspector
+        open={true}
+        onClose={vi.fn()}
+        conversation={conversation}
+        messages={[]}
+        pinnedMessages={[]}
+        onlineUserIds={new Set()}
+        currentUserId="me"
+        onUnpinMessage={async () => {}}
+        onOpenGroupDrawer={() => {}}
+        onJumpToMessage={vi.fn()}
+      />
+    );
+    const asideTag = html.match(/<aside[^>]*aria-label="Vault Inspector"[^>]*>/)?.[0] ?? "";
+    expect(asideTag).toContain("max-w-[calc(100vw-2rem)]");
+  });
+});

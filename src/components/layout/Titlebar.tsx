@@ -71,7 +71,7 @@ export function Titlebar({
     <header
       data-tauri-drag-region
       onDoubleClick={() => void handleToggleMaximize()}
-      className="h-8 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] text-[var(--text-primary)] z-50"
+      className="h-8 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-canvas)] text-[var(--text-primary)] z-50"
     >
       <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
         {unlocked && onToggleSidebar && (
@@ -123,7 +123,7 @@ export function Titlebar({
           >
             <Search className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Search</span>
-            <kbd className="text-[0.6875rem] opacity-75 font-mono">Ctrl+K</kbd>
+            <kbd className="text-xs opacity-75 font-mono">Ctrl+K</kbd>
           </button>
         )}
 
