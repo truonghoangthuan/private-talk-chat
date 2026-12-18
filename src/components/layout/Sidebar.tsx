@@ -371,7 +371,7 @@ export const Sidebar = memo(function Sidebar({
 
   return (
     <div className="flex flex-col h-full min-w-0">
-      <div className="px-3 pt-3 pb-2 border-b border-[var(--border-subtle)] shrink-0">
+      <div className="px-3 pt-3 shrink-0">
         <div className="flex items-center justify-between mb-2">
           <h1 className="text-[0.9375rem] leading-5 font-semibold tracking-tight">Vault</h1>
           <div className="flex items-center gap-1">

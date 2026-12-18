@@ -268,7 +268,6 @@ it("omits Tag nickname button and uses seal tokens for E2EE badge", () => {
       onToggleInspector={() => {}}
       onToggleSearch={() => {}}
       onOpenGroupDrawer={() => {}}
-      onEditNickname={() => {}}
     />,
   );
   expect(markup).not.toContain('aria-label="Edit local nickname"');

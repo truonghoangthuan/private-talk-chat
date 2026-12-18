@@ -86,7 +86,6 @@ export interface WorkspaceModalsProps {
   activeConversation: ConversationDto | null;
   conversations: ConversationDto[];
   setConversations: Setter<ConversationDto[]>;
-  setSelectedConversationId?: Setter<string | null>;
   selectedConversationIdRef: MutableRefObject<string | null>;
   handleLeaveGroup: GroupProps["onLeaveGroup"];
   nicknameTarget: NicknameTarget | null;

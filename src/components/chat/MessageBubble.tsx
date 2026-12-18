@@ -1085,7 +1085,7 @@ export const MessageBubble = memo(function MessageBubble({
                 ) : (
                   <span
                     key={s.user_id}
-                    className="w-4 h-4 rounded-full bg-[var(--accent-primary)]/80 text-white text-[0.625rem] font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
+                    className="w-4 h-4 rounded-full bg-[var(--accent-primary)]/80 text-white text-xs leading-none font-bold flex items-center justify-center ring-1 ring-[var(--bg-canvas)]"
                   >
                     {Array.from(seenName.trim())[0]?.toUpperCase() || "?"}
                   </span>

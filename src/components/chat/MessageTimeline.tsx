@@ -460,7 +460,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             <div
               role="status"
               aria-label="Loading messages"
-              className="flex flex-col justify-end gap-3 h-full py-2"
+              className="w-full max-w-4xl mx-auto flex flex-col justify-end gap-3 h-full py-2"
             >
               {(
                 [

@@ -2039,7 +2039,6 @@ export function App() {
                   onToggleSearch={handleToggleSearch}
                   onOpenGroupDrawer={handleOpenGroupDrawer}
                   contactNicknames={contactNicknames}
-                  onEditNickname={setNicknameTarget}
                   isWindowFocused={isWindowFocused}
                   onAvatarClick={handleAvatarClick}
                 />
@@ -2191,6 +2190,12 @@ export function App() {
                     onClick={() => {
                       setSidebarTab("contacts");
                       setSidebarCollapsed(false);
+                      saveSidebarCollapsed(false);
+                      requestAnimationFrame(() => {
+                        document
+                          .querySelector<HTMLInputElement>('#sidebar-panel-contacts input[type="text"]')
+                          ?.focus();
+                      });
                     }}
                     className="ui-btn-primary text-xs font-medium"
                   >
@@ -2238,7 +2243,6 @@ export function App() {
         activeConversation={activeConversation}
         conversations={conversations}
         setConversations={setConversations}
-        setSelectedConversationId={setSelectedConversationId}
         selectedConversationIdRef={selectedConversationIdRef}
         handleLeaveGroup={handleLeaveGroup}
         nicknameTarget={nicknameTarget}

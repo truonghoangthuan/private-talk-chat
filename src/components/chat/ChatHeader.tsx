@@ -17,11 +17,6 @@ interface ChatHeaderProps {
   onToggleSearch: () => void;
   onOpenGroupDrawer: () => void;
   contactNicknames?: Record<string, string>;
-  onEditNickname?: (target: {
-    userId: string;
-    originalDisplayName: string;
-    username: string;
-  }) => void;
   isWindowFocused?: boolean;
   onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
 }

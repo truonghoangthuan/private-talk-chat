@@ -106,6 +106,10 @@ export function ProfileModal({
 }: ProfileModalProps) {
   const titleId = useId();
   const [displayName, setDisplayName] = useState(user.display_name);
+  const [localSendShortcut, setLocalSendShortcut] = useState<ComposerSendShortcut>(
+    () => sendShortcutProp ?? loadComposerSendShortcutPreference()
+  );
+  const effectiveSendShortcut = sendShortcutProp ?? localSendShortcut;
   const [avatarFilePath, setAvatarFilePath] = useState<string>("");
   const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -358,10 +362,12 @@ export function ProfileModal({
             <button
               type="button"
               role="switch"
-              aria-checked={(sendShortcutProp ?? loadComposerSendShortcutPreference()) === "ctrl_enter"}
+              aria-label="Send with Ctrl+Enter"
+              aria-checked={effectiveSendShortcut === "ctrl_enter"}
               onClick={() => {
-                const current = sendShortcutProp ?? loadComposerSendShortcutPreference();
-                const next: ComposerSendShortcut = current === "ctrl_enter" ? "enter" : "ctrl_enter";
+                const next: ComposerSendShortcut =
+                  effectiveSendShortcut === "ctrl_enter" ? "enter" : "ctrl_enter";
+                setLocalSendShortcut(next);
                 saveComposerSendShortcutPreference(next);
                 onChangeSendShortcut?.(next);
               }}

@@ -117,7 +117,7 @@ export function UserStatusDock({
   };
 
   return (
-    <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2 py-2 flex flex-wrap items-center justify-between gap-1.5">
+    <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 flex flex-wrap items-center justify-between gap-1.5">
       {statusOpen && onChangePresence && (
         <div
           ref={popoverRef}
@@ -261,7 +261,7 @@ export function UserStatusDock({
           )}
           <span
             aria-hidden="true"
-            className={`absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full ${presenceMeta.dotClass} ring-2 ring-[var(--bg-surface)]`}
+            className={`absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full ${presenceMeta.dotClass} ring-2 ring-[var(--bg-canvas)]`}
           />
         </button>
         <button

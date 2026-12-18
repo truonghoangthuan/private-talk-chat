@@ -161,6 +161,7 @@ export function MessageComposer({
   const [showMoreActions, setShowMoreActions] = useState(false);
   const moreActionsRef = useRef<HTMLDivElement>(null);
   const moreActionsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const composerRootRef = useRef<HTMLDivElement | null>(null);
   const [mentionState, setMentionState] = useState<{ query: string; start: number } | null>(
     null
   );
@@ -233,9 +234,20 @@ export function MessageComposer({
     };
     document.addEventListener("mousedown", handlePointerDown);
     window.addEventListener("blur", handleWindowBlur);
+    const rootEl = composerRootRef.current;
+    const ro =
+      typeof ResizeObserver !== "undefined" && rootEl
+        ? new ResizeObserver(() => {
+            if (rootEl.clientWidth >= 448) {
+              setShowMoreActions(false);
+            }
+          })
+        : null;
+    ro?.observe(rootEl!);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
       window.removeEventListener("blur", handleWindowBlur);
+      ro?.disconnect();
     };
   }, [showMoreActions]);
 
@@ -964,6 +976,7 @@ export function MessageComposer({
 
   return (
     <div
+      ref={composerRootRef}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
       className="relative px-3 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
@@ -1100,7 +1113,7 @@ export function MessageComposer({
 
       <form
         onSubmit={handleSubmit}
-        className="flex items-end gap-1 sm:gap-2 relative rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2 py-1.5"
+        className="flex items-end gap-1 sm:gap-2 relative rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2 py-1.5 transition-[border-color,box-shadow] focus-within:border-[var(--focus-ring)] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--focus-ring)_22%,transparent)]"
       >
         <div ref={moreActionsRef} className="relative shrink-0 @md:hidden">
           <button
@@ -1244,7 +1257,7 @@ export function MessageComposer({
             onKeyDown={handleKeyDown}
             aria-label="Write an encrypted message"
             placeholder="Write an encrypted message..."
-            className="ui-input flex-1 min-w-0 min-h-9 px-3 sm:px-3.5 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden"
+            className="flex-1 min-w-0 min-h-9 px-2 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden bg-transparent border-0 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
         </div>
 
