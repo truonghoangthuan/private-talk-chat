@@ -1,14 +1,96 @@
 # Changelog
 
-All notable changes to Bloop are documented here. Format loosely follows
+All notable changes to Zahoo are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-Entries below "## [Unreleased]" are added automatically by the recurring
-autonomous dev job (branch prefix `auto/`), one line per merged PR, in the
-form: `- <type>: <summary> (#<PR>)` with the originating issue noted when
-applicable.
-
 ## [Unreleased]
+
+## [1.2.0] - 2026-12-18
+
+- feat(phone-drop): upgrade Phone Drop to a two-way 24-hour E2EE chat feed (`phone-drop-v2` AAD), lazy image fetch, server unpair, and a dedicated sidebar conversation
+- docs(contracts): update Phone Drop IPC and Supabase two-way contracts
+
+## [1.1.0] - 2026-12-17
+
+- feat(phone-drop): add E2EE Phone Drop companion web app (`phone-drop-web/`) with QR pairing (#271)
+- fix(icons): encode sub-256px ICO frames as `BITMAPINFOHEADER` DIBs (#270)
+
+## [1.0.4] - 2026-12-17
+
+- feat(ui): allow resizing the desktop window down to 440px width (#268)
+- fix(ui): prevent portrait image clipping and zoom cropping in the media lightbox (#265)
+- feat(notifications): strengthen Windows desktop alerts (#267)
+- feat(ui): redesign the Zahoo app icon as a `Z!` monogram (#266)
+
+## [1.0.3] - 2026-12-17
+
+- feat(ui): unify modal focus trapping, topmost Escape stacking, backdrop positioning, and UI switch primitives (#263)
+- feat(ui): add password visibility toggles and strength meter to security settings, clipboard copy confirmation, and Tab-completable autocomplete
+- fix(ui): resolve Titlebar z-index collisions, outside-click dismissal on emoji/status popovers, light-mode contrast leaks, and narrow-window layout issues
+
+## [1.0.2] - 2026-12-14
+
+- fix(security): remediate audit findings across cryptography, RLS, session handling, UI, and hygiene
+
+## [1.0.1] - 2026-12-11
+
+- feat(ui): refine daily chat speed, Zahoo purple palette, typography, and chat controls
+- feat(rebrand): rebrand Bloop to Zahoo (`Run\Zahoo --startup-minimized` with legacy migration), add activity leaderboard, profile card, and taskbar badge styles
+- feat(chat): add E2EE conversation backgrounds, group change notices, collapsible sidebar, lightbox pan, and 100-char topic limit
+- fix(chat,windows): prevent reply bubble overflow and open external links in the default browser
+
+## [1.0.0] - 2026-12-09
+
+- fix(chat,windows): deduplicate seen avatars, allow local IPC CSP, and fix taskbar unread badge
+
+## [0.7.4] - 2026-12-04
+
+- perf(app): improve conversation switching, startup, idle I/O, realtime sync, and media streaming
+- feat(chat): add daily chat controls and everyday chat boosters
+
+## [0.7.3] - 2026-12-02
+
+- fix(chat): hydrate single-message polls, portal reaction picker, and style scrollbars
+
+## [0.7.2] - 2026-12-02
+
+- fix(app): move React hooks above early returns to prevent startup dark screen
+
+## [0.7.1] - 2026-12-01
+
+- fix(test): fix attachment preview test
+
+## [0.7.0] - 2026-11-30
+
+- feat(chat): add instant chat UX, rich conversation context, daily chat essentials, and multi-file attachment queue with inline paste thumbnails
+
+## [0.6.2] - 2026-11-30
+
+- fix(audit): remediate 15 security, correctness, and hygiene audit items
+
+## [0.6.1] - 2026-11-28
+
+- fix(chat): use distinct React keys for timeline and composer
+
+## [0.6.0] - 2026-11-28
+
+- feat(vault,security): expand vault messaging and desktop security suite
+- fix(security,ui,perf): remediate 16 audit findings
+
+## [0.5.0] - 2026-11-27
+
+- feat(ui,security): Sealed Vault UX overhaul, E2EE reactions, notification privacy, system tray, and Quick Lock
+- feat(chat): simplify chat header and timeline metadata
+
+## [0.4.4] - 2026-11-26
+
+- fix(chat): resolve media display, lightbox, clipboard paste, emoji picker, and composer scrollbar issues
+
+## [0.4.3] - 2026-11-25
+
+- perf: remediate performance, smoothness, and reliability findings
+
+## [0.4.2] - 2026-11-23
 
 - fix: show a clear keyboard focus ring on the Load earlier messages button (issue #232)
 
