@@ -17,6 +17,7 @@ import {
   countUnreadPhoneDropItems,
   filterActivePhoneDropItems,
   getPhoneDropLastReadAt,
+  isNewerIsoTimestamp,
   setPhoneDropLastReadAt,
 } from "./lib/phone-drop";
 import { PHONE_DROP_CONVERSATION_ID, type PhoneDropItemDto } from "./lib/types";
@@ -40,7 +41,7 @@ const AuthScreen = lazy(() =>
 const LockScreen = lazy(() =>
   import("./components/modals/LockScreen").then((m) => ({ default: m.LockScreen }))
 );
-import { tauriClient } from "./lib/tauri-client";
+import { extractErrorCode, tauriClient } from "./lib/tauri-client";
 import { UserProfileCard, type ProfilePreviewTarget } from "./components/common/UserProfileCard";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
@@ -1343,8 +1344,7 @@ export function App() {
       const items = await tauriClient.phoneDropListItems();
       setPhoneDropItems(filterActivePhoneDropItems(items));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("NOT_PAIRED")) {
+      if (extractErrorCode(err) === "NOT_PAIRED") {
         setPhoneDropStatus({
           paired: false,
           channel_id: null,
@@ -1445,11 +1445,9 @@ export function App() {
 
   useEffect(() => {
     if (!user?.id || selectedConversationId !== PHONE_DROP_CONVERSATION_ID) return;
-    const latestTs =
-      phoneDropItems.length > 0
-        ? phoneDropItems[phoneDropItems.length - 1].created_at
-        : new Date().toISOString();
-    if (!phoneDropLastReadAt || latestTs > phoneDropLastReadAt) {
+    if (phoneDropItems.length === 0) return;
+    const latestTs = phoneDropItems[phoneDropItems.length - 1].created_at;
+    if (isNewerIsoTimestamp(latestTs, phoneDropLastReadAt)) {
       setPhoneDropLastReadAt(user.id, latestTs);
       setPhoneDropLastReadAtState(latestTs);
     }

@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use base64::{engine::general_purpose::STANDARD as B64, engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
 use chrono::{Duration, Utc};
 use private_talk_lib::commands::auth::seal_session_keys_immediately;
+use private_talk_lib::commands::media_protocol_url;
 use private_talk_lib::commands::phone_drop::{
     load_verified_phone_drop_image_bytes, phone_drop_delete_item_core,
-    phone_drop_list_items_core, phone_drop_pair_create_core, phone_drop_send_image_core,
-    phone_drop_send_text_core, phone_drop_status_core,
+    phone_drop_list_items_core, phone_drop_media_url, phone_drop_pair_create_core,
+    phone_drop_send_image_core, phone_drop_send_text_core, phone_drop_status_core,
 };
 use private_talk_lib::commands::AppState;
 use private_talk_lib::handle_media_protocol;
@@ -740,6 +741,16 @@ async fn delete_item_removes_row_and_evicts_media_cache() {
         .await
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn phone_drop_media_url_matches_platform_media_protocol_url() {
+    let cid = Uuid::new_v4();
+    let iid = Uuid::new_v4();
+    assert_eq!(
+        phone_drop_media_url(cid, iid),
+        media_protocol_url(&format!("/phone-drop/{cid}/{iid}"))
+    );
 }
 
 #[tokio::test]

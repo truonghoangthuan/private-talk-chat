@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { preparePhoneDropImageForUpload } from "../../lib/phone-drop";
+import { extractErrorMessage } from "../../lib/tauri-client";
 import type { PhoneDropItemDto, PhoneDropStatusDto } from "../../lib/types";
 import { formatSidebarTimestamp } from "../../lib/formatting";
 
@@ -69,7 +70,7 @@ export function PhoneDropConversationView({
       await onSendText(trimmed);
       setDraft("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to send text.");
+      setError(extractErrorMessage(e));
     } finally {
       setSending(false);
     }
@@ -86,7 +87,7 @@ export function PhoneDropConversationView({
         await onSendImage(prepared.fileName, prepared.mimeType, prepared.bytesBase64);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to send image.");
+      setError(extractErrorMessage(e));
     } finally {
       setSending(false);
     }
@@ -109,7 +110,23 @@ export function PhoneDropConversationView({
       setCopiedId(itemId);
       setTimeout(() => setCopiedId((prev) => (prev === itemId ? null : prev)), 1500);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to copy image.");
+      setError(extractErrorMessage(e));
+    }
+  };
+
+  const handleSaveImage = async (itemId: string) => {
+    try {
+      await onSaveImage(itemId);
+    } catch (e) {
+      setError(extractErrorMessage(e));
+    }
+  };
+
+  const handleDeleteItem = async (itemId: string) => {
+    try {
+      await onDeleteItem(itemId);
+    } catch (e) {
+      setError(extractErrorMessage(e));
     }
   };
 
@@ -267,7 +284,7 @@ export function PhoneDropConversationView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void onSaveImage(item.id)}
+                              onClick={() => void handleSaveImage(item.id)}
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
                             >
                               <Download className="w-3 h-3" />
@@ -277,7 +294,7 @@ export function PhoneDropConversationView({
                         )}
                         <button
                           type="button"
-                          onClick={() => void onDeleteItem(item.id)}
+                          onClick={() => void handleDeleteItem(item.id)}
                           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] text-rose-400"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -335,9 +352,18 @@ export function PhoneDropConversationView({
                   }
                 }}
                 onPaste={(e) => {
-                  const files = Array.from(e.clipboardData?.files ?? []).filter((f) =>
-                    f.type.startsWith("image/")
-                  );
+                  const files: File[] = [];
+                  for (const item of Array.from(e.clipboardData?.items ?? [])) {
+                    if (item.kind === "file" && item.type.startsWith("image/")) {
+                      const f = item.getAsFile();
+                      if (f) files.push(f);
+                    }
+                  }
+                  if (files.length === 0) {
+                    for (const f of Array.from(e.clipboardData?.files ?? [])) {
+                      if (f.type.startsWith("image/")) files.push(f);
+                    }
+                  }
                   if (files.length > 0) {
                     e.preventDefault();
                     void handleUploadFiles(files);
@@ -395,7 +421,7 @@ export function PhoneDropConversationView({
               </button>
               <button
                 type="button"
-                onClick={() => void onSaveImage(lightboxItem.id)}
+                onClick={() => void handleSaveImage(lightboxItem.id)}
                 className="px-3 py-1.5 rounded-lg bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" />

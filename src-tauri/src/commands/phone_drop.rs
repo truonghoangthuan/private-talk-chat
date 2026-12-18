@@ -54,7 +54,16 @@ pub struct PhoneDropItemDto {
 }
 
 pub fn phone_drop_media_url(channel_id: Uuid, item_id: Uuid) -> String {
-    format!("privatetalk-media://localhost/phone-drop/{channel_id}/{item_id}")
+    crate::commands::media_protocol_url(&format!("/phone-drop/{channel_id}/{item_id}"))
+}
+
+fn is_active_pairing_unlocked(state: &AppState, channel_id: Uuid) -> bool {
+    let guard = state.session.lock().expect("session lock");
+    guard
+        .as_ref()
+        .filter(|s| !s.is_locked)
+        .and_then(|s| s.phone_drop_pairing.as_ref())
+        .is_some_and(|p| p.channel_id == channel_id)
 }
 
 fn verification_failed_dto(row: &PhoneDropItemRow) -> PhoneDropItemDto {
@@ -382,16 +391,18 @@ pub async fn phone_drop_list_items_core(state: &AppState) -> Result<Vec<PhoneDro
     }
 
     // Eagerly cache at most the 16 newest valid images so Phone Drop does not thrash chat media.
-    for (item_id, expires_at, mime_type, bytes) in
-        decrypted_images.into_iter().rev().take(MAX_EAGER_PHONE_DROP_IMAGES)
-    {
-        state.media_cache.insert_with_expiry(
-            pairing.channel_id,
-            item_id,
-            mime_type,
-            bytes,
-            Some(expires_at),
-        );
+    if is_active_pairing_unlocked(state, pairing.channel_id) {
+        for (item_id, expires_at, mime_type, bytes) in
+            decrypted_images.into_iter().rev().take(MAX_EAGER_PHONE_DROP_IMAGES)
+        {
+            state.media_cache.insert_with_expiry(
+                pairing.channel_id,
+                item_id,
+                mime_type,
+                bytes,
+                Some(expires_at),
+            );
+        }
     }
 
     Ok(dtos)
@@ -415,13 +426,15 @@ pub async fn decrypt_phone_drop_item_by_id_core(
     };
     let (dto, img) = decrypt_row_to_dto(&pairing.key, pairing.channel_id, &row);
     if let Some((mime_type, bytes)) = img {
-        state.media_cache.insert_with_expiry(
-            pairing.channel_id,
-            row.id,
-            mime_type,
-            bytes,
-            Some(row.expires_at),
-        );
+        if is_active_pairing_unlocked(state, pairing.channel_id) {
+            state.media_cache.insert_with_expiry(
+                pairing.channel_id,
+                row.id,
+                mime_type,
+                bytes,
+                Some(row.expires_at),
+            );
+        }
     }
     Ok(Some(dto))
 }
@@ -528,13 +541,15 @@ pub async fn phone_drop_send_image_core(
         .await
         .map_err(AppError::from)?;
 
-    state.media_cache.insert_with_expiry(
-        pairing.channel_id,
-        row.id,
-        mime_type.clone(),
-        Zeroizing::new(raw_bytes),
-        Some(row.expires_at),
-    );
+    if is_active_pairing_unlocked(state, pairing.channel_id) {
+        state.media_cache.insert_with_expiry(
+            pairing.channel_id,
+            row.id,
+            mime_type.clone(),
+            Zeroizing::new(raw_bytes),
+            Some(row.expires_at),
+        );
+    }
 
     Ok(PhoneDropItemDto {
         id: row.id.to_string(),
@@ -632,6 +647,12 @@ pub async fn load_verified_phone_drop_image_bytes(
         ));
     };
 
+    if !is_active_pairing_unlocked(state, channel_id) {
+        return Err(AppError::new(
+            "SESSION_LOCKED",
+            "Session locked during phone drop media fetch.",
+        ));
+    }
     state.media_cache.insert_with_expiry(
         channel_id,
         row.id,

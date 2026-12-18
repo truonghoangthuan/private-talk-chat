@@ -29,6 +29,17 @@ export function setPhoneDropLastReadAt(userId: string, isoTimestamp: string): vo
   }
 }
 
+export function isNewerIsoTimestamp(
+  candidate: string,
+  current: string | null
+): boolean {
+  const candMs = Date.parse(candidate);
+  if (!Number.isFinite(candMs)) return false;
+  if (!current) return true;
+  const curMs = Date.parse(current);
+  return !Number.isFinite(curMs) || candMs > curMs;
+}
+
 export function filterActivePhoneDropItems(
   items: PhoneDropItemDto[],
   nowMs: number = Date.now()

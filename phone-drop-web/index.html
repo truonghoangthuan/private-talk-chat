@@ -620,14 +620,26 @@
                 showToast("Pairing revoked — re-pair on laptop.", "err");
                 return;
               }
-              if (!resp.ok) return;
+              if (!resp.ok) {
+                itemsById.delete(itemId);
+                return;
+              }
               const rows = await resp.json();
-              if (!Array.isArray(rows) || rows.length === 0) return;
+              if (!Array.isArray(rows) || rows.length === 0) {
+                itemsById.delete(itemId);
+                return;
+              }
               const decrypted = await decryptItem(pairing, rows[0]);
+              if (!loadPairing() || !itemsById.has(itemId)) {
+                if (decrypted.blobUrl) URL.revokeObjectURL(decrypted.blobUrl);
+                return;
+              }
               const existing = itemsById.get(itemId);
               if (existing && existing.blobUrl) URL.revokeObjectURL(existing.blobUrl);
               itemsById.set(itemId, decrypted);
               renderFeed();
+            } catch {
+              itemsById.delete(itemId);
             } finally {
               inFlightIds.delete(itemId);
               activeLazyCount -= 1;
@@ -672,7 +684,7 @@
             return;
           }
           const rows = await resp.json();
-          if (!Array.isArray(rows)) return;
+          if (!Array.isArray(rows) || !loadPairing()) return;
 
           const activeIds = new Set(rows.map((r) => r.id));
           let changed = false;
@@ -688,6 +700,10 @@
             if (itemsById.has(row.id)) continue;
             if (row.nonce_b64 && row.ciphertext_b64) {
               const decrypted = await decryptItem(pairing, row);
+              if (!loadPairing()) {
+                if (decrypted.blobUrl) URL.revokeObjectURL(decrypted.blobUrl);
+                return;
+              }
               itemsById.set(row.id, decrypted);
               changed = true;
             } else {

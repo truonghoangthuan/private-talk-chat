@@ -64,7 +64,7 @@ describe("PhoneDropConversationView", () => {
         file_name: "snap.png",
         mime_type: "image/png",
         byte_size: 1234,
-        media_url: "privatetalk-media://localhost/phone-drop/ch-1/d1",
+        media_url: "http://privatetalk-media.localhost/phone-drop/ch-1/d1",
         width: 100,
         height: 100,
       },
@@ -99,7 +99,7 @@ describe("PhoneDropConversationView", () => {
     );
 
     expect(html).toContain("from phone");
-    expect(html).toContain("privatetalk-media://localhost/phone-drop/ch-1/d1");
+    expect(html).toContain("http://privatetalk-media.localhost/phone-drop/ch-1/d1");
     expect(html).toContain("Copy");
     expect(html).toContain("Save");
     expect(html).toContain("Delete");

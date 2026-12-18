@@ -254,13 +254,13 @@ BEGIN
         CASE
             WHEN NOT (i.id = ANY(COALESCE(p_known_ids, ARRAY[]::uuid[])))
                  AND octet_length(i.ciphertext) <= 131072
-            THEN encode(i.nonce, 'base64')
+            THEN replace(encode(i.nonce, 'base64'), E'\n', '')
             ELSE NULL
         END AS nonce_b64,
         CASE
             WHEN NOT (i.id = ANY(COALESCE(p_known_ids, ARRAY[]::uuid[])))
                  AND octet_length(i.ciphertext) <= 131072
-            THEN encode(i.ciphertext, 'base64')
+            THEN replace(encode(i.ciphertext, 'base64'), E'\n', '')
             ELSE NULL
         END AS ciphertext_b64,
         i.created_at,
@@ -317,8 +317,8 @@ BEGIN
     SELECT
         i.id,
         i.sender,
-        encode(i.nonce, 'base64') AS nonce_b64,
-        encode(i.ciphertext, 'base64') AS ciphertext_b64,
+        replace(encode(i.nonce, 'base64'), E'\n', '') AS nonce_b64,
+        replace(encode(i.ciphertext, 'base64'), E'\n', '') AS ciphertext_b64,
         i.created_at,
         i.expires_at
     FROM public.phone_drop_items i

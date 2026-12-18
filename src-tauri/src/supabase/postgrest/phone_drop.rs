@@ -57,6 +57,11 @@ struct RemotePhoneDropGetItemDto {
     expires_at: DateTime<Utc>,
 }
 
+fn decode_pg_base64(raw: &str) -> Result<Vec<u8>, SupabaseError> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    B64.decode(&cleaned).map_err(|_| SupabaseError::InvalidResponse)
+}
+
 fn parse_remote_item(r: RemotePhoneDropItemDto) -> Result<PhoneDropItemRow, SupabaseError> {
     let sender = PhoneDropSender::from_str_strict(&r.sender)
         .map_err(|_| SupabaseError::InvalidResponse)?;
@@ -457,15 +462,13 @@ impl SupabaseClient {
                 let nonce = r
                     .nonce_b64
                     .as_deref()
-                    .map(|s| B64.decode(s))
-                    .transpose()
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                    .map(decode_pg_base64)
+                    .transpose()?;
                 let ciphertext = r
                     .ciphertext_b64
                     .as_deref()
-                    .map(|s| B64.decode(s))
-                    .transpose()
-                    .map_err(|_| SupabaseError::InvalidResponse)?;
+                    .map(decode_pg_base64)
+                    .transpose()?;
                 out.push(PhoneDropPhoneListEntry {
                     id: r.id,
                     sender,
@@ -548,12 +551,8 @@ impl SupabaseClient {
             };
             let sender = PhoneDropSender::from_str_strict(&r.sender)
                 .map_err(|_| SupabaseError::InvalidResponse)?;
-            let nonce = B64
-                .decode(&r.nonce_b64)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
-            let ciphertext = B64
-                .decode(&r.ciphertext_b64)
-                .map_err(|_| SupabaseError::InvalidResponse)?;
+            let nonce = decode_pg_base64(&r.nonce_b64)?;
+            let ciphertext = decode_pg_base64(&r.ciphertext_b64)?;
             return Ok(Some(PhoneDropItemRow {
                 id: r.id,
                 channel_id,
@@ -652,5 +651,15 @@ impl SupabaseClient {
         let mut store = self.local_store.lock().expect("local store lock");
         store.phone_drop_items.retain(|item| item.id != item_id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_pg_base64;
+
+    #[test]
+    fn decode_pg_base64_strips_postgres_newlines() {
+        assert_eq!(decode_pg_base64("SGVs\nbG8=\n").unwrap(), b"Hello");
     }
 }

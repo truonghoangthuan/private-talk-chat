@@ -4,6 +4,7 @@ import {
   countUnreadPhoneDropItems,
   filterActivePhoneDropItems,
   getPhoneDropLastReadAt,
+  isNewerIsoTimestamp,
   setPhoneDropLastReadAt,
 } from "./phone-drop";
 import type { PhoneDropItemDto } from "./types";
@@ -113,5 +114,15 @@ describe("phone-drop helpers", () => {
         makeItem({ status: "verification_failed", kind: null, text: null })
       )
     ).toBe("Verification failed");
+  });
+
+  it("compares ISO timestamps chronologically across +00:00 and Z formats", () => {
+    expect(
+      isNewerIsoTimestamp("2026-12-18T10:00:00.500000+00:00", "2026-12-18T10:00:00.100Z")
+    ).toBe(true);
+    expect(
+      isNewerIsoTimestamp("2026-12-18T10:00:00.050000+00:00", "2026-12-18T10:00:00.100Z")
+    ).toBe(false);
+    expect(isNewerIsoTimestamp("2026-12-18T10:00:00.000Z", null)).toBe(true);
   });
 });
