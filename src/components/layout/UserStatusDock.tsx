@@ -48,7 +48,6 @@ export function UserStatusDock({
   onLockSession,
   onOpenShortcuts,
   onOpenProfile,
-  onOpenPhoneDrop,
 }: UserStatusDockProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);

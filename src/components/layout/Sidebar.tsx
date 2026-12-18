@@ -163,7 +163,6 @@ export const Sidebar = memo(function Sidebar({
   contactNicknames,
   defaultBlockedExpanded = false,
   onEditNickname,
-  onCollapseSidebar,
   onPrewarmConversation,
   phoneDropPreview = "Pair phone to start",
   phoneDropTimestamp = null,
