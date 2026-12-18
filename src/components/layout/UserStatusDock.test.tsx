@@ -234,5 +234,11 @@ describe("UserStatusDock popover lifecycle", () => {
     expect(html).toContain("flex-wrap");
     expect(html).toContain("basis-32");
     expect(html).toContain("ml-auto");
+    expect(html).toContain('aria-label="Profile and settings"');
+    expect(html).toContain('aria-label="Lock session"');
+    expect(html).toContain('aria-label="Dark mode"');
+    expect(html).toContain('aria-label="Keyboard shortcuts"');
+    expect(html).not.toContain('aria-label="Phone Drop"');
+    expect(html).not.toContain('aria-label="Open settings"');
   });
 });

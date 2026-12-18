@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Keyboard, Lock, Moon, Settings, Smartphone, Sun } from "lucide-react";
+import { Check, Keyboard, Lock, Moon, Sun } from "lucide-react";
 import {
   computeStatusExpiryTimestamp,
   formatStatusExpiryRemaining,
@@ -35,7 +35,6 @@ interface UserStatusDockProps {
   onLockSession: () => void;
   onOpenShortcuts: () => void;
   onOpenProfile: () => void;
-  onOpenPhoneDrop?: () => void;
 }
 
 export function UserStatusDock({
@@ -277,23 +276,12 @@ export function UserStatusDock({
             {user.display_name}
           </div>
           <div className="text-xs truncate text-[var(--text-muted)]">
-            {myStatusNote ? `${presenceMeta.label} · ${myStatusNote}` : `@${user.username}`}
+            {myStatusNote ? `${presenceMeta.label} · ${myStatusNote}` : `@${user.username} · Settings`}
           </div>
         </button>
       </div>
 
       <div className="flex items-center gap-0.5 shrink-0 ml-auto">
-        {onOpenPhoneDrop && (
-          <button
-            type="button"
-            onClick={onOpenPhoneDrop}
-            aria-label="Phone Drop"
-            title="Phone Drop (E2EE)"
-            className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-          </button>
-        )}
         <button
           type="button"
           onClick={onLockSession}
@@ -323,16 +311,6 @@ export function UserStatusDock({
           className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
         >
           <Keyboard className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenProfile}
-          aria-label="Open settings"
-          title="Profile & Settings"
-          className="ui-icon-btn-sm hover:text-[var(--accent-text)]"
-        >
-          <Settings className="w-3.5 h-3.5" />
         </button>
       </div>
     </div>

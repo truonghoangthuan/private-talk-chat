@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { Download, Loader2, Wifi, WifiOff, X } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
-import { AppShell } from "./components/layout/AppShell";
+import { AppShell, NARROW_LAYOUT_BREAKPOINT_PX } from "./components/layout/AppShell";
 import { Sidebar, type SidebarTab } from "./components/layout/Sidebar";
 import { Titlebar } from "./components/layout/Titlebar";
 import { UserStatusDock } from "./components/layout/UserStatusDock";
@@ -466,6 +466,9 @@ export function App() {
   const handleSelectConversation = useCallback(
     (conversationId: string) => {
       setSelectedConversationId(conversationId);
+      if (typeof window !== "undefined" && window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX) {
+        setSidebarCollapsed(true);
+      }
       if (!user) return;
       setManuallyUnreadConversationIds((prev) => {
         if (!prev.includes(conversationId)) return prev;
@@ -1334,10 +1337,6 @@ export function App() {
   const handleToggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
   const handleOpenShortcuts = useCallback(() => setActiveModal("shortcuts"), []);
   const handleOpenProfile = useCallback(() => setActiveModal("profile"), []);
-  const handleOpenPhoneDrop = useCallback(
-    () => setSelectedConversationId(PHONE_DROP_CONVERSATION_ID),
-    [setSelectedConversationId]
-  );
 
   const refreshPhoneDropItems = useCallback(async () => {
     try {
@@ -1478,7 +1477,6 @@ export function App() {
           onLockSession={handleLockSession}
           onOpenShortcuts={handleOpenShortcuts}
           onOpenProfile={handleOpenProfile}
-          onOpenPhoneDrop={handleOpenPhoneDrop}
         />
       ) : null,
     [
@@ -1492,7 +1490,6 @@ export function App() {
       handleLockSession,
       handleOpenShortcuts,
       handleOpenProfile,
-      handleOpenPhoneDrop,
     ]
   );
 
@@ -1791,6 +1788,7 @@ export function App() {
         >
         <AppShell
         sidebarCollapsed={sidebarCollapsed}
+        onCloseSidebar={() => setSidebarCollapsed(true)}
         sidebar={
           <Sidebar
             currentUserId={user.id}
@@ -2166,12 +2164,31 @@ export function App() {
                   className="w-14 h-14 rounded-2xl object-cover shadow-md mb-3"
                 />
                 <h2 className="text-base font-semibold mb-1">
-                  Zahoo E2EE Workspace
+                  Zahoo Vault
                 </h2>
-                <p className="text-xs text-[var(--text-muted)] max-w-xs">
+                <p className="text-xs text-[var(--text-muted)] max-w-xs mb-5">
                   Select a conversation or add a contact by exact username to
                   start an encrypted chat.
                 </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSidebarTab("contacts");
+                      setSidebarCollapsed(false);
+                    }}
+                    className="ui-btn-primary text-xs font-medium"
+                  >
+                    Add Contact
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal("quick_switcher")}
+                    className="ui-btn-secondary text-xs font-medium"
+                  >
+                    Quick Switcher (Ctrl+K)
+                  </button>
+                </div>
               </div>
             )}
           </>
