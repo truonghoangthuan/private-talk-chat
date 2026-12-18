@@ -457,11 +457,7 @@ pub fn connect_realtime_for_session<R: Runtime>(
                         let st = app_clone.state::<AppState>();
                         let _ = outbox::outbox_flush_core(&st, Some(&app_clone)).await;
                         if st.is_session_unlocked() {
-                            if let Ok(items) = super::phone_drop::phone_drop_poll_core(&st).await {
-                                for dto in items {
-                                    let _ = app_clone.emit("phone_drop:received", &dto);
-                                }
-                            }
+                            let _ = app_clone.emit("phone_drop:sync_needed", serde_json::json!({}));
                         }
                     });
                 } else if event == "presence_state" || event == "presence_diff" {
@@ -1054,15 +1050,66 @@ pub fn connect_realtime_for_session<R: Runtime>(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
                             if change_type == "INSERT" {
+                                if let Some(id_str) = val
+                                    .pointer("/payload/data/record/id")
+                                    .and_then(|v| v.as_str())
+                                {
+                                    if let Ok(item_id) = Uuid::parse_str(id_str) {
+                                        tauri::async_runtime::spawn(async move {
+                                            let st = app_clone.state::<AppState>();
+                                            if !st.is_session_unlocked() {
+                                                return;
+                                            }
+                                            if let Ok(Some(dto)) =
+                                                super::phone_drop::decrypt_phone_drop_item_by_id_core(
+                                                    &st, item_id,
+                                                )
+                                                .await
+                                            {
+                                                let _ =
+                                                    app_clone.emit("phone_drop:item_added", &dto);
+                                            }
+                                        });
+                                    }
+                                }
+                            } else if change_type == "DELETE" {
+                                if let Some(id_str) = val
+                                    .pointer("/payload/data/old_record/id")
+                                    .and_then(|v| v.as_str())
+                                {
+                                    if let Ok(item_id) = Uuid::parse_str(id_str) {
+                                        let st = app_clone.state::<AppState>();
+                                        st.media_cache.remove_by_message_id(item_id);
+                                        let _ = app_clone.emit(
+                                            "phone_drop:item_deleted",
+                                            serde_json::json!({ "id": item_id.to_string() }),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        "phone_drop_channels" => {
+                            let change_type = val
+                                .pointer("/payload/data/type")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if change_type == "DELETE" {
+                                let deleted_id = val
+                                    .pointer("/payload/data/old_record/id")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(|s| Uuid::parse_str(s).ok());
                                 tauri::async_runtime::spawn(async move {
                                     let st = app_clone.state::<AppState>();
-                                    if !st.is_session_unlocked() {
-                                        return;
-                                    }
-                                    if let Ok(items) = super::phone_drop::phone_drop_poll_core(&st).await {
-                                        for dto in items {
-                                            let _ = app_clone.emit("phone_drop:received", &dto);
-                                        }
+                                    if let Ok(true) =
+                                        super::phone_drop::clear_stale_phone_drop_pairing_core(
+                                            &st, deleted_id,
+                                        )
+                                        .await
+                                    {
+                                        let _ = app_clone.emit(
+                                            "phone_drop:unpaired",
+                                            serde_json::json!({}),
+                                        );
                                     }
                                 });
                             }

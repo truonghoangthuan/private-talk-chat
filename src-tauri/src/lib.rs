@@ -74,11 +74,29 @@ fn is_bg_uri_path(uri_path: &str) -> bool {
     trimmed == "bg" || trimmed.starts_with("bg/")
 }
 
+pub fn parse_phone_drop_uri_path(uri_path: &str) -> Result<(Uuid, Uuid), StatusCode> {
+    let trimmed = uri_path.trim_start_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() != 3 || parts[0] != "phone-drop" {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    match (Uuid::parse_str(parts[1]), Uuid::parse_str(parts[2])) {
+        (Ok(c), Ok(i)) => Ok((c, i)),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+fn is_phone_drop_uri_path(uri_path: &str) -> bool {
+    let trimmed = uri_path.trim_start_matches('/');
+    trimmed == "phone-drop" || trimmed.starts_with("phone-drop/")
+}
+
 pub enum MediaProtocolSync {
     Ready(Response<Vec<u8>>),
     FetchAvatar(String),
     FetchBackground(Uuid, Uuid),
     FetchMedia(Uuid, Uuid),
+    FetchPhoneDrop(Uuid, Uuid),
 }
 
 fn empty_status_response(status: StatusCode) -> Response<Vec<u8>> {
@@ -244,6 +262,39 @@ pub fn resolve_media_protocol_with_range_sync(
         };
     }
 
+    if is_phone_drop_uri_path(uri_path) {
+        let (channel_id, item_id) = match parse_phone_drop_uri_path(uri_path) {
+            Ok(ids) => ids,
+            Err(status) => return MediaProtocolSync::Ready(empty_status_response(status)),
+        };
+        let active_channel_matches = {
+            let guard = state.session.lock().expect("session lock");
+            guard
+                .as_ref()
+                .filter(|s| !s.is_locked)
+                .and_then(|s| s.phone_drop_pairing.as_ref())
+                .is_some_and(|p| p.channel_id == channel_id)
+        };
+        if !active_channel_matches {
+            return MediaProtocolSync::Ready(empty_status_response(StatusCode::NOT_FOUND));
+        }
+        return match state.media_cache.get(channel_id, item_id) {
+            Some(entry) => {
+                if entry.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+                    state.media_cache.remove(channel_id, item_id);
+                    return MediaProtocolSync::Ready(empty_status_response(StatusCode::NOT_FOUND));
+                }
+                MediaProtocolSync::Ready(build_media_bytes_response(
+                    state,
+                    &entry.mime_type,
+                    &entry.bytes,
+                    range_header,
+                ))
+            }
+            None => MediaProtocolSync::FetchPhoneDrop(channel_id, item_id),
+        };
+    }
+
     let (conv_id, msg_id) = match parse_media_uri_path(uri_path) {
         Ok(ids) => ids,
         Err(status) => return MediaProtocolSync::Ready(empty_status_response(status)),
@@ -282,7 +333,8 @@ pub fn handle_media_protocol_with_range(
         MediaProtocolSync::Ready(resp) => resp,
         MediaProtocolSync::FetchAvatar(_)
         | MediaProtocolSync::FetchBackground(_, _)
-        | MediaProtocolSync::FetchMedia(_, _) => {
+        | MediaProtocolSync::FetchMedia(_, _)
+        | MediaProtocolSync::FetchPhoneDrop(_, _) => {
             empty_status_response(StatusCode::NOT_FOUND)
         }
     }
@@ -549,6 +601,34 @@ pub fn run() {
                         responder.respond(resp);
                     });
                 }
+                MediaProtocolSync::FetchPhoneDrop(channel_id, item_id) => {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app_handle.state::<AppState>();
+                        let resp = match commands::phone_drop::load_verified_phone_drop_image_bytes(
+                            &state,
+                            channel_id,
+                            item_id,
+                        )
+                        .await
+                        {
+                            Ok((entry, _)) if !state.is_session_unlocked() => {
+                                let _ = entry;
+                                empty_status_response(StatusCode::FORBIDDEN)
+                            }
+                            Ok((entry, _)) => build_media_bytes_response(
+                                &state,
+                                &entry.mime_type,
+                                &entry.bytes,
+                                range_header.as_deref(),
+                            ),
+                            Err(_) if !state.is_session_unlocked() => {
+                                empty_status_response(StatusCode::FORBIDDEN)
+                            }
+                            Err(_) => empty_status_response(StatusCode::NOT_FOUND),
+                        };
+                        responder.respond(resp);
+                    });
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -634,8 +714,12 @@ pub fn run() {
             commands::phone_drop::phone_drop_status,
             commands::phone_drop::phone_drop_pair_create,
             commands::phone_drop::phone_drop_unpair,
-            commands::phone_drop::phone_drop_poll,
-            commands::phone_drop::phone_drop_copy_staged_image,
+            commands::phone_drop::phone_drop_list_items,
+            commands::phone_drop::phone_drop_send_text,
+            commands::phone_drop::phone_drop_send_image,
+            commands::phone_drop::phone_drop_delete_item,
+            commands::phone_drop::phone_drop_copy_image,
+            commands::phone_drop::phone_drop_save_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zahoo application");

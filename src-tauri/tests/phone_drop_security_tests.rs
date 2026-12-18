@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+use base64::{engine::general_purpose::STANDARD as B64, engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+use chrono::{Duration, Utc};
 use private_talk_lib::commands::auth::seal_session_keys_immediately;
 use private_talk_lib::commands::phone_drop::{
-    phone_drop_pair_create_core, phone_drop_poll_core, phone_drop_status_core,
-    PhoneDropReceivedDto,
+    load_verified_phone_drop_image_bytes, phone_drop_delete_item_core,
+    phone_drop_list_items_core, phone_drop_pair_create_core, phone_drop_send_image_core,
+    phone_drop_send_text_core, phone_drop_status_core,
 };
 use private_talk_lib::commands::AppState;
+use private_talk_lib::handle_media_protocol;
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
@@ -421,7 +424,7 @@ async fn pair_create_validates_https_url_and_status_hides_secrets() {
 }
 
 #[tokio::test]
-async fn poll_fails_closed_when_locked_then_stages_image_in_ram_and_deletes_on_unlock() {
+async fn list_items_fails_closed_when_locked_then_retains_rows_and_serves_via_media_protocol() {
     let dir = tempdir().unwrap();
     let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
     let uid = Uuid::new_v4();
@@ -436,31 +439,87 @@ async fn poll_fails_closed_when_locked_then_stages_image_in_ram_and_deletes_on_u
     let key: [u8; 32] = B64URL.decode(parts[1]).unwrap().try_into().unwrap();
     let write_token: [u8; 32] = B64URL.decode(parts[2]).unwrap().try_into().unwrap();
 
-    let item_id = Uuid::new_v4();
-    let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+    let phone_item_id = Uuid::new_v4();
+    let png_bytes = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89,
+    ];
     let (nonce, ct) = encrypt_phone_drop(
         &key,
         channel_id,
-        item_id,
+        phone_item_id,
         PhoneDropSender::Phone,
         &PhoneDropPayload::Image {
             file_name: "phone.png".into(),
             mime_type: "image/png".into(),
-            bytes: Zeroizing::new(png_bytes),
+            bytes: Zeroizing::new(png_bytes.clone()),
         },
     )
     .unwrap();
-
     state
         .supabase
-        .submit_phone_drop(channel_id, &write_token, item_id, &nonce, &ct)
+        .submit_phone_drop(channel_id, &write_token, phone_item_id, &nonce, &ct)
         .await
         .unwrap();
 
-    // Lock session -> poll must fail closed and leave item in Supabase
+    let desktop_text = phone_drop_send_text_core(&state, "hello from laptop".to_string())
+        .await
+        .unwrap();
+    assert_eq!(desktop_text.sender, PhoneDropSender::Desktop);
+    assert_eq!(desktop_text.status, "ok");
+
+    let desktop_img = phone_drop_send_image_core(
+        &state,
+        "desktop.png".to_string(),
+        "image/png".to_string(),
+        B64.encode(&png_bytes),
+    )
+    .await
+    .unwrap();
+    assert_eq!(desktop_img.sender, PhoneDropSender::Desktop);
+    assert_eq!(desktop_img.status, "ok");
+
+    let media_path = format!("/phone-drop/{channel_id}/{phone_item_id}");
+
+    // Lock session -> all IPC commands fail closed and media protocol returns 403
     state.session.lock().unwrap().as_mut().unwrap().is_locked = true;
-    let err = phone_drop_poll_core(&state).await.unwrap_err();
-    assert_eq!(err.code, "SESSION_LOCKED");
+    assert_eq!(
+        phone_drop_list_items_core(&state).await.unwrap_err().code,
+        "SESSION_LOCKED"
+    );
+    assert_eq!(
+        phone_drop_send_text_core(&state, "blocked".to_string())
+            .await
+            .unwrap_err()
+            .code,
+        "SESSION_LOCKED"
+    );
+    assert_eq!(
+        phone_drop_send_image_core(
+            &state,
+            "blocked.png".to_string(),
+            "image/png".to_string(),
+            B64.encode(&png_bytes),
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "SESSION_LOCKED"
+    );
+    assert_eq!(
+        phone_drop_delete_item_core(&state, phone_item_id.to_string())
+            .await
+            .unwrap_err()
+            .code,
+        "SESSION_LOCKED"
+    );
+    assert_eq!(handle_media_protocol(&state, &media_path).status(), 403);
+
+    // Unlock -> list retains rows, caches images, and serves 200 + Cache-Control: no-store
+    state.session.lock().unwrap().as_mut().unwrap().is_locked = false;
+    let items = phone_drop_list_items_core(&state).await.unwrap();
+    assert_eq!(items.len(), 3);
     assert_eq!(
         state
             .supabase
@@ -468,38 +527,33 @@ async fn poll_fails_closed_when_locked_then_stages_image_in_ram_and_deletes_on_u
             .await
             .unwrap()
             .len(),
-        1
+        3,
+        "items must remain in Supabase for 24h"
     );
-    assert_eq!(state.staged_paste_cache.len(), 0);
 
-    // Unlock session -> poll decrypts, stages in RAM, deletes from Supabase
-    state.session.lock().unwrap().as_mut().unwrap().is_locked = false;
-    let items = phone_drop_poll_core(&state).await.unwrap();
-    assert_eq!(items.len(), 1);
-    match &items[0] {
-        PhoneDropReceivedDto::Image {
-            id,
-            file_name,
-            mime_type,
-            ..
-        } => {
-            assert_eq!(*id, item_id.to_string());
-            assert_eq!(file_name, "phone.png");
-            assert_eq!(mime_type, "image/png");
-        }
-        other => panic!("expected image dto, got {other:?}"),
-    }
-    assert_eq!(state.staged_paste_cache.len(), 1);
-    assert!(state
-        .supabase
-        .list_phone_drop_items("tok", uid)
-        .await
-        .unwrap()
-        .is_empty());
+    let resp = handle_media_protocol(&state, &media_path);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("cache-control").unwrap(), "no-store");
+    assert_eq!(resp.body(), &png_bytes);
+
+    // Wrong channel_id -> 404
+    let wrong_path = format!("/phone-drop/{}/{phone_item_id}", Uuid::new_v4());
+    assert_eq!(handle_media_protocol(&state, &wrong_path).status(), 404);
+
+    // Expired cache entry -> evicted & 404
+    state.media_cache.insert_with_expiry(
+        channel_id,
+        phone_item_id,
+        "image/png".to_string(),
+        Zeroizing::new(png_bytes),
+        Some(Utc::now() - Duration::seconds(1)),
+    );
+    assert_eq!(handle_media_protocol(&state, &media_path).status(), 404);
+    assert!(state.media_cache.get(channel_id, phone_item_id).is_none());
 }
 
 #[tokio::test]
-async fn concurrent_phone_drop_poll_delivers_once_without_orphaned_cache() {
+async fn list_items_returns_verification_failed_for_tampered_row_without_leaking() {
     let dir = tempdir().unwrap();
     let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
     let uid = Uuid::new_v4();
@@ -514,31 +568,178 @@ async fn concurrent_phone_drop_poll_delivers_once_without_orphaned_cache() {
     let key: [u8; 32] = B64URL.decode(parts[1]).unwrap().try_into().unwrap();
     let write_token: [u8; 32] = B64URL.decode(parts[2]).unwrap().try_into().unwrap();
 
-    let item_id = Uuid::new_v4();
-    let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x02];
-    let (nonce, ct) = encrypt_phone_drop(
+    let good_id = Uuid::new_v4();
+    let (n1, ct1) = encrypt_phone_drop(
         &key,
         channel_id,
-        item_id,
+        good_id,
         PhoneDropSender::Phone,
-        &PhoneDropPayload::Image {
-            file_name: "concurrent.png".into(),
-            mime_type: "image/png".into(),
-            bytes: Zeroizing::new(png_bytes),
-        },
+        &PhoneDropPayload::Text("valid".into()),
     )
     .unwrap();
-
     state
         .supabase
-        .submit_phone_drop(channel_id, &write_token, item_id, &nonce, &ct)
+        .submit_phone_drop(channel_id, &write_token, good_id, &n1, &ct1)
         .await
         .unwrap();
 
-    let (res_a, res_b) = tokio::join!(phone_drop_poll_core(&state), phone_drop_poll_core(&state));
-    let total = res_a.unwrap().len() + res_b.unwrap().len();
-    assert_eq!(total, 1, "concurrent polls must deliver the item exactly once");
-    assert_eq!(state.staged_paste_cache.len(), 1);
+    let bad_id = Uuid::new_v4();
+    let (n2, ct2) = encrypt_phone_drop(
+        &key,
+        channel_id,
+        bad_id,
+        PhoneDropSender::Desktop, // mismatched sender vs phone submit
+        &PhoneDropPayload::Text("spoofed".into()),
+    )
+    .unwrap();
+    state
+        .supabase
+        .submit_phone_drop(channel_id, &write_token, bad_id, &n2, &ct2)
+        .await
+        .unwrap();
+
+    let items = phone_drop_list_items_core(&state).await.unwrap();
+    assert_eq!(items.len(), 2);
+    let good = items.iter().find(|i| i.id == good_id.to_string()).unwrap();
+    assert_eq!(good.status, "ok");
+    assert_eq!(good.text.as_deref(), Some("valid"));
+
+    let bad = items.iter().find(|i| i.id == bad_id.to_string()).unwrap();
+    assert_eq!(bad.status, "verification_failed");
+    assert!(bad.text.is_none());
+    assert!(bad.media_url.is_none());
+}
+
+#[tokio::test]
+async fn list_items_eagerly_caches_at_most_16_newest_images() {
+    let dir = tempdir().unwrap();
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
+    let uid = Uuid::new_v4();
+    *state.session.lock().unwrap() = Some(make_test_session(uid, false));
+
+    let created = phone_drop_pair_create_core(&state, "https://drop.example.com/".to_string())
+        .await
+        .unwrap();
+    let frag = created.pairing_url.split('#').nth(1).unwrap();
+    let parts: Vec<&str> = frag.split('.').collect();
+    let channel_id = Uuid::from_slice(&B64URL.decode(parts[0]).unwrap()).unwrap();
+    let key: [u8; 32] = B64URL.decode(parts[1]).unwrap().try_into().unwrap();
+    let write_token: [u8; 32] = B64URL.decode(parts[2]).unwrap().try_into().unwrap();
+
+    let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+    let mut ids = Vec::new();
+    for i in 0..20u8 {
+        let item_id = Uuid::new_v4();
+        ids.push(item_id);
+        let mut bytes = png_bytes.clone();
+        bytes.push(i);
+        let (nonce, ct) = encrypt_phone_drop(
+            &key,
+            channel_id,
+            item_id,
+            PhoneDropSender::Phone,
+            &PhoneDropPayload::Image {
+                file_name: format!("img_{i}.png"),
+                mime_type: "image/png".into(),
+                bytes: Zeroizing::new(bytes),
+            },
+        )
+        .unwrap();
+        state
+            .supabase
+            .submit_phone_drop(channel_id, &write_token, item_id, &nonce, &ct)
+            .await
+            .unwrap();
+    }
+
+    let items = phone_drop_list_items_core(&state).await.unwrap();
+    assert_eq!(items.len(), 20);
+    assert!(items.iter().all(|item| item.media_url.is_some()));
+
+    let cached_count = ids
+        .iter()
+        .filter(|id| state.media_cache.get(channel_id, **id).is_some())
+        .count();
+    assert_eq!(cached_count, 16);
+    assert!(state.media_cache.get(channel_id, ids[0]).is_none());
+
+    // Oldest image still loads on demand via FetchPhoneDrop path
+    let (entry, name) = load_verified_phone_drop_image_bytes(&state, channel_id, ids[0])
+        .await
+        .unwrap();
+    assert_eq!(name, "img_0.png");
+    assert_eq!(entry.mime_type, "image/png");
+}
+
+#[tokio::test]
+async fn list_items_auto_heals_stale_pairing_after_phone_unpair_and_wipes_cache() {
+    let dir = tempdir().unwrap();
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
+    let uid = Uuid::new_v4();
+    *state.session.lock().unwrap() = Some(make_test_session(uid, false));
+
+    let created = phone_drop_pair_create_core(&state, "https://drop.example.com/".to_string())
+        .await
+        .unwrap();
+    let frag = created.pairing_url.split('#').nth(1).unwrap();
+    let parts: Vec<&str> = frag.split('.').collect();
+    let channel_id = Uuid::from_slice(&B64URL.decode(parts[0]).unwrap()).unwrap();
+    let write_token: [u8; 32] = B64URL.decode(parts[2]).unwrap().try_into().unwrap();
+
+    let item_id = Uuid::new_v4();
+    state.media_cache.insert_with_expiry(
+        channel_id,
+        item_id,
+        "image/png".to_string(),
+        Zeroizing::new(vec![1, 2, 3]),
+        Some(Utc::now() + Duration::hours(24)),
+    );
+
+    state
+        .supabase
+        .unpair_phone_drop_by_token(channel_id, &write_token)
+        .await
+        .unwrap();
+
+    let err = phone_drop_list_items_core(&state).await.unwrap_err();
+    assert_eq!(err.code, "NOT_PAIRED");
+    assert!(!phone_drop_status_core(&state).unwrap().paired);
+    assert!(state.media_cache.get(channel_id, item_id).is_none());
+}
+
+#[tokio::test]
+async fn delete_item_removes_row_and_evicts_media_cache() {
+    let dir = tempdir().unwrap();
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), SupabaseClient::new_local());
+    let uid = Uuid::new_v4();
+    *state.session.lock().unwrap() = Some(make_test_session(uid, false));
+
+    let created = phone_drop_pair_create_core(&state, "https://drop.example.com/".to_string())
+        .await
+        .unwrap();
+    let channel_id = Uuid::parse_str(&created.channel_id).unwrap();
+    let png_bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+    let img = phone_drop_send_image_core(
+        &state,
+        "del.png".to_string(),
+        "image/png".to_string(),
+        B64.encode(&png_bytes),
+    )
+    .await
+    .unwrap();
+    let item_id = Uuid::parse_str(&img.id).unwrap();
+    assert!(state.media_cache.get(channel_id, item_id).is_some());
+
+    phone_drop_delete_item_core(&state, img.id.clone())
+        .await
+        .unwrap();
+    assert!(state.media_cache.get(channel_id, item_id).is_none());
+    assert!(state
+        .supabase
+        .list_phone_drop_items("tok", uid)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
