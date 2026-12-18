@@ -2,11 +2,11 @@
 
 Zahoo is a desktop messaging app for 64-bit Windows 10 and 11. It supports one-to-one and group chats with end-to-end encryption for messages and attachments.
 
-[Download for Windows](https://github.com/truonghoangthuan/private-talk-chat/releases/latest) · [Changelog](CHANGELOG.md)
+[Download for Windows](https://github.com/truonghoangthuan/zahoo/releases/latest) · [Changelog](CHANGELOG.md)
 
 ## Install on Windows
 
-Open the [latest GitHub release](https://github.com/truonghoangthuan/private-talk-chat/releases/latest) and download the `PrivateTalk_<version>_x64-setup.exe` installer from **Assets**. The installer still uses the `PrivateTalk` filename, while the app is named Zahoo. Zahoo uses the Microsoft Edge WebView2 Runtime.
+Open the [latest GitHub release](https://github.com/truonghoangthuan/zahoo/releases/latest) and download the `PrivateTalk_<version>_x64-setup.exe` installer from **Assets**. The installer still uses the `PrivateTalk` filename, while the app is named Zahoo. Zahoo uses the Microsoft Edge WebView2 Runtime.
 
 After installing, create an account with a username and password. Add a contact by their exact username to start a chat, or select contacts when creating a group.
 
